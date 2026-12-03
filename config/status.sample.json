@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "data_source": "sample_local_json",
+  "hardware_verified": false,
+  "note": "示例数据（无任何真实密钥或线上 Token）。正式使用时请由本机采集脚本或局域网桥接服务写入被 .gitignore 忽略的 config/status.local.json。",
+  "updated_at": "2026-12-03T19:00:00+08:00",
+  "carousel_interval_seconds": 12,
+  "project_status": {
+    "repo": "lx04-onebot",
+    "branch": "main",
+    "milestone": "Pre-Hardware PC Preview Ready (Target: 2026-12-04 HKT LX04 Arrival)",
+    "active_agent": "Antigravity / Coding Assistant",
+    "current_task": "准备 LX04 SP5.5 底座与 OneBot/TTS/表情球/状态页联调版本",
+    "device_readiness": {
+      "target_model": "LX04",
+      "recommended_rom": "社区官改 SP5.5 (2.99.99 开发版)",
+      "goldloli_logcat_verified_on_sp55": false,
+      "status_screen_verified_on_lx04": false
+    },
+    "recent_events": [
+      {
+        "time": "18:50",
+        "level": "ok",
+        "text": "OneBot v11 正向/反向 WebSocket 与本地回声通道就绪"
+      },
+      {
+        "time": "18:55",
+        "level": "ok",
+        "text": "离线/磁盘 TTS 合成通道与表情球联动就绪"
+      },
+      {
+        "time": "19:00",
+        "level": "warn",
+        "text": "待明日实机：核对底标 LX04 -> 备份 -> 刷 SP5.5 -> 核对 Goldloli logcat 路径"
+      }
+    ]
+  },
+  "quotas": [
+    {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "category": "Coding Agent",
+      "status": "sample",
+      "used": 320,
+      "limit": 1000,
+      "unit": "requests",
+      "reset_hint": "每日 00:00 UTC 重置（示例）",
+      "provider_note": "由本机桥接服务同步，不在仓库存放密钥"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "category": "AI IDE",
+      "status": "sample",
+      "used": 185,
+      "limit": 500,
+      "unit": "fast req",
+      "reset_hint": "月度周期刷新（示例）",
+      "provider_note": "仅展示本机采集汇总值"
+    },
+    {
+      "id": "gemini-antigravity",
+      "name": "Gemini / 反重力 (Antigravity)",
+      "category": "Agent & Model",
+      "status": "sample",
+      "used": 42,
+      "limit": 100,
+      "unit": "% window",
+      "reset_hint": "滑动窗口恢复（示例）",
+      "provider_note": "本机或桥接服务推送，无 Token 落盘仓库"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "plugin_id": "quota-status-board",
+  "name": "编码与额度状态看板桥接",
+  "platform": "status_dashboard",
+  "version": "0.1.0-preview",
+  "description": "额外能力：采集本机或桥接服务的 OpenCode Go、Cursor、Gemini/反重力 额度及项目编码状态，推送给状态页轮播展示（不含 Mac 专用相册/caffeinate/音量控制）。",
+  "supported_targets": ["pc", "speaker"],
+  "default_target": "pc",
+  "status": "prototype",
+  "capabilities": ["quota_feed", "coding_status_carousel"],
+  "entrypoint": "config/status.sample.json"
+}

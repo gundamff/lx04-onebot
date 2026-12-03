@@ -1,0 +1,12 @@
+{
+  "plugin_id": "dsh-tavern-companion",
+  "name": "DSH 酒馆插件",
+  "platform": "dsh_tavern",
+  "version": "0.1.0-planned",
+  "description": "面向 DSH 酒馆角色卡对话与表情球情绪联动插件；安装时可选装到音箱或电脑。",
+  "supported_targets": ["pc", "speaker"],
+  "default_target": "pc",
+  "status": "planned",
+  "capabilities": ["character_persona_sync", "orb_mood_mapping"],
+  "entrypoint": ""
+}

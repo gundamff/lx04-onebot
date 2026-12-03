@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LX04-OneBot · 音箱端与浏览器统一控制台</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <div class="brand-title">LX04-OneBot</div>
+        <div class="brand-sub">推荐底座：社区官改 SP5.5 · 音箱核心能力与电脑浏览器同套预览</div>
+      </div>
+    </div>
+    <nav class="nav-tabs" aria-label="主导航">
+      <button class="nav-btn active" data-tab="orb">表情球 &amp; 对话</button>
+      <button class="nav-btn" data-tab="settings">基础设置</button>
+      <button class="nav-btn" data-tab="status">额度与编码看板</button>
+    </nav>
+    <div class="topbar-actions">
+      <button id="toggleViewportBtn" class="btn btn-ghost" title="切换 4 寸 LX04 屏幕尺寸模拟">
+        4 寸屏预览 (800×480)
+      </button>
+    </div>
+  </header>
+
+  <main id="appContainer" class="app-container">
+    <!-- ==================== TAB 1: EMOTION ORB & LIVE CHAT ==================== -->
+    <section id="tab-orb" class="tab-panel active">
+      <div class="banner banner-info">
+        <strong>音箱基本功能（电脑浏览器同步预览）：</strong>
+        表情球、基础配置、唤醒/听写旁路与播报均为 LX04 音箱本机基本能力；此处提供电脑端实时预览与
+        <code>文字 → 标准 OneBot → 真实 TTS</code> 联调通道。
+      </div>
+
+      <div class="orb-layout">
+        <div class="screen-shell" id="screenShell">
+          <div class="screen-bezel-meta">
+            <span id="screenDeviceName">桌面小爱 LX04</span>
+            <span id="screenModeBadge" class="pill">模式 2 · OneBot</span>
+            <span id="screenStateBadge" class="pill pill-accent">待机中</span>
+          </div>
+
+          <div id="orbStage" class="orb-stage state-idle">
+            <!-- Clock idle overlay -->
+            <div id="idleClockView" class="idle-clock hidden">
+              <div id="clockTime" class="clock-time">00:00</div>
+              <div id="clockDate" class="clock-date">2026-12-03</div>
+              <div class="clock-hint">说出「小爱同学」或下方输入文本唤醒</div>
+            </div>
+
+            <!-- Screen-off idle overlay -->
+            <div id="idleOffView" class="idle-off hidden">
+              <div class="idle-off-dot"></div>
+              <div class="idle-off-text">息屏待机中（点击屏幕或唤醒恢复显示）</div>
+            </div>
+
+            <!-- Emotion Orb SVG -->
+            <div id="orbVisualWrap" class="orb-visual-wrap">
+              <div class="orb-ring ring-1"></div>
+              <div class="orb-ring ring-2"></div>
+              <div class="orb-orbit">
+                <span class="orbit-dot d1"></span>
+                <span class="orbit-dot d2"></span>
+                <span class="orbit-dot d3"></span>
+              </div>
+              <svg id="orbSvg" class="orb-svg" viewBox="0 0 240 240" aria-label="表情球">
+                <defs>
+                  <radialGradient id="orbCoreGrad" cx="38%" cy="32%" r="68%">
+                    <stop id="gradStop1" offset="0%" stop-color="#38bdf8" />
+                    <stop id="gradStop2" offset="100%" stop-color="#6366f1" />
+                  </radialGradient>
+                </defs>
+                <circle class="orb-core" cx="120" cy="120" r="82" fill="url(#orbCoreGrad)" />
+                <ellipse class="orb-highlight" cx="95" cy="82" rx="34" ry="18" fill="rgba(255,255,255,0.18)" />
+                <g class="orb-face">
+                  <rect id="eyeLeft" class="orb-eye" x="78" y="96" width="24" height="32" rx="12" fill="#e0f2fe" />
+                  <rect id="eyeRight" class="orb-eye" x="138" y="96" width="24" height="32" rx="12" fill="#e0f2fe" />
+                  <g id="mouthBars" class="orb-mouth">
+                    <rect x="96" y="146" width="6" height="10" rx="3" fill="#e0f2fe" />
+                    <rect x="108" y="142" width="6" height="18" rx="3" fill="#e0f2fe" />
+                    <rect x="120" y="144" width="6" height="14" rx="3" fill="#e0f2fe" />
+                    <rect x="132" y="146" width="6" height="10" rx="3" fill="#e0f2fe" />
+                  </g>
+                  <path id="mouthSmile" class="orb-smile" d="M 102 146 Q 120 158 138 146" fill="none" stroke="#e0f2fe" stroke-width="4.5" stroke-linecap="round" />
+                </g>
+              </svg>
+            </div>
+
+            <div id="orbSubtitle" class="orb-subtitle">说出「小爱同学」，或在下方输入文字测试 OneBot → TTS</div>
+          </div>
+        </div>
+
+        <div class="orb-controls-panel card">
+          <h3>状态预览（空闲 / 聆听 / 思考 / 说话）</h3>
+          <div class="btn-row">
+            <button class="btn btn-secondary state-btn" data-state="idle">空闲 (Idle)</button>
+            <button class="btn btn-secondary state-btn" data-state="listening">聆听 (Listening)</button>
+            <button class="btn btn-secondary state-btn" data-state="thinking">思考 (Thinking)</button>
+            <button class="btn btn-secondary state-btn" data-state="speaking">说话 (Speaking)</button>
+          </div>
+
+          <hr class="divider" />
+
+          <h3>电脑端联调：文字 → 标准 OneBot → 真实 TTS</h3>
+          <form id="chatForm" class="chat-form">
+            <input
+              id="chatInput"
+              type="text"
+              placeholder="输入一句模拟原厂 ASR 识别文本，例如：你好，测一下语音播报"
+              autocomplete="off"
+              required
+            />
+            <div class="btn-row">
+              <button type="submit" id="sendChatBtn" class="btn btn-primary">发送并 TTS 播报</button>
+              <button type="button" id="simLostBtn" class="btn btn-ghost">模拟「仅听到唤醒、未获选」</button>
+            </div>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="hostSpeakerCheck" checked />
+              <span>同时通过电脑扬声器直接出声（同时仍生成可下载/网页播放的音频文件）</span>
+            </label>
+          </form>
+
+          <div class="quick-chips">
+            <button type="button" class="chip" data-text="你好，测一下 OneBot 语音播报">测语音播报</button>
+            <button type="button" class="chip" data-text="帮我总结一下明晚 LX04 实机刷 SP5.5 的顺序">SP5.5 顺序</button>
+            <button type="button" class="chip" data-text="现在几点了">问时间</button>
+          </div>
+
+          <div id="lastTurnBox" class="turn-result hidden">
+            <div class="turn-meta" id="lastTurnMeta"></div>
+            <div class="turn-reply" id="lastTurnReply"></div>
+            <audio id="turnAudioPlayer" class="audio-player hidden" controls></audio>
+          </div>
+
+          <div class="history-wrap">
+            <h4>最近联调记录</h4>
+            <ul id="turnHistoryList" class="history-list">
+              <li class="muted">暂无记录，请在上方发送一条测试消息。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: UNIFIED BASIC SETTINGS ==================== -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="banner banner-info">
+        <strong>音箱与电脑浏览器同一套基础设置页：</strong>
+        仅包含让音箱完成唤醒、显示、播报与连接电脑的设置；电脑浏览器编辑可避免在 4 寸屏上输入长令牌。
+        所有密钥与 Token 仅保存于本机/设备本地文件（已加入 <code>.gitignore</code>），绝不写入仓库。
+        <span class="muted">（不包含各平台模型/API 密钥、额度看板、智能家居或插件私有选项。）</span>
+      </div>
+
+      <form id="settingsForm" class="settings-grid">
+        <!-- 1. Conversation Mode -->
+        <div class="card card-full">
+          <h3>1. 对话模式（三项并列可选）</h3>
+          <div class="mode-cards">
+            <label class="mode-card">
+              <input type="radio" name="conversation_mode" value="stock_xiaoai" />
+              <div class="mode-card-body">
+                <div class="mode-card-title">模式 1 · 官方原版小爱</div>
+                <div class="mode-card-desc">不接管问答，唤醒后仍走原厂小爱；<strong>此模式下绝不停用米家</strong>。</div>
+              </div>
+            </label>
+            <label class="mode-card">
+              <input type="radio" name="conversation_mode" value="onebot" checked />
+              <div class="mode-card-body">
+                <div class="mode-card-title">模式 2 · OneBot 协议后端</div>
+                <div class="mode-card-desc">小爱唤醒并获选后接手，识别文本走标准 OneBot 发给电脑机器人再 TTS 播报（一问一答，插话弱于实时全双工）。</div>
+              </div>
+            </label>
+            <label class="mode-card">
+              <input type="radio" name="conversation_mode" value="realtime_voice" />
+              <div class="mode-card-body">
+                <div class="mode-card-title">模式 3 · 双向实时语音 / 双向 TTS 后端</div>
+                <div class="mode-card-desc">对接 OpenAI Realtime、Gemini Live、豆包 Seeduplex 或 Hermes 等实时语音接口；唤醒仍可由小爱交接，对话本身<strong>不走 OneBot</strong>（第一版预留配置与接口）。</div>
+              </div>
+            </label>
+          </div>
+
+          <!-- Realtime Voice Backend Sub-panel (only for Mode 3) -->
+          <div id="realtimeSettingsBox" class="subpanel hidden">
+            <h4>实时语音后端配置（仅模式 3 使用，密钥仅存本地）</h4>
+            <div class="form-row-2">
+              <label class="field">
+                <span>实时语音后端类型</span>
+                <select id="rtProvider">
+                  <option value="openai_realtime">OpenAI Realtime</option>
+                  <option value="gemini_live">Gemini Live</option>
+                  <option value="doubao_seeduplex">豆包 Seeduplex</option>
+                  <option value="hermes">Hermes</option>
+                  <option value="custom">自定义兼容端点</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>实时会话音色标识</span>
+                <input id="rtVoice" type="text" placeholder="default" />
+              </label>
+            </div>
+            <div class="form-row-2">
+              <label class="field">
+                <span>后端地址 (WebSocket / Endpoint URL)</span>
+                <input id="rtEndpoint" type="text" placeholder="wss://<REALTIME_BACKEND_HOST>/v1/realtime" />
+              </label>
+              <label class="field">
+                <span>后端密钥 <em id="rtKeyStatus" class="status-tag">未配置</em></span>
+                <div class="inline-secret">
+                  <input id="rtApiKey" type="password" placeholder="留空表示保持现状；仅保存于本地 secrets.local.json" autocomplete="new-password" />
+                  <button type="button" id="clearRtKeyBtn" class="btn btn-ghost btn-sm">清除</button>
+                </div>
+              </label>
+            </div>
+            <div class="check-row">
+              <label class="checkbox-inline"><input type="checkbox" id="rtHandoff" /> <span>仍由小爱完成唤醒后再把麦/喇叭移交实时会话</span></label>
+              <label class="checkbox-inline"><input type="checkbox" id="rtReconnect" /> <span>实时会话断线自动重连</span></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Connection -->
+        <div class="card">
+          <h3>2. 连接（OneBot 协议后端）</h3>
+          <label class="field">
+            <span>连接模式</span>
+            <select id="obMode">
+              <option value="local_echo_ws">本机标准 OneBot WS 回声（今晚免 AstrBot 联调）</option>
+              <option value="mock">进程内离线 Mock</option>
+              <option value="reverse_ws">OneBot 反向 WebSocket（主动连电脑/X1 上 AstrBot）</option>
+              <option value="forward_ws">OneBot 正向 WebSocket（本端监听等待机器人连入）</option>
+            </select>
+          </label>
+          <div class="form-row-2">
+            <label class="field">
+              <span>电脑地址（如 X1 内网 IP）</span>
+              <input id="obHost" type="text" placeholder="127.0.0.1" />
+            </label>
+            <label class="field">
+              <span>端口（AstrBot 反向 WS 常见 6199）</span>
+              <input id="obPort" type="number" min="1" max="65535" />
+            </label>
+          </div>
+          <label class="field">
+            <span>反向 WebSocket 完整地址 <small class="muted">（注：AstrBot WebUI 常见为 http://127.0.0.1:6185）</small></span>
+            <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
+          </label>
+          <div class="form-row-2">
+            <label class="field">
+              <span>正向 WS 监听地址</span>
+              <input id="obForwardHost" type="text" placeholder="127.0.0.1" />
+            </label>
+            <label class="field">
+              <span>正向 WS 监听端口</span>
+              <input id="obForwardPort" type="number" min="1" max="65535" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>访问令牌 <em id="obTokenStatus" class="status-tag">未配置</em></span>
+              <div class="inline-secret">
+                <input id="obAccessToken" type="password" placeholder="仅保存本地，绝不进仓库" autocomplete="new-password" />
+                <button type="button" id="clearObTokenBtn" class="btn btn-ghost btn-sm">清除</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>机器人标识 (self_id)</span>
+              <input id="obSelfId" type="number" />
+            </label>
+          </div>
+          <div class="form-row-3">
+            <label class="field">
+              <span>会话用户 ID</span>
+              <input id="obUserId" type="number" />
+            </label>
+            <label class="field">
+              <span>消息类型</span>
+              <select id="obMessageType">
+                <option value="private">私聊 (private)</option>
+                <option value="group">群聊 (group)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>群号 (group_id)</span>
+              <input id="obGroupId" type="number" min="0" />
+            </label>
+          </div>
+          <div class="form-row-2 align-center">
+            <label class="checkbox-inline"><input type="checkbox" id="obAutoReconnect" /> <span>断线自动重连</span></label>
+            <label class="field">
+              <span>重连间隔（秒）</span>
+              <input id="obReconnectSec" type="number" step="0.5" min="1" max="120" />
+            </label>
+          </div>
+          <div class="conn-test-bar">
+            <button type="button" id="testConnBtn" class="btn btn-secondary">测试连通</button>
+            <span id="connStatusText" class="conn-status muted">尚未测试</span>
+          </div>
+        </div>
+
+        <!-- 3. Wake & Listening -->
+        <div class="card">
+          <h3>3. 唤醒与拾音</h3>
+          <label class="field">
+            <span>唤醒词（沿用原厂，不做自定义唤醒）</span>
+            <input id="wakeWord" type="text" value="小爱同学" readonly />
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="takeoverOnWin" />
+            <span>本机赢得多设备就近仲裁（获选）后接手问答</span>
+          </label>
+          <label class="field">
+            <span>聆听超时（秒）</span>
+            <input id="asrTimeout" type="number" step="0.5" min="2" max="60" />
+          </label>
+          <p class="hint">
+            设备侧主路径复用 <code>Goldloli/xiaoai-deepseek-lx04</code>（Apache 2.0）的 logcat 旁路思路；
+            因 Goldloli 仅在原厂 2.42.118 验证过，刷到 <strong>SP5.5</strong> 后实机必须重新核对日志路径。
+          </p>
+        </div>
+
+        <!-- 4. Playback / TTS -->
+        <div class="card">
+          <h3>4. 播报（TTS）</h3>
+          <div class="form-row-2">
+            <label class="field">
+              <span>语音来源</span>
+              <select id="ttsAudioSource">
+                <option value="device_local">本机 TTS 合成播报</option>
+                <option value="host_push">电脑合成后下发音箱</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>TTS 引擎</span>
+              <select id="ttsProvider">
+                <option value="auto">自动（优先系统离线语音，无引擎则生成磁盘 WAV）</option>
+                <option value="system_tts">本机离线系统语音（Windows SAPI / macOS say / espeak）</option>
+                <option value="edge_tts">edge-tts（需额外 pip install edge-tts）</option>
+                <option value="wav_fallback">纯标准库提示音 WAV 落盘</option>
+                <option value="local_command">本地命令（Piper / Sherpa-ONNX 等）</option>
+                <option value="http">局域网 HTTP TTS 服务</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>本机音色</span>
+            <select id="ttsVoice"></select>
+          </label>
+          <div class="form-row-2">
+            <label class="field">
+              <span>语速：<strong id="ttsRateVal">1.0x</strong></span>
+              <input id="ttsRate" type="range" min="0.5" max="2.0" step="0.1" />
+            </label>
+            <label class="field">
+              <span>音量：<strong id="ttsVolVal">85%</strong></span>
+              <input id="ttsVolume" type="range" min="0" max="100" step="5" />
+            </label>
+          </div>
+          <div class="check-row">
+            <label class="checkbox-inline"><input type="checkbox" id="ttsPlayAudio" /> <span>通过扬声器直接出声</span></label>
+            <label class="checkbox-inline"><input type="checkbox" id="allowBargeIn" /> <span>允许播报时新唤醒插话打断</span></label>
+          </div>
+          <div class="conn-test-bar">
+            <button type="button" id="testTtsBtn" class="btn btn-secondary">试听当前 TTS</button>
+            <span id="ttsTestStatus" class="muted"></span>
+          </div>
+          <audio id="settingsAudioPlayer" class="audio-player hidden" controls></audio>
+        </div>
+
+        <!-- 5. Orb & Screen -->
+        <div class="card">
+          <h3>5. 表情球与屏幕</h3>
+          <div class="form-row-2 align-end">
+            <label class="field">
+              <span>主题 / 表情包</span>
+              <select id="dispTheme"></select>
+            </label>
+            <div class="btn-row">
+              <label class="btn btn-secondary btn-file">
+                导入表情包 (.json)
+                <input id="importPackFile" type="file" accept=".json,application/json" hidden />
+              </label>
+              <button type="button" id="downloadPackTemplateBtn" class="btn btn-ghost btn-sm">模板</button>
+            </div>
+          </div>
+          <div class="form-row-2">
+            <label class="field"><span>空闲文案</span><input id="labelIdle" type="text" /></label>
+            <label class="field"><span>聆听文案</span><input id="labelListening" type="text" /></label>
+          </div>
+          <div class="form-row-2">
+            <label class="field"><span>思考文案</span><input id="labelThinking" type="text" /></label>
+            <label class="field"><span>说话文案</span><input id="labelSpeaking" type="text" /></label>
+          </div>
+          <div class="form-row-2 align-center">
+            <label class="checkbox-inline"><input type="checkbox" id="dispSubtitles" /> <span>显示对话字幕</span></label>
+            <label class="field">
+              <span>字幕字号：<strong id="dispFontSizeVal">20px</strong></span>
+              <input id="dispFontSize" type="range" min="12" max="40" step="2" />
+            </label>
+          </div>
+          <div class="form-row-3">
+            <label class="field">
+              <span>空闲显示模式</span>
+              <select id="dispIdleMode">
+                <option value="orb">表情球 (orb)</option>
+                <option value="clock">时钟 (clock)</option>
+                <option value="screen_off">息屏 (screen_off)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>亮度：<strong id="dispBrightVal">80%</strong></span>
+              <input id="dispBrightness" type="range" min="10" max="100" step="5" />
+            </label>
+            <label class="field">
+              <span>自动息屏（秒，0=关闭）</span>
+              <input id="dispAutoOff" type="number" min="0" max="3600" step="30" />
+            </label>
+          </div>
+        </div>
+
+        <!-- 6. Maintenance -->
+        <div class="card">
+          <h3>6. 维护</h3>
+          <div class="form-row-2">
+            <label class="field">
+              <span>设备名称</span>
+              <input id="maintDeviceName" type="text" />
+            </label>
+            <label class="field">
+              <span>目标型号 / 底座（只读保护）</span>
+              <input id="maintModelReadonly" type="text" value="LX04 · 社区官改 SP5.5" readonly />
+            </label>
+          </div>
+          <div class="form-row-2 align-center">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="maintPinEnabled" />
+              <span>启用设置页保护（本地 PIN）</span>
+            </label>
+            <label class="field">
+              <span>设置/修改本地 PIN <em id="maintPinStatus" class="status-tag">未设置</em></span>
+              <div class="inline-secret">
+                <input id="maintPinInput" type="password" placeholder="仅存本机，不进仓库" autocomplete="new-password" />
+                <button type="button" id="clearPinBtn" class="btn btn-ghost btn-sm">清除</button>
+              </div>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>日志级别</span>
+              <select id="maintLogLevel">
+                <option value="DEBUG">DEBUG</option>
+                <option value="INFO">INFO</option>
+                <option value="WARN">WARN</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>应用版本</span>
+              <input id="maintAppVersion" type="text" readonly />
+            </label>
+          </div>
+
+          <div class="log-box-head">
+            <span>运行日志</span>
+            <button type="button" id="refreshLogsBtn" class="btn btn-ghost btn-sm">刷新日志</button>
+          </div>
+          <pre id="logsPre" class="logs-pre"></pre>
+        </div>
+
+        <!-- Save Bar -->
+        <div class="card card-full save-bar">
+          <div class="save-bar-left">
+            <input id="verifyPinInput" type="password" class="pin-verify hidden" placeholder="输入当前本地 PIN 以保存/重置" />
+            <span id="saveFeedback" class="muted">修改会写入本地忽略文件 config/config.local.toml</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="resetSettingsBtn" class="btn btn-danger">恢复默认</button>
+            <button type="submit" id="saveSettingsBtn" class="btn btn-primary">保存基础设置</button>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <!-- ==================== TAB 3: CODING & QUOTA STATUS PREVIEW ==================== -->
+    <section id="tab-status" class="tab-panel">
+      <div class="banner banner-warn">
+        <strong>额度与编码看板（额外能力预览 · 不属于基础配置）：</strong>
+        借鉴 <code>xiaoai-lx04-agent-screen</code> 的轮播展示思路（不含 Mac 专用相册/<code>caffeinate</code>/音量控制）。
+        额度数据由本机或局域网桥接服务写入本地 JSON 提供，仓库内不含任何真实 Token。<strong>LX04 实机展示尚未验证。</strong>
+      </div>
+
+      <div class="status-controls">
+        <div class="btn-row">
+          <button type="button" class="btn btn-secondary slide-tab active" data-slide="0">1. 额度总览</button>
+          <button type="button" class="btn btn-secondary slide-tab" data-slide="1">2. 编码与助手状态</button>
+          <button type="button" class="btn btn-secondary slide-tab" data-slide="2">3. 插件与实机清单</button>
+        </div>
+        <div class="btn-row">
+          <label class="checkbox-inline"><input type="checkbox" id="carouselAutoToggle" /> <span>自动轮播</span></label>
+          <button type="button" id="refreshStatusBtn" class="btn btn-ghost btn-sm">刷新本地数据</button>
+        </div>
+      </div>
+
+      <div id="statusScreen" class="status-screen">
+        <!-- Slide 0: Quotas -->
+        <div class="status-slide active" data-slide-panel="0">
+          <div class="slide-head">
+            <h3>AI 编码与助手额度（OpenCode Go · Cursor · Gemini / 反重力）</h3>
+            <span id="statusSourceTag" class="pill">示例数据</span>
+          </div>
+          <div id="quotaGrid" class="quota-grid"></div>
+        </div>
+
+        <!-- Slide 1: Coding / Assistant Status -->
+        <div class="status-slide" data-slide-panel="1">
+          <div class="slide-head">
+            <h3>项目编码与本地桥接状态</h3>
+            <span id="statusUpdatedTag" class="pill">--</span>
+          </div>
+          <div id="projectStatusPanel" class="project-status-grid"></div>
+        </div>
+
+        <!-- Slide 2: Plugins & SP5.5 Hardware Readiness -->
+        <div class="status-slide" data-slide-panel="2">
+          <div class="slide-head">
+            <h3>平台插件架构与明晚 LX04 实机清单</h3>
+            <span class="pill pill-warn">尚未实机验证</span>
+          </div>
+          <div id="readinessPanel" class="project-status-grid"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>lx04-onebot · 许可待定（暂不附 LICENSE）</span>
+    <span>表情球设计参考开源谱系（如 sam70361/aora-bot）· 状态轮播思路参考 xiaoai-lx04-agent-screen（MIT）· 设备侧旁路参考 Goldloli/xiaoai-deepseek-lx04（Apache 2.0）</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,172 @@
+# lx04-onebot 示例配置（无任何密钥、Token、密码、Cookie）
+# 使用方式：
+#   1. 电脑今晚试跑可直接用本文件启动，或复制为 config/config.local.toml（已被 .gitignore 忽略）
+#   2. 通过浏览器/音箱基础设置页保存的配置会自动写入 config/config.local.toml；
+#      令牌与密钥仅写入环境变量或已被 .gitignore 忽略的 config/secrets.local.json，绝不进入仓库。
+# 注意：设备侧唤醒/ASR 旁路与 SP5.5 实机部署尚未在真实 LX04 上验证。
+
+[device]
+# 目标设备型号保护红线：仅面向小米小爱触屏音箱 LX04。
+# 绝对不要将任何 LX04 固件或刷机操作用于家里现有的 X08E 或其他型号！
+expected_model = "LX04"
+device_id = "lx04-desk-01"
+device_name = "桌面小爱 LX04"
+# 推荐设备底座：社区官改 SP5.5（刷完多为 2.99.99 开发版，从「英语绘本」进安卓桌面）
+firmware_target = "sp5.5"
+
+# 设备事件来源模式：
+# - "mock"        : 电脑端本地联调/浏览器预览（不连接真实 LX04）
+# - "logcat_stub" : [未实机验证占位] 基于 Goldloli/xiaoai-deepseek-lx04 思路的 logcat 旁路骨架
+#                   注意：Goldloli 只在原厂 2.42.118 验证过，刷到 SP5.5 后实机必须重新核对日志路径！
+source_mode = "mock"
+
+# [待实机核对] logcat 旁路匹配规则（刷到 SP5.5 后必须在真机上抓取日志重新核对）
+# 详见 docs/hardware-notes.md 与 device/README.md
+[device.logcat_patterns]
+wake_heard_regex = "from\\(0\\)=VPM"
+arbitration_won_regex = "from\\(1\\)=MDSPPECH.*WAKEUP_NORMAL"
+tts_card_regex = "TtsCard"
+# 原厂 ASR 最终识别文本日志规则：在 SP5.5 实机核对前默认留空占位
+asr_final_regex = ""
+
+[conversation]
+# 基础配置三选一对话模式：
+# - "stock_xiaoai"   : 模式 1 官方原版小爱（不接管问答，唤醒后走原厂小爱；此模式下绝不停用米家）
+# - "onebot"         : 模式 2 OneBot 协议后端（一问一答：原厂唤醒/ASR -> OneBot -> 电脑机器人 -> TTS）
+# - "realtime_voice" : 模式 3 双向实时语音 / 双向 TTS 后端（OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes）
+#                      模式 3 的对话本身不走 OneBot，第一版先留好配置与抽象接口
+mode = "onebot"
+# 模式 1 红线保护：官方原版小爱模式下绝不可停用米家（若为 true 校验会直接拒绝）
+disable_mijia_in_stock_mode = false
+
+[realtime]
+# 仅在 conversation.mode = "realtime_voice" 时生效（此模式不走 OneBot）
+# 可选 provider: "openai_realtime" | "gemini_live" | "doubao_seeduplex" | "hermes" | "custom"
+provider = "openai_realtime"
+endpoint_url = "wss://<REALTIME_BACKEND_HOST>/v1/realtime"
+# 实时语音后端密钥仅通过环境变量或本地未提交的 config/secrets.local.json 注入，严禁写入本文件
+api_key_env = "LX04_REALTIME_API_KEY"
+voice = "default"
+# 是否仍由小爱完成唤醒后再把麦克风与喇叭移交给实时语音会话
+handoff_after_xiaoai_wake = true
+auto_reconnect = true
+
+[pipeline]
+# 唤醒词固定沿用原厂「小爱同学」，不做自定义唤醒词
+wake_word = "小爱同学"
+# 本机赢得多设备就近仲裁（获选）后是否接手对话
+takeover_on_arbitration_won = true
+# 获选后等待原厂 ASR 最终识别文本的超时时间（秒）
+asr_timeout_seconds = 10.0
+# 等待 OneBot 后端回复的超时时间（秒）
+agent_reply_timeout_seconds = 25.0
+# 短时间内相同 ASR 文本去重窗口（秒）
+asr_dedup_window_seconds = 3.0
+# 播报期间收到新的本机获选事件时是否允许尝试插话打断
+# 说明：模式 2（OneBot 一问一答）的插话能力弱于模式 3（双向实时全双工语音）
+allow_barge_in_on_new_wake = true
+
+[onebot]
+# OneBot 连接模式：
+# - "mock"          : 进程内本地 Mock 回复，无 AstrBot 也可离线验证
+# - "local_echo_ws" : 本机真实 RFC 6455 OneBot v11 WebSocket 回声测试（自动拉起本机测试端验证完整协议帧）
+# - "reverse_ws"    : 标准 OneBot v11 反向 WebSocket（主动连接电脑/X1 上的 AstrBot，推荐实机/局域网联调）
+# - "forward_ws"    : 标准 OneBot v11 正向 WebSocket 服务端（等待外部机器人框架主动连入）
+mode = "local_echo_ws"
+
+# 电脑/宿主机地址与端口：
+# 例如家里 X1 上部署的 AstrBot，其 WebUI 常见为 http://127.0.0.1:6185（仅管理面板），
+# OneBot v11 (aiocqhttp) 反向 WebSocket 端口常见为 6199，请按实际内网 IP 与端口修改，不要提交真实凭证。
+host = "127.0.0.1"
+port = 6199
+reverse_ws_url = "ws://127.0.0.1:6199/ws"
+
+# 正向 WebSocket 监听地址（仅 mode = "forward_ws" 时使用）
+forward_ws_host = "127.0.0.1"
+forward_ws_port = 8080
+
+# 访问令牌仅通过环境变量或本地未提交 secrets.local.json 读取，切勿写明文 token
+access_token_env = "LX04_ONEBOT_ACCESS_TOKEN"
+
+# 机器人标识与会话身份
+self_id = 100000001
+user_id = 200000001
+user_nickname = "LX04用户"
+# 上报消息类型："private"（推荐私聊一问一答）或 "group"
+message_type = "private"
+group_id = 0
+
+auto_reconnect = true
+heartbeat_interval_seconds = 30.0
+reconnect_interval_seconds = 5.0
+
+[tts]
+# 音频来源选择：
+# - "device_local" : 音箱/本机 TTS 合成播报
+# - "host_push"    : 由电脑端合成语音并下发给音箱播报
+audio_source = "device_local"
+
+# TTS 引擎：
+# - "auto"          : 优先调用本机离线语音（Windows SAPI / macOS say / Linux espeak-ng），
+#                     若本机无系统引擎则自动回退到纯 Python WAV 合成写入磁盘，保证必出可播放音频文件
+# - "system_tts"    : 本机系统离线 TTS（Windows 默认支持中文女声 Microsoft Huihui Desktop）
+# - "edge_tts"      : 可选 edge-tts 神经网络语音（需额外 pip install edge-tts，音质更自然）
+# - "wav_fallback"  : 纯标准库合成提示音 WAV 写入磁盘（无引擎时的兜底验证）
+# - "local_command" : 调用自定义本机 TTS 命令（如 Piper / Sherpa-ONNX）
+# - "http"          : 调用本机/局域网 HTTP TTS 服务
+# - "console_stub"  : 仅控制台打印（仅供自动化单测使用，日常不要选它）
+provider = "auto"
+
+voice = "default"
+rate = 1.0
+volume = 85
+play_audio = true
+save_audio = true
+# 音频缓存目录（已加入 .gitignore，不会提交到仓库）
+output_dir = "audio_cache"
+edge_tts_voice = "zh-CN-XiaoxiaoNeural"
+
+local_command = []
+local_command_pass_stdin = true
+
+http_endpoint = "http://127.0.0.1:5000/tts"
+http_timeout_seconds = 15.0
+http_voice = "default"
+http_api_key_env = "LX04_TTS_API_KEY"
+
+[display]
+# 表情球与屏幕基础配置（音箱端核心功能；电脑浏览器打开同一套页面做配置与预览）
+theme = "aora-cyan"
+expression_pack_dir = "config/expression_packs"
+show_subtitles = true
+subtitle_font_size = 20
+# 空闲显示模式："orb"（表情球）| "clock"（时钟）| "screen_off"（息屏）
+idle_mode = "orb"
+brightness = 80
+auto_screen_off_seconds = 300
+idle_label = "待机中"
+listening_label = "聆听中…"
+thinking_label = "思考中…"
+speaking_label = "播报中"
+
+[maintenance]
+# 维护配置
+settings_pin_enabled = false
+# 设置页保护 PIN 仅存环境变量或 config/secrets.local.json，绝不写入本文件
+settings_pin_env = "LX04_SETTINGS_PIN"
+log_level = "INFO"
+
+[web]
+# 统一本地 Web 服务（提供与音箱一致的基础设置页、表情球预览、以及额外的额度/编码状态页预览）
+host = "127.0.0.1"
+port = 8765
+# 额度看板属于额外能力（不在基础配置内），默认读取示例数据；本地可改为 config/status.local.json
+status_data_file = "config/status.sample.json"
+
+[daily_management_bridge]
+# 未来扩展：OneBot -> 「日常管理」转发桥（当前仅为预留接口，尚未打通）
+enabled = false
+mode = "stub"
+upstream_base_url = "http://<DAILY_MGMT_HOST>:<PORT>"
+api_token_env = "LX04_DAILY_MGMT_TOKEN"
+route_prefixes = ["日程", "待办", "记一下"]

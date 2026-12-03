@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lx04-onebot"
+version = "0.1.0.dev0"
+description = "Xiaomi XiaoAI Touchscreen Speaker (LX04 / SP5.5) AI voice assistant with OneBot v11, realtime voice hooks, emotion orb, and local TTS"
+readme = "README.md"
+requires-python = ">=3.11"
+# 许可待定（暂不附带 LICENSE 文件）
+dependencies = []
+
+[project.optional-dependencies]
+ws = [
+    "websockets>=12.0",
+]
+tts = [
+    "edge-tts>=6.1",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+lx04-onebot = "lx04_onebot.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

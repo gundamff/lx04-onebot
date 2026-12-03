@@ -1,0 +1,740 @@
+"""Configuration loading, validation, and local TOML persistence (pure stdlib, secret-free)."""
+
+from __future__ import annotations
+
+import json
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+SUPPORTED_DEVICE_MODEL = "LX04"
+SUPPORTED_CONVERSATION_MODES = ("stock_xiaoai", "onebot", "realtime_voice")
+SUPPORTED_REALTIME_PROVIDERS = (
+    "openai_realtime",
+    "gemini_live",
+    "doubao_seeduplex",
+    "hermes",
+    "custom",
+)
+SUPPORTED_ONEBOT_MODES = ("mock", "local_echo_ws", "reverse_ws", "forward_ws")
+SUPPORTED_TTS_AUDIO_SOURCES = ("device_local", "host_push")
+SUPPORTED_TTS_PROVIDERS = (
+    "auto",
+    "system_tts",
+    "edge_tts",
+    "wav_fallback",
+    "local_command",
+    "http",
+    "console_stub",
+)
+SUPPORTED_IDLE_MODES = ("orb", "clock", "screen_off")
+
+
+class ConfigError(ValueError):
+    """Raised when configuration is missing required fields or violates safety rules."""
+
+
+def _read_local_secret(secret_key: str, secrets_file: Path | None = None) -> str | None:
+    """Read an optional local-only secret from gitignored config/secrets.local.json."""
+    candidate = secrets_file or Path("config/secrets.local.json")
+    if not candidate.is_file():
+        return None
+    try:
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get(secret_key)
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return None
+
+
+def resolve_secret(env_var: str, local_key: str, secrets_file: Path | None = None) -> str | None:
+    """Resolve a secret from environment variable first, then gitignored local secret file."""
+    if env_var:
+        env_val = os.environ.get(env_var, "").strip()
+        if env_val:
+            return env_val
+    return _read_local_secret(local_key, secrets_file=secrets_file)
+
+
+def save_local_secrets(updates: dict[str, str | None], secrets_file: Path | None = None) -> Path:
+    """Persist local-only secrets into gitignored config/secrets.local.json."""
+    target = secrets_file or Path("config/secrets.local.json")
+    existing: dict[str, str] = {}
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str)}
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+
+    for key, value in updates.items():
+        if value is None:
+            continue
+        cleaned = value.strip()
+        if cleaned:
+            existing[key] = cleaned
+        else:
+            existing.pop(key, None)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+@dataclass(frozen=True)
+class LogcatPatternConfig:
+    """Configurable regex patterns for logcat bypass leads (MUST verify on real SP5.5 hardware).
+
+    NOTE: Goldloli/xiaoai-deepseek-lx04 verified its logcat path on stock 2.42.118.
+    After flashing community mod SP5.5, exact log tags/paths MUST be verified on hardware.
+    """
+
+    wake_heard_regex: str = r"from\(0\)=VPM"
+    arbitration_won_regex: str = r"from\(1\)=MDSPPECH.*WAKEUP_NORMAL"
+    tts_card_regex: str = r"TtsCard"
+    asr_final_regex: str = ""
+
+
+@dataclass(frozen=True)
+class DeviceConfig:
+    expected_model: str = SUPPORTED_DEVICE_MODEL
+    device_id: str = "lx04-desk-01"
+    device_name: str = "小爱触屏音箱 LX04"
+    firmware_target: str = "sp5.5"
+    source_mode: str = "mock"
+    logcat_patterns: LogcatPatternConfig = field(default_factory=LogcatPatternConfig)
+
+
+@dataclass(frozen=True)
+class ConversationConfig:
+    """Top-level conversation mode selection (Basic Settings)."""
+
+    mode: str = "onebot"
+    disable_mijia_in_stock_mode: bool = False
+
+
+@dataclass(frozen=True)
+class RealtimeVoiceConfig:
+    """Provider-agnostic config for Mode 3 (Bidirectional Realtime Voice / Bidirectional TTS).
+
+    Conversation audio bypasses OneBot in this mode. Secrets stay local/env only.
+    """
+
+    provider: str = "openai_realtime"
+    endpoint_url: str = "wss://<REALTIME_BACKEND_HOST>/v1/realtime"
+    api_key_env: str = "LX04_REALTIME_API_KEY"
+    voice: str = "default"
+    handoff_after_xiaoai_wake: bool = True
+    auto_reconnect: bool = True
+
+    def resolve_api_key(self, secrets_file: Path | None = None) -> str | None:
+        return resolve_secret(self.api_key_env, "realtime_api_key", secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    wake_word: str = "小爱同学"
+    takeover_on_arbitration_won: bool = True
+    asr_timeout_seconds: float = 10.0
+    agent_reply_timeout_seconds: float = 25.0
+    asr_dedup_window_seconds: float = 3.0
+    allow_barge_in_on_new_wake: bool = True
+
+
+@dataclass(frozen=True)
+class OneBotConfig:
+    mode: str = "mock"
+    host: str = "127.0.0.1"
+    port: int = 6199
+    reverse_ws_url: str = "ws://127.0.0.1:6199/ws"
+    forward_ws_host: str = "127.0.0.1"
+    forward_ws_port: int = 8080
+    access_token_env: str = "LX04_ONEBOT_ACCESS_TOKEN"
+    self_id: int = 100000001
+    user_id: int = 200000001
+    user_nickname: str = "LX04用户"
+    message_type: str = "private"
+    group_id: int = 0
+    auto_reconnect: bool = True
+    heartbeat_interval_seconds: float = 30.0
+    reconnect_interval_seconds: float = 5.0
+
+    def resolve_access_token(self, secrets_file: Path | None = None) -> str | None:
+        """Read optional access token from environment variable or local secret file only."""
+        return resolve_secret(self.access_token_env, "onebot_access_token", secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
+class TTSConfig:
+    audio_source: str = "device_local"
+    provider: str = "auto"
+    voice: str = "default"
+    rate: float = 1.0
+    volume: int = 85
+    play_audio: bool = True
+    save_audio: bool = True
+    output_dir: str = "audio_cache"
+    edge_tts_voice: str = "zh-CN-XiaoxiaoNeural"
+    local_command: tuple[str, ...] = ()
+    local_command_pass_stdin: bool = True
+    http_endpoint: str = "http://127.0.0.1:5000/tts"
+    http_timeout_seconds: float = 15.0
+    http_voice: str = "default"
+    http_api_key_env: str = "LX04_TTS_API_KEY"
+
+    def resolve_http_api_key(self, secrets_file: Path | None = None) -> str | None:
+        return resolve_secret(self.http_api_key_env, "tts_http_api_key", secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
+class DisplayConfig:
+    """On-speaker emotion orb and screen settings (also previewable in PC browser)."""
+
+    theme: str = "aora-cyan"
+    expression_pack_dir: str = "config/expression_packs"
+    show_subtitles: bool = True
+    subtitle_font_size: int = 20
+    idle_mode: str = "orb"
+    brightness: int = 80
+    auto_screen_off_seconds: int = 300
+    idle_label: str = "待机中"
+    listening_label: str = "聆听中…"
+    thinking_label: str = "思考中…"
+    speaking_label: str = "播报中"
+
+
+@dataclass(frozen=True)
+class MaintenanceConfig:
+    """Device maintenance settings (PIN stays local/env, never in repo)."""
+
+    settings_pin_enabled: bool = False
+    settings_pin_env: str = "LX04_SETTINGS_PIN"
+    log_level: str = "INFO"
+
+    def resolve_settings_pin(self, secrets_file: Path | None = None) -> str | None:
+        return resolve_secret(self.settings_pin_env, "settings_pin", secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    """Unified Settings + Emotion Orb + Status Preview local HTTP server config."""
+
+    host: str = "127.0.0.1"
+    port: int = 8765
+    status_data_file: str = "config/status.sample.json"
+
+
+@dataclass(frozen=True)
+class DailyManagementBridgeConfig:
+    """Placeholder contract config for future OneBot -> Daily Management bridge."""
+
+    enabled: bool = False
+    mode: str = "stub"
+    upstream_base_url: str = "http://<DAILY_MGMT_HOST>:<PORT>"
+    api_token_env: str = "LX04_DAILY_MGMT_TOKEN"
+    route_prefixes: tuple[str, ...] = ("日程", "待办", "记一下")
+
+    def resolve_api_token(self, secrets_file: Path | None = None) -> str | None:
+        return resolve_secret(self.api_token_env, "daily_mgmt_api_token", secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    device: DeviceConfig = field(default_factory=DeviceConfig)
+    conversation: ConversationConfig = field(default_factory=ConversationConfig)
+    realtime: RealtimeVoiceConfig = field(default_factory=RealtimeVoiceConfig)
+    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
+    onebot: OneBotConfig = field(default_factory=OneBotConfig)
+    tts: TTSConfig = field(default_factory=TTSConfig)
+    display: DisplayConfig = field(default_factory=DisplayConfig)
+    maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    daily_management_bridge: DailyManagementBridgeConfig = field(
+        default_factory=DailyManagementBridgeConfig
+    )
+
+
+def _as_dict(raw: dict[str, Any], key: str) -> dict[str, Any]:
+    section = raw.get(key, {})
+    if not isinstance(section, dict):
+        raise ConfigError(f"Config section [{key}] must be a table.")
+    return section
+
+
+def validate_config(cfg: AppConfig) -> None:
+    """Validate structural invariants and LX04 safety guardrails."""
+    model = cfg.device.expected_model.strip().upper()
+    if model != SUPPORTED_DEVICE_MODEL:
+        raise ConfigError(
+            f"Unsupported target device model {cfg.device.expected_model!r}. "
+            "lx04-onebot ONLY targets LX04; never apply LX04 firmware or workflows to X08E or other models."
+        )
+
+    if cfg.device.source_mode not in {"mock", "logcat_stub"}:
+        raise ConfigError(f"Unknown device.source_mode: {cfg.device.source_mode!r}")
+
+    if cfg.conversation.mode not in SUPPORTED_CONVERSATION_MODES:
+        raise ConfigError(f"Unknown conversation.mode: {cfg.conversation.mode!r}")
+
+    if cfg.conversation.mode == "stock_xiaoai" and cfg.conversation.disable_mijia_in_stock_mode:
+        raise ConfigError(
+            "In stock_xiaoai mode, Mi Home (米家) MUST NOT be disabled "
+            "(conversation.disable_mijia_in_stock_mode must be false)."
+        )
+
+    if cfg.realtime.provider not in SUPPORTED_REALTIME_PROVIDERS:
+        raise ConfigError(f"Unknown realtime.provider: {cfg.realtime.provider!r}")
+
+    if cfg.onebot.mode not in SUPPORTED_ONEBOT_MODES:
+        raise ConfigError(f"Unknown onebot.mode: {cfg.onebot.mode!r}")
+
+    if not (1 <= cfg.onebot.port <= 65535) or not (1 <= cfg.onebot.forward_ws_port <= 65535):
+        raise ConfigError("OneBot port numbers must be in range 1..65535.")
+
+    if cfg.onebot.message_type not in {"private", "group"}:
+        raise ConfigError(f"Unsupported onebot.message_type: {cfg.onebot.message_type!r}")
+
+    if cfg.onebot.message_type == "group" and cfg.onebot.group_id <= 0:
+        raise ConfigError("onebot.group_id must be a positive integer when message_type='group'.")
+
+    if cfg.tts.audio_source not in SUPPORTED_TTS_AUDIO_SOURCES:
+        raise ConfigError(f"Unknown tts.audio_source: {cfg.tts.audio_source!r}")
+
+    if cfg.tts.provider not in SUPPORTED_TTS_PROVIDERS:
+        raise ConfigError(f"Unknown tts.provider: {cfg.tts.provider!r}")
+
+    if not (0.5 <= cfg.tts.rate <= 2.0):
+        raise ConfigError("tts.rate must be between 0.5 and 2.0.")
+
+    if not (0 <= cfg.tts.volume <= 100):
+        raise ConfigError("tts.volume must be between 0 and 100.")
+
+    if cfg.pipeline.asr_timeout_seconds <= 0 or cfg.pipeline.agent_reply_timeout_seconds <= 0:
+        raise ConfigError("Pipeline timeout values must be positive.")
+
+    if cfg.display.idle_mode not in SUPPORTED_IDLE_MODES:
+        raise ConfigError(f"Unknown display.idle_mode: {cfg.display.idle_mode!r}")
+
+    if not (10 <= cfg.display.brightness <= 100):
+        raise ConfigError("display.brightness must be between 10 and 100.")
+
+    if not (12 <= cfg.display.subtitle_font_size <= 48):
+        raise ConfigError("display.subtitle_font_size must be between 12 and 48.")
+
+    if cfg.display.auto_screen_off_seconds < 0:
+        raise ConfigError("display.auto_screen_off_seconds cannot be negative.")
+
+    if not (1 <= cfg.web.port <= 65535):
+        raise ConfigError("web.port must be in range 1..65535.")
+
+    if cfg.daily_management_bridge.mode not in {"stub"}:
+        raise ConfigError(
+            f"Unsupported daily_management_bridge.mode: {cfg.daily_management_bridge.mode!r}. "
+            "Only 'stub' placeholder exists before the bridge is implemented."
+        )
+
+
+def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
+    """Build and validate an AppConfig from a parsed dict."""
+    dev_raw = _as_dict(raw, "device")
+    pat_raw = dev_raw.get("logcat_patterns", {})
+    if not isinstance(pat_raw, dict):
+        raise ConfigError("Config section [device.logcat_patterns] must be a table.")
+
+    patterns = LogcatPatternConfig(
+        wake_heard_regex=str(pat_raw.get("wake_heard_regex", LogcatPatternConfig.wake_heard_regex)),
+        arbitration_won_regex=str(
+            pat_raw.get("arbitration_won_regex", LogcatPatternConfig.arbitration_won_regex)
+        ),
+        tts_card_regex=str(pat_raw.get("tts_card_regex", LogcatPatternConfig.tts_card_regex)),
+        asr_final_regex=str(pat_raw.get("asr_final_regex", LogcatPatternConfig.asr_final_regex)),
+    )
+
+    device = DeviceConfig(
+        expected_model=str(dev_raw.get("expected_model", SUPPORTED_DEVICE_MODEL)),
+        device_id=str(dev_raw.get("device_id", DeviceConfig.device_id)),
+        device_name=str(dev_raw.get("device_name", DeviceConfig.device_name)),
+        firmware_target=str(dev_raw.get("firmware_target", DeviceConfig.firmware_target)),
+        source_mode=str(dev_raw.get("source_mode", DeviceConfig.source_mode)),
+        logcat_patterns=patterns,
+    )
+
+    conv_raw = _as_dict(raw, "conversation")
+    conversation = ConversationConfig(
+        mode=str(conv_raw.get("mode", ConversationConfig.mode)),
+        disable_mijia_in_stock_mode=bool(
+            conv_raw.get("disable_mijia_in_stock_mode", ConversationConfig.disable_mijia_in_stock_mode)
+        ),
+    )
+
+    rt_raw = _as_dict(raw, "realtime")
+    realtime = RealtimeVoiceConfig(
+        provider=str(rt_raw.get("provider", RealtimeVoiceConfig.provider)),
+        endpoint_url=str(rt_raw.get("endpoint_url", RealtimeVoiceConfig.endpoint_url)),
+        api_key_env=str(rt_raw.get("api_key_env", RealtimeVoiceConfig.api_key_env)),
+        voice=str(rt_raw.get("voice", RealtimeVoiceConfig.voice)),
+        handoff_after_xiaoai_wake=bool(
+            rt_raw.get("handoff_after_xiaoai_wake", RealtimeVoiceConfig.handoff_after_xiaoai_wake)
+        ),
+        auto_reconnect=bool(rt_raw.get("auto_reconnect", RealtimeVoiceConfig.auto_reconnect)),
+    )
+
+    pipe_raw = _as_dict(raw, "pipeline")
+    pipeline = PipelineConfig(
+        wake_word=str(pipe_raw.get("wake_word", PipelineConfig.wake_word)),
+        takeover_on_arbitration_won=bool(
+            pipe_raw.get("takeover_on_arbitration_won", PipelineConfig.takeover_on_arbitration_won)
+        ),
+        asr_timeout_seconds=float(
+            pipe_raw.get("asr_timeout_seconds", PipelineConfig.asr_timeout_seconds)
+        ),
+        agent_reply_timeout_seconds=float(
+            pipe_raw.get("agent_reply_timeout_seconds", PipelineConfig.agent_reply_timeout_seconds)
+        ),
+        asr_dedup_window_seconds=float(
+            pipe_raw.get("asr_dedup_window_seconds", PipelineConfig.asr_dedup_window_seconds)
+        ),
+        allow_barge_in_on_new_wake=bool(
+            pipe_raw.get("allow_barge_in_on_new_wake", PipelineConfig.allow_barge_in_on_new_wake)
+        ),
+    )
+
+    ob_raw = _as_dict(raw, "onebot")
+    onebot = OneBotConfig(
+        mode=str(ob_raw.get("mode", OneBotConfig.mode)),
+        host=str(ob_raw.get("host", OneBotConfig.host)),
+        port=int(ob_raw.get("port", OneBotConfig.port)),
+        reverse_ws_url=str(ob_raw.get("reverse_ws_url", OneBotConfig.reverse_ws_url)),
+        forward_ws_host=str(ob_raw.get("forward_ws_host", OneBotConfig.forward_ws_host)),
+        forward_ws_port=int(ob_raw.get("forward_ws_port", OneBotConfig.forward_ws_port)),
+        access_token_env=str(ob_raw.get("access_token_env", OneBotConfig.access_token_env)),
+        self_id=int(ob_raw.get("self_id", OneBotConfig.self_id)),
+        user_id=int(ob_raw.get("user_id", OneBotConfig.user_id)),
+        user_nickname=str(ob_raw.get("user_nickname", OneBotConfig.user_nickname)),
+        message_type=str(ob_raw.get("message_type", OneBotConfig.message_type)),
+        group_id=int(ob_raw.get("group_id", OneBotConfig.group_id)),
+        auto_reconnect=bool(ob_raw.get("auto_reconnect", OneBotConfig.auto_reconnect)),
+        heartbeat_interval_seconds=float(
+            ob_raw.get("heartbeat_interval_seconds", OneBotConfig.heartbeat_interval_seconds)
+        ),
+        reconnect_interval_seconds=float(
+            ob_raw.get("reconnect_interval_seconds", OneBotConfig.reconnect_interval_seconds)
+        ),
+    )
+
+    tts_raw = _as_dict(raw, "tts")
+    raw_cmd = tts_raw.get("local_command", [])
+    if not isinstance(raw_cmd, list) or not all(isinstance(item, str) for item in raw_cmd):
+        raise ConfigError("tts.local_command must be a list of strings.")
+    tts = TTSConfig(
+        audio_source=str(tts_raw.get("audio_source", TTSConfig.audio_source)),
+        provider=str(tts_raw.get("provider", TTSConfig.provider)),
+        voice=str(tts_raw.get("voice", TTSConfig.voice)),
+        rate=float(tts_raw.get("rate", TTSConfig.rate)),
+        volume=int(tts_raw.get("volume", TTSConfig.volume)),
+        play_audio=bool(tts_raw.get("play_audio", TTSConfig.play_audio)),
+        save_audio=bool(tts_raw.get("save_audio", TTSConfig.save_audio)),
+        output_dir=str(tts_raw.get("output_dir", TTSConfig.output_dir)),
+        edge_tts_voice=str(tts_raw.get("edge_tts_voice", TTSConfig.edge_tts_voice)),
+        local_command=tuple(raw_cmd),
+        local_command_pass_stdin=bool(
+            tts_raw.get("local_command_pass_stdin", TTSConfig.local_command_pass_stdin)
+        ),
+        http_endpoint=str(tts_raw.get("http_endpoint", TTSConfig.http_endpoint)),
+        http_timeout_seconds=float(
+            tts_raw.get("http_timeout_seconds", TTSConfig.http_timeout_seconds)
+        ),
+        http_voice=str(tts_raw.get("http_voice", TTSConfig.http_voice)),
+        http_api_key_env=str(tts_raw.get("http_api_key_env", TTSConfig.http_api_key_env)),
+    )
+
+    disp_raw = _as_dict(raw, "display")
+    display = DisplayConfig(
+        theme=str(disp_raw.get("theme", DisplayConfig.theme)),
+        expression_pack_dir=str(
+            disp_raw.get("expression_pack_dir", DisplayConfig.expression_pack_dir)
+        ),
+        show_subtitles=bool(disp_raw.get("show_subtitles", DisplayConfig.show_subtitles)),
+        subtitle_font_size=int(disp_raw.get("subtitle_font_size", DisplayConfig.subtitle_font_size)),
+        idle_mode=str(disp_raw.get("idle_mode", DisplayConfig.idle_mode)),
+        brightness=int(disp_raw.get("brightness", DisplayConfig.brightness)),
+        auto_screen_off_seconds=int(
+            disp_raw.get("auto_screen_off_seconds", DisplayConfig.auto_screen_off_seconds)
+        ),
+        idle_label=str(disp_raw.get("idle_label", DisplayConfig.idle_label)),
+        listening_label=str(disp_raw.get("listening_label", DisplayConfig.listening_label)),
+        thinking_label=str(disp_raw.get("thinking_label", DisplayConfig.thinking_label)),
+        speaking_label=str(disp_raw.get("speaking_label", DisplayConfig.speaking_label)),
+    )
+
+    maint_raw = _as_dict(raw, "maintenance")
+    maintenance = MaintenanceConfig(
+        settings_pin_enabled=bool(
+            maint_raw.get("settings_pin_enabled", MaintenanceConfig.settings_pin_enabled)
+        ),
+        settings_pin_env=str(maint_raw.get("settings_pin_env", MaintenanceConfig.settings_pin_env)),
+        log_level=str(maint_raw.get("log_level", MaintenanceConfig.log_level)),
+    )
+
+    web_raw = _as_dict(raw, "web")
+    web = WebConfig(
+        host=str(web_raw.get("host", WebConfig.host)),
+        port=int(web_raw.get("port", WebConfig.port)),
+        status_data_file=str(web_raw.get("status_data_file", WebConfig.status_data_file)),
+    )
+
+    br_raw = _as_dict(raw, "daily_management_bridge")
+    raw_prefixes = br_raw.get("route_prefixes", list(DailyManagementBridgeConfig.route_prefixes))
+    if not isinstance(raw_prefixes, list) or not all(isinstance(p, str) for p in raw_prefixes):
+        raise ConfigError("daily_management_bridge.route_prefixes must be a list of strings.")
+    bridge = DailyManagementBridgeConfig(
+        enabled=bool(br_raw.get("enabled", DailyManagementBridgeConfig.enabled)),
+        mode=str(br_raw.get("mode", DailyManagementBridgeConfig.mode)),
+        upstream_base_url=str(
+            br_raw.get("upstream_base_url", DailyManagementBridgeConfig.upstream_base_url)
+        ),
+        api_token_env=str(br_raw.get("api_token_env", DailyManagementBridgeConfig.api_token_env)),
+        route_prefixes=tuple(raw_prefixes),
+    )
+
+    cfg = AppConfig(
+        device=device,
+        conversation=conversation,
+        realtime=realtime,
+        pipeline=pipeline,
+        onebot=onebot,
+        tts=tts,
+        display=display,
+        maintenance=maintenance,
+        web=web,
+        daily_management_bridge=bridge,
+    )
+    validate_config(cfg)
+    return cfg
+
+
+def load_config(path: str | Path) -> AppConfig:
+    """Load and validate an AppConfig from a TOML file."""
+    cfg_path = Path(path)
+    if not cfg_path.is_file():
+        raise ConfigError(f"Configuration file not found: {cfg_path}")
+
+    with cfg_path.open("rb") as fh:
+        raw = tomllib.load(fh)
+    return parse_config_dict(raw)
+
+
+def _toml_val(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_val(item) for item in value) + "]"
+    raise TypeError(f"Unsupported TOML value type: {type(value)!r}")
+
+
+def dump_config_toml(cfg: AppConfig) -> str:
+    """Serialize AppConfig to a secret-free TOML string."""
+    lines: list[str] = [
+        "# lx04-onebot 本地运行配置（无明文密钥；令牌与 API Key 仅存环境变量或 config/secrets.local.json）",
+        "",
+        "[device]",
+        f"expected_model = {_toml_val(cfg.device.expected_model)}",
+        f"device_id = {_toml_val(cfg.device.device_id)}",
+        f"device_name = {_toml_val(cfg.device.device_name)}",
+        f"firmware_target = {_toml_val(cfg.device.firmware_target)}",
+        f"source_mode = {_toml_val(cfg.device.source_mode)}",
+        "",
+        "[device.logcat_patterns]",
+        f"wake_heard_regex = {_toml_val(cfg.device.logcat_patterns.wake_heard_regex)}",
+        f"arbitration_won_regex = {_toml_val(cfg.device.logcat_patterns.arbitration_won_regex)}",
+        f"tts_card_regex = {_toml_val(cfg.device.logcat_patterns.tts_card_regex)}",
+        f"asr_final_regex = {_toml_val(cfg.device.logcat_patterns.asr_final_regex)}",
+        "",
+        "[conversation]",
+        f"mode = {_toml_val(cfg.conversation.mode)}",
+        f"disable_mijia_in_stock_mode = {_toml_val(cfg.conversation.disable_mijia_in_stock_mode)}",
+        "",
+        "[realtime]",
+        f"provider = {_toml_val(cfg.realtime.provider)}",
+        f"endpoint_url = {_toml_val(cfg.realtime.endpoint_url)}",
+        f"api_key_env = {_toml_val(cfg.realtime.api_key_env)}",
+        f"voice = {_toml_val(cfg.realtime.voice)}",
+        f"handoff_after_xiaoai_wake = {_toml_val(cfg.realtime.handoff_after_xiaoai_wake)}",
+        f"auto_reconnect = {_toml_val(cfg.realtime.auto_reconnect)}",
+        "",
+        "[pipeline]",
+        f"wake_word = {_toml_val(cfg.pipeline.wake_word)}",
+        f"takeover_on_arbitration_won = {_toml_val(cfg.pipeline.takeover_on_arbitration_won)}",
+        f"asr_timeout_seconds = {_toml_val(cfg.pipeline.asr_timeout_seconds)}",
+        f"agent_reply_timeout_seconds = {_toml_val(cfg.pipeline.agent_reply_timeout_seconds)}",
+        f"asr_dedup_window_seconds = {_toml_val(cfg.pipeline.asr_dedup_window_seconds)}",
+        f"allow_barge_in_on_new_wake = {_toml_val(cfg.pipeline.allow_barge_in_on_new_wake)}",
+        "",
+        "[onebot]",
+        f"mode = {_toml_val(cfg.onebot.mode)}",
+        f"host = {_toml_val(cfg.onebot.host)}",
+        f"port = {_toml_val(cfg.onebot.port)}",
+        f"reverse_ws_url = {_toml_val(cfg.onebot.reverse_ws_url)}",
+        f"forward_ws_host = {_toml_val(cfg.onebot.forward_ws_host)}",
+        f"forward_ws_port = {_toml_val(cfg.onebot.forward_ws_port)}",
+        f"access_token_env = {_toml_val(cfg.onebot.access_token_env)}",
+        f"self_id = {_toml_val(cfg.onebot.self_id)}",
+        f"user_id = {_toml_val(cfg.onebot.user_id)}",
+        f"user_nickname = {_toml_val(cfg.onebot.user_nickname)}",
+        f"message_type = {_toml_val(cfg.onebot.message_type)}",
+        f"group_id = {_toml_val(cfg.onebot.group_id)}",
+        f"auto_reconnect = {_toml_val(cfg.onebot.auto_reconnect)}",
+        f"heartbeat_interval_seconds = {_toml_val(cfg.onebot.heartbeat_interval_seconds)}",
+        f"reconnect_interval_seconds = {_toml_val(cfg.onebot.reconnect_interval_seconds)}",
+        "",
+        "[tts]",
+        f"audio_source = {_toml_val(cfg.tts.audio_source)}",
+        f"provider = {_toml_val(cfg.tts.provider)}",
+        f"voice = {_toml_val(cfg.tts.voice)}",
+        f"rate = {_toml_val(cfg.tts.rate)}",
+        f"volume = {_toml_val(cfg.tts.volume)}",
+        f"play_audio = {_toml_val(cfg.tts.play_audio)}",
+        f"save_audio = {_toml_val(cfg.tts.save_audio)}",
+        f"output_dir = {_toml_val(cfg.tts.output_dir)}",
+        f"edge_tts_voice = {_toml_val(cfg.tts.edge_tts_voice)}",
+        f"local_command = {_toml_val(list(cfg.tts.local_command))}",
+        f"local_command_pass_stdin = {_toml_val(cfg.tts.local_command_pass_stdin)}",
+        f"http_endpoint = {_toml_val(cfg.tts.http_endpoint)}",
+        f"http_timeout_seconds = {_toml_val(cfg.tts.http_timeout_seconds)}",
+        f"http_voice = {_toml_val(cfg.tts.http_voice)}",
+        f"http_api_key_env = {_toml_val(cfg.tts.http_api_key_env)}",
+        "",
+        "[display]",
+        f"theme = {_toml_val(cfg.display.theme)}",
+        f"expression_pack_dir = {_toml_val(cfg.display.expression_pack_dir)}",
+        f"show_subtitles = {_toml_val(cfg.display.show_subtitles)}",
+        f"subtitle_font_size = {_toml_val(cfg.display.subtitle_font_size)}",
+        f"idle_mode = {_toml_val(cfg.display.idle_mode)}",
+        f"brightness = {_toml_val(cfg.display.brightness)}",
+        f"auto_screen_off_seconds = {_toml_val(cfg.display.auto_screen_off_seconds)}",
+        f"idle_label = {_toml_val(cfg.display.idle_label)}",
+        f"listening_label = {_toml_val(cfg.display.listening_label)}",
+        f"thinking_label = {_toml_val(cfg.display.thinking_label)}",
+        f"speaking_label = {_toml_val(cfg.display.speaking_label)}",
+        "",
+        "[maintenance]",
+        f"settings_pin_enabled = {_toml_val(cfg.maintenance.settings_pin_enabled)}",
+        f"settings_pin_env = {_toml_val(cfg.maintenance.settings_pin_env)}",
+        f"log_level = {_toml_val(cfg.maintenance.log_level)}",
+        "",
+        "[web]",
+        f"host = {_toml_val(cfg.web.host)}",
+        f"port = {_toml_val(cfg.web.port)}",
+        f"status_data_file = {_toml_val(cfg.web.status_data_file)}",
+        "",
+        "[daily_management_bridge]",
+        f"enabled = {_toml_val(cfg.daily_management_bridge.enabled)}",
+        f"mode = {_toml_val(cfg.daily_management_bridge.mode)}",
+        f"upstream_base_url = {_toml_val(cfg.daily_management_bridge.upstream_base_url)}",
+        f"api_token_env = {_toml_val(cfg.daily_management_bridge.api_token_env)}",
+        f"route_prefixes = {_toml_val(list(cfg.daily_management_bridge.route_prefixes))}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def save_config_toml(cfg: AppConfig, path: str | Path) -> Path:
+    """Validate and write AppConfig to a local TOML path (never writes secrets)."""
+    validate_config(cfg)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(dump_config_toml(cfg), encoding="utf-8")
+    return target
+
+
+def config_to_basic_settings_dict(
+    cfg: AppConfig,
+    *,
+    secrets_file: Path | None = None,
+) -> dict[str, Any]:
+    """Export strictly the Basic Settings fields (for speaker & browser Settings UI).
+
+    Intentionally excludes: quota dashboard config, smart home, extra platform LLM keys/models,
+    and plugin-specific options. Secrets are represented as boolean presence flags only.
+    """
+    return {
+        "conversation": {
+            "mode": cfg.conversation.mode,
+            "disable_mijia_in_stock_mode": cfg.conversation.disable_mijia_in_stock_mode,
+        },
+        "realtime": {
+            "provider": cfg.realtime.provider,
+            "endpoint_url": cfg.realtime.endpoint_url,
+            "api_key_env": cfg.realtime.api_key_env,
+            "has_api_key": bool(cfg.realtime.resolve_api_key(secrets_file=secrets_file)),
+            "voice": cfg.realtime.voice,
+            "handoff_after_xiaoai_wake": cfg.realtime.handoff_after_xiaoai_wake,
+            "auto_reconnect": cfg.realtime.auto_reconnect,
+        },
+        "connection": {
+            "mode": cfg.onebot.mode,
+            "host": cfg.onebot.host,
+            "port": cfg.onebot.port,
+            "reverse_ws_url": cfg.onebot.reverse_ws_url,
+            "forward_ws_host": cfg.onebot.forward_ws_host,
+            "forward_ws_port": cfg.onebot.forward_ws_port,
+            "access_token_env": cfg.onebot.access_token_env,
+            "has_access_token": bool(cfg.onebot.resolve_access_token(secrets_file=secrets_file)),
+            "self_id": cfg.onebot.self_id,
+            "user_id": cfg.onebot.user_id,
+            "user_nickname": cfg.onebot.user_nickname,
+            "message_type": cfg.onebot.message_type,
+            "group_id": cfg.onebot.group_id,
+            "auto_reconnect": cfg.onebot.auto_reconnect,
+            "reconnect_interval_seconds": cfg.onebot.reconnect_interval_seconds,
+        },
+        "wake": {
+            "wake_word": cfg.pipeline.wake_word,
+            "takeover_on_arbitration_won": cfg.pipeline.takeover_on_arbitration_won,
+            "asr_timeout_seconds": cfg.pipeline.asr_timeout_seconds,
+        },
+        "playback": {
+            "audio_source": cfg.tts.audio_source,
+            "provider": cfg.tts.provider,
+            "voice": cfg.tts.voice,
+            "rate": cfg.tts.rate,
+            "volume": cfg.tts.volume,
+            "play_audio": cfg.tts.play_audio,
+            "allow_barge_in_on_new_wake": cfg.pipeline.allow_barge_in_on_new_wake,
+        },
+        "display": {
+            "theme": cfg.display.theme,
+            "show_subtitles": cfg.display.show_subtitles,
+            "subtitle_font_size": cfg.display.subtitle_font_size,
+            "idle_mode": cfg.display.idle_mode,
+            "brightness": cfg.display.brightness,
+            "auto_screen_off_seconds": cfg.display.auto_screen_off_seconds,
+            "idle_label": cfg.display.idle_label,
+            "listening_label": cfg.display.listening_label,
+            "thinking_label": cfg.display.thinking_label,
+            "speaking_label": cfg.display.speaking_label,
+        },
+        "maintenance": {
+            "expected_model": cfg.device.expected_model,
+            "firmware_target": cfg.device.firmware_target,
+            "device_id": cfg.device.device_id,
+            "device_name": cfg.device.device_name,
+            "settings_pin_enabled": cfg.maintenance.settings_pin_enabled,
+            "has_settings_pin": bool(cfg.maintenance.resolve_settings_pin(secrets_file=secrets_file)),
+            "log_level": cfg.maintenance.log_level,
+        },
+    }

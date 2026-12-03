@@ -1,0 +1,12 @@
+{
+  "plugin_id": "hermes-companion",
+  "name": "Hermes 扩展插件",
+  "platform": "hermes",
+  "version": "0.1.0-planned",
+  "description": "面向 Hermes 生态的扩展与实时语音（模式 3）辅助插件；不反编译或修改闭源 Nabu APK。",
+  "supported_targets": ["pc", "speaker"],
+  "default_target": "pc",
+  "status": "planned",
+  "capabilities": ["realtime_handoff_hooks", "session_status"],
+  "entrypoint": ""
+}

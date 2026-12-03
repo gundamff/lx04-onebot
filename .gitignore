@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configs & secrets (never commit real endpoints/tokens/cookies)
+config/config.local.toml
+config/*.local.toml
+config/status.local.json
+config/*.local.json
+config/secrets.*
+*.env
+.env
+.env.*
+!.env.example
+
+# Device dumps, logs, audio captures, audio cache, firmware images
+logs/
+*.log
+audio_cache/
+captures/
+dumps/
+flash/downloads/
+flash/backups/
+*.pcap
+*.wav
+*.mp3
+*.ogg
+*.aiff
+*.pcm
+*.bin
+*.img
+*.apk
+*.apks
+*.zip
+*.rar
+*.7z
+*.tar.gz
+
+# Android / Gradle (reserved for future on-device client)
+device/.gradle/
+device/local.properties
+device/**/build/
+*.jks
+*.keystore
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini

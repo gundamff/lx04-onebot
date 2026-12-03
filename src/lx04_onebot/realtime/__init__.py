@@ -1,0 +1,37 @@
+"""Provider-agnostic bidirectional realtime voice backend interfaces (Conversation Mode 3).
+
+Mode 3 bypasses OneBot for the live speech session and connects directly to a
+bidirectional realtime voice / bidirectional TTS backend such as:
+- OpenAI Realtime
+- Gemini Live
+- Doubao Seeduplex
+- Hermes
+- Custom compatible WebSocket/WebRTC endpoints
+
+XiaoAI wake-word arbitration can still trigger the session handoff, after which
+microphone capture and speaker output belong to the realtime backend.
+
+NOTE: First version defines the clean provider-agnostic contract and configuration
+surfaces only. Platform-specific audio streaming implementations will be added by
+priority without reverse-engineering or modifying any closed-source Nabu APK.
+"""
+
+from __future__ import annotations
+
+from lx04_onebot.realtime.base import (
+    RealtimeAudioChunk,
+    RealtimeEvent,
+    RealtimeSessionInfo,
+    RealtimeVoiceBackend,
+    RealtimeVoiceBackendStub,
+    create_realtime_backend,
+)
+
+__all__ = [
+    "RealtimeAudioChunk",
+    "RealtimeEvent",
+    "RealtimeSessionInfo",
+    "RealtimeVoiceBackend",
+    "RealtimeVoiceBackendStub",
+    "create_realtime_backend",
+]

@@ -1,0 +1,15 @@
+{
+  "id": "aora-cyan",
+  "name": "星海蓝瞳 (Aora Cyan)",
+  "author": "lx04-onebot (inspired by open-source emotion-orb lineage)",
+  "version": "1.0.0",
+  "background": "#070b14",
+  "glow": "#22d3ee",
+  "core_primary": "#38bdf8",
+  "core_secondary": "#6366f1",
+  "eye_color": "#e0f2fe",
+  "accent_listening": "#34d399",
+  "accent_thinking": "#a78bfa",
+  "accent_speaking": "#fbbf24",
+  "eye_style": "rounded"
+}

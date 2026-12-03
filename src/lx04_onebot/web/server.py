@@ -1,0 +1,224 @@
+"""Pure-stdlib local HTTP server for unified LX04/PC Settings, Emotion Orb, and Status Preview."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from lx04_onebot.config import ConfigError
+from lx04_onebot.web.runtime import PreviewRuntime
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class LX04WebServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], runtime: PreviewRuntime) -> None:
+        self.runtime = runtime
+        super().__init__(server_address, _RequestHandler)
+
+
+class _RequestHandler(BaseHTTPRequestHandler):
+    server: LX04WebServer  # type: ignore[assignment]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_len = int(self.headers.get("Content-Length", "0") or "0")
+        if raw_len <= 0:
+            return {}
+        if raw_len > 2 * 1024 * 1024:
+            raise ValueError("请求体过大（上限 2MB）。")
+        raw = self.rfile.read(raw_len)
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON 请求体必须是对象。")
+        return parsed
+
+    def _serve_file(self, file_path: Path, fallback_ct: str = "application/octet-stream") -> None:
+        if not file_path.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        ct, _ = mimetypes.guess_type(str(file_path))
+        content_type = ct or fallback_ct
+        if content_type.startswith("text/") or content_type in {
+            "application/javascript",
+            "application/json",
+        }:
+            content_type = f"{content_type}; charset=utf-8"
+        self._send_bytes(HTTPStatus.OK, file_path.read_bytes(), content_type)
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        rt = self.server.runtime
+
+        if path in {"/", "/orb", "/settings", "/status"}:
+            self._serve_file(STATIC_DIR / "index.html", "text/html")
+            return
+
+        if path.startswith("/static/"):
+            rel = unquote(path[len("/static/"):])
+            safe_name = Path(rel).name
+            if safe_name != rel:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
+                return
+            self._serve_file(STATIC_DIR / safe_name)
+            return
+
+        if path == "/api/settings":
+            self._send_json(HTTPStatus.OK, rt.get_basic_settings_payload())
+            return
+
+        if path == "/api/orb":
+            self._send_json(HTTPStatus.OK, rt.get_orb_snapshot())
+            return
+
+        if path == "/api/logs":
+            self._send_json(HTTPStatus.OK, {"logs": rt.get_logs()})
+            return
+
+        if path == "/api/status":
+            self._send_json(HTTPStatus.OK, rt.get_status_dashboard_data())
+            return
+
+        if path.startswith("/api/audio/"):
+            filename = unquote(path[len("/api/audio/"):])
+            audio_file = rt.resolve_audio_file(filename)
+            if audio_file is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Audio file not found"})
+                return
+            ct = "audio/mpeg" if audio_file.suffix.lower() == ".mp3" else "audio/wav"
+            self._serve_file(audio_file, ct)
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        rt = self.server.runtime
+
+        try:
+            body = self._read_json_body()
+        except Exception as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"无效 JSON：{exc}"})
+            return
+
+        pin_header = self.headers.get("X-LX04-PIN") or body.get("pin")
+
+        try:
+            if path == "/api/settings":
+                res = rt.update_basic_settings(body, provided_pin=pin_header)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/settings/reset":
+                res = rt.reset_basic_settings(provided_pin=pin_header)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/connection/test":
+                res = rt.test_connection()
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/expression-packs/import":
+                pack = rt.import_expression_pack(body.get("pack", body))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "pack": pack, "expression_packs": rt.list_expression_packs()},
+                )
+                return
+
+            if path == "/api/orb/state":
+                state = str(body.get("state", "idle"))
+                subtitle = body.get("subtitle")
+                snap = rt.set_preview_orb_state(state, subtitle=subtitle if isinstance(subtitle, str) else None)
+                self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path == "/api/chat":
+                text = str(body.get("text", ""))
+                sim_lost = bool(body.get("simulate_arbitration_lost", False))
+                play_host = body.get("play_on_host_speaker")
+                res = rt.run_text_turn(
+                    text,
+                    simulate_arbitration_lost=sim_lost,
+                    play_on_host_speaker=play_host if isinstance(play_host, bool) else None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/tts/test":
+                text = str(body.get("text", "你好，小爱触屏音箱语音播报测试正常。"))
+                res = rt.preview_tts_sample(text)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
+        except PermissionError as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+        except (ConfigError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+
+def create_web_server(
+    runtime: PreviewRuntime,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+) -> LX04WebServer:
+    """Create a bound LX04WebServer instance (useful for both CLI and automated tests)."""
+    bind_host = host or runtime.config.web.host
+    bind_port = runtime.config.web.port if port is None else port
+    return LX04WebServer((bind_host, bind_port), runtime)
+
+
+def run_web_server(
+    runtime: PreviewRuntime,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+) -> None:
+    """Start serving the unified Settings / Emotion Orb / Status Preview UI until Ctrl+C."""
+    server = create_web_server(runtime, host=host, port=port)
+    actual_host, actual_port = server.server_address
+    base = f"http://{actual_host}:{actual_port}"
+    print(f"lx04-onebot 本地 Web 预览与统一设置服务已启动：{base}")
+    print(f"  - 表情球 & 文字->OneBot->TTS 实时试跑 : {base}/orb")
+    print(f"  - 基础设置（与音箱同套页面）           : {base}/settings")
+    print(f"  - 额度与编码状态看板（额外能力预览）    : {base}/status")
+    print("按 Ctrl+C 停止服务。")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n正在关闭服务...")
+    finally:
+        server.server_close()
