@@ -51,7 +51,7 @@
 - [`base.py`](../src/lx04_onebot/realtime/base.py)：定义厂商中立的 `RealtimeVoiceBackend` 抽象基类（`open_session`、`send_audio`、`interrupt`、`receive_events`、`close_session`），覆盖 OpenAI Realtime、Gemini Live、豆包 Seeduplex、Hermes 与自定义端点；第一版提供显式未实现的 `RealtimeVoiceBackendStub`。
 
 ### 5. 统一 Web 与预览服务（`src/lx04_onebot/web/`）
-- [`runtime.py`](../src/lx04_onebot/web/runtime.py) 与 [`server.py`](../src/lx04_onebot/web/server.py)：纯标准库 `ThreadingHTTPServer`，提供 `/orb`（表情球与实时对话）、`/settings`（音箱与电脑同套基础设置页，支持表情包 `.json` 导入与连通/TTS 试听）、`/status`（额外能力：编码与额度轮播看板）以及 `/api/audio/<file>` 音频直出。
+- [`runtime.py`](../src/lx04_onebot/web/runtime.py) 与 [`server.py`](../src/lx04_onebot/web/server.py)：纯标准库 `ThreadingHTTPServer`，支持安全的静态资源及 `static/vendor/` 目录直出，提供 `/orb`（接入 MIT 主线 `@aora-bot/element` `<aora-bot>` 角色引擎与实时对话）、`/settings`（音箱与电脑同套基础设置页，支持 Aora 角色/画风/变体/配色/脸型配置与 `.json` 预设导入、连通测试与 TTS 试听）、`/status`（额外能力：基于 Swiper + Chart.js + Lucide 的编码与额度轮播看板）以及 `/api/audio/<file>` 音频直出。
 
 ### 6. 外部插件注册器与中立接口（`src/lx04_onebot/plugins/`）
 - [`registry.py`](../src/lx04_onebot/plugins/registry.py)：扫描顶层 `plugins/*/plugin.json`，解析各插件声明的 `supported_targets`（`speaker` / `pc`）与能力标签。

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
@@ -110,17 +111,45 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. HTML pages render cleanly
+        # 1. HTML pages render cleanly with Aora Bot Web Component and vendored dashboard libraries
         for route in ("/", "/orb", "/settings", "/status"):
             with urllib.request.urlopen(f"{base}{route}", timeout=5) as resp:
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
                 assert "LX04-OneBot" in html
+                assert "<aora-bot" in html
+                assert 'id="orbSvg"' not in html
+                assert "/static/vendor/aora-bot/aora-bot.js" in html
+                assert "/static/vendor/swiper/swiper-bundle.min.js" in html
+                assert "/static/vendor/chartjs/chart.umd.min.js" in html
+                assert "/static/vendor/lucide/lucide.min.js" in html
+                assert "Powered by" in html
 
-        # 2. Settings GET + POST + local secret isolation
+        # 1b. Vendored static assets serve with strict JS/CSS MIME types, and traversal is blocked
+        for asset_path, expected_ct in (
+            ("/static/vendor/aora-bot/aora-bot.js", "text/javascript"),
+            ("/static/vendor/swiper/swiper-bundle.min.js", "text/javascript"),
+            ("/static/vendor/swiper/swiper-bundle.min.css", "text/css"),
+            ("/static/vendor/chartjs/chart.umd.min.js", "text/javascript"),
+            ("/static/vendor/lucide/lucide.min.js", "text/javascript"),
+        ):
+            with urllib.request.urlopen(f"{base}{asset_path}", timeout=5) as resp:
+                assert resp.status == 200
+                assert expected_ct in resp.headers.get("Content-Type", "")
+                assert len(resp.read()) > 1000
+
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base}/static/..%2Fserver.py", timeout=5)
+        assert exc_info.value.code == 400
+
+        # 2. Settings GET + POST + Aora Bot character config + local secret isolation
         code, settings_data = _http_json(f"{base}/api/settings")
         assert code == 200
         assert settings_data["settings"]["conversation"]["mode"] == "onebot"
+        assert settings_data["aora_catalog"]["license"] == "MIT"
+        pack_ids = {p["id"] for p in settings_data["expression_packs"]}
+        assert {"dot-classic", "beep-neon", "mochi-glass"} <= pack_ids
+        assert "aora-cyan" not in pack_ids
 
         code, updated = _http_json(
             f"{base}/api/settings",
@@ -131,16 +160,28 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
                     "access_token": "local-only-token",
                 },
                 "playback": {"play_audio": False},
-                "display": {"idle_mode": "clock", "brightness": 75},
+                "display": {
+                    "theme": "beep-neon",
+                    "aora_character": "beep",
+                    "aora_style": "vector",
+                    "aora_variant": "neon",
+                    "aora_color": "cyan",
+                    "aora_face": "screen",
+                    "idle_mode": "clock",
+                    "brightness": 75,
+                },
                 "maintenance": {"device_name": "测试音箱 LX04"},
             },
         )
         assert code == 200
         assert updated["settings"]["display"]["idle_mode"] == "clock"
+        assert updated["settings"]["display"]["aora_character"] == "beep"
+        assert updated["settings"]["display"]["aora_variant"] == "neon"
         assert updated["settings"]["connection"]["has_access_token"] is True
         # Secret must NOT appear in saved TOML file
         saved_toml = (tmp_path / "config.local.toml").read_text(encoding="utf-8")
         assert "local-only-token" not in saved_toml
+        assert 'aora_character = "beep"' in saved_toml
         assert (tmp_path / "secrets.local.json").is_file()
 
         # 3. Connection test
@@ -148,13 +189,25 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
         assert code == 200
         assert conn_res["ok"] is True
 
-        # 4. Expression pack import
+        # 4. Expression pack import (Aora Bot preset JSON)
         code, pack_res = _http_json(
             f"{base}/api/expression-packs/import",
-            payload={"pack": {"id": "test-pack", "name": "测试主题包", "glow": "#10b981"}},
+            payload={
+                "pack": {
+                    "id": "test-pack",
+                    "name": "测试 Aora 预设",
+                    "character": "mochi",
+                    "style_id": "pixel",
+                    "variant": "crisp",
+                    "glow": "#10b981",
+                }
+            },
         )
         assert code == 200
         assert pack_res["ok"] is True
+        assert pack_res["pack"]["engine"] == "aora-bot"
+        assert pack_res["pack"]["character"] == "mochi"
+        assert pack_res["pack"]["style_id"] == "pixel"
 
         # 5. Live Text -> OneBot (local_echo_ws) -> Real TTS -> Playable Audio HTTP endpoint
         code, chat_res = _http_json(
@@ -181,3 +234,16 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_third_party_licenses_preserved_without_root_license() -> None:
+    assert not (REPO_ROOT / "LICENSE").exists()
+    assert not (REPO_ROOT / "NOTICE").exists()
+    assert (REPO_ROOT / "third_party" / "aora-bot" / "LICENSE").is_file()
+    assert (REPO_ROOT / "third_party" / "aora-bot" / "TRADEMARKS.md").is_file()
+    assert (REPO_ROOT / "third_party" / "swiper" / "LICENSE").is_file()
+    assert (REPO_ROOT / "third_party" / "chartjs" / "LICENSE.md").is_file()
+    assert (REPO_ROOT / "third_party" / "lucide" / "LICENSE").is_file()
+    refs = (REPO_ROOT / "docs" / "references.md").read_text(encoding="utf-8")
+    assert "Aora Bot License 1.1" not in refs
+    assert "TRADEMARKS.md" in refs

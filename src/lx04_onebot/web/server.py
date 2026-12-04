@@ -15,6 +15,15 @@ from lx04_onebot.web.runtime import PreviewRuntime
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+_EXPLICIT_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
+
 
 class LX04WebServer(ThreadingHTTPServer):
     allow_reuse_address = True
@@ -63,14 +72,27 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if not file_path.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             return
-        ct, _ = mimetypes.guess_type(str(file_path))
-        content_type = ct or fallback_ct
-        if content_type.startswith("text/") or content_type in {
-            "application/javascript",
-            "application/json",
-        }:
-            content_type = f"{content_type}; charset=utf-8"
+        suffix = file_path.suffix.lower()
+        if suffix in _EXPLICIT_MIME_TYPES:
+            content_type = _EXPLICIT_MIME_TYPES[suffix]
+        else:
+            ct, _ = mimetypes.guess_type(str(file_path))
+            content_type = ct or fallback_ct
+            if content_type.startswith("text/") or content_type in {
+                "application/javascript",
+                "application/json",
+            }:
+                content_type = f"{content_type}; charset=utf-8"
         self._send_bytes(HTTPStatus.OK, file_path.read_bytes(), content_type)
+
+    def _resolve_static_path(self, rel_path: str) -> Path | None:
+        if not rel_path or "\\" in rel_path or rel_path.startswith("/"):
+            return None
+        static_root = STATIC_DIR.resolve()
+        candidate = (static_root / rel_path).resolve()
+        if not candidate.is_relative_to(static_root):
+            return None
+        return candidate
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -83,11 +105,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/static/"):
             rel = unquote(path[len("/static/"):])
-            safe_name = Path(rel).name
-            if safe_name != rel:
+            resolved = self._resolve_static_path(rel)
+            if resolved is None:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
                 return
-            self._serve_file(STATIC_DIR / safe_name)
+            self._serve_file(resolved)
             return
 
         if path == "/api/settings":

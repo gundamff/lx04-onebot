@@ -45,66 +45,193 @@ from lx04_onebot.tts import create_tts_provider, list_system_voices
 logger = logging.getLogger(__name__)
 
 BUILTIN_EXPRESSION_PACKS: dict[str, dict[str, Any]] = {
-    "aora-cyan": {
-        "id": "aora-cyan",
-        "name": "星海蓝瞳 (Aora Cyan)",
-        "author": "lx04-onebot",
+    "dot-classic": {
+        "id": "dot-classic",
+        "name": "球球 · 经典实色 (Dot)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
         "version": "1.0.0",
+        "character": "dot",
+        "style_id": "vector",
+        "variant": "solid",
+        "color": "cream",
+        "face": "capsule",
         "background": "#070b14",
-        "glow": "#22d3ee",
-        "core_primary": "#38bdf8",
-        "core_secondary": "#6366f1",
-        "eye_color": "#e0f2fe",
+        "glow": "#e2d4b7",
         "accent_listening": "#34d399",
         "accent_thinking": "#a78bfa",
         "accent_speaking": "#fbbf24",
-        "eye_style": "rounded",
     },
-    "amber-warm": {
-        "id": "amber-warm",
-        "name": "暖橙桌灯 (Amber Warm)",
-        "author": "lx04-onebot",
+    "beep-neon": {
+        "id": "beep-neon",
+        "name": "哔哔机器人 · 暗夜霓虹 (Beep Neon)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
         "version": "1.0.0",
+        "character": "beep",
+        "style_id": "vector",
+        "variant": "neon",
+        "color": "cyan",
+        "face": "screen",
+        "background": "#050914",
+        "glow": "#22d3ee",
+        "accent_listening": "#34d399",
+        "accent_thinking": "#818cf8",
+        "accent_speaking": "#f59e0b",
+    },
+    "mochi-glass": {
+        "id": "mochi-glass",
+        "name": "糯糯 · 柔光琉璃 (Mochi Glass)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
+        "version": "1.0.0",
+        "character": "mochi",
+        "style_id": "vector",
+        "variant": "glass",
+        "color": "blue",
+        "face": "cute",
+        "background": "#060d1c",
+        "glow": "#38bdf8",
+        "accent_listening": "#34d399",
+        "accent_thinking": "#a78bfa",
+        "accent_speaking": "#fbbf24",
+    },
+    "nimbo-soft": {
+        "id": "nimbo-soft",
+        "name": "云宝 · 柔雾云朵 (Nimbo Soft)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
+        "version": "1.0.0",
+        "character": "nimbo",
+        "style_id": "vector",
+        "variant": "soft",
+        "color": "cyan",
+        "face": "sparkle",
+        "background": "#06111c",
+        "glow": "#67e8f9",
+        "accent_listening": "#2dd4bf",
+        "accent_thinking": "#818cf8",
+        "accent_speaking": "#fcd34d",
+    },
+    "miso-sticker": {
+        "id": "miso-sticker",
+        "name": "喵喵 · 暖橙贴纸 (Miso Sticker)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
+        "version": "1.0.0",
+        "character": "miso",
+        "style_id": "vector",
+        "variant": "sticker",
+        "color": "orange",
+        "face": "cute",
         "background": "#120c07",
         "glow": "#fb923c",
-        "core_primary": "#f59e0b",
-        "core_secondary": "#ea580c",
-        "eye_color": "#fef3c7",
         "accent_listening": "#4ade80",
-        "accent_thinking": "#f472b6",
+        "accent_thinking": "#c084fc",
         "accent_speaking": "#fde047",
-        "eye_style": "cute",
     },
-    "mint-calm": {
-        "id": "mint-calm",
-        "name": "青柠护眼 (Mint Calm)",
-        "author": "lx04-onebot",
+    "twinkle-pixel": {
+        "id": "twinkle-pixel",
+        "name": "亮亮 · 像素潮玩 (Twinkle Pixel)",
+        "engine": "aora-bot",
+        "author": "Powered by Aora Bot (MIT)",
         "version": "1.0.0",
-        "background": "#06120f",
-        "glow": "#2dd4bf",
-        "core_primary": "#14b8a6",
-        "core_secondary": "#0ea5e9",
-        "eye_color": "#ccfbf1",
-        "accent_listening": "#a3e635",
-        "accent_thinking": "#818cf8",
-        "accent_speaking": "#38bdf8",
-        "eye_style": "oval",
+        "character": "twinkle",
+        "style_id": "pixel",
+        "variant": "crisp",
+        "color": "yellow",
+        "face": "cute",
+        "background": "#0b0b18",
+        "glow": "#facc15",
+        "accent_listening": "#34d399",
+        "accent_thinking": "#a78bfa",
+        "accent_speaking": "#fb923c",
     },
-    "neon-pulse": {
-        "id": "neon-pulse",
-        "name": "暗夜脉冲 (Neon Pulse)",
-        "author": "lx04-onebot",
-        "version": "1.0.0",
-        "background": "#090612",
-        "glow": "#e879f9",
-        "core_primary": "#c084fc",
-        "core_secondary": "#ec4899",
-        "eye_color": "#fae8ff",
-        "accent_listening": "#22d3ee",
-        "accent_thinking": "#facc15",
-        "accent_speaking": "#fb7185",
-        "eye_style": "visor",
-    },
+}
+
+AORA_CHARACTER_CATALOG: list[dict[str, str]] = [
+    {"id": "dot", "name_zh": "球球", "name_en": "Dot", "note": "经典圆球 · 胶囊眼"},
+    {"id": "mochi", "name_zh": "糯糯", "name_en": "Mochi", "note": "软糯团子"},
+    {"id": "beep", "name_zh": "哔哔", "name_en": "Beep", "note": "桌面小机器人"},
+    {"id": "nimbo", "name_zh": "云宝", "name_en": "Nimbo", "note": "云朵伙伴"},
+    {"id": "twinkle", "name_zh": "亮亮", "name_en": "Twinkle", "note": "小星星"},
+    {"id": "miso", "name_zh": "喵喵", "name_en": "Miso", "note": "橘猫"},
+    {"id": "pip", "name_zh": "团团", "name_en": "Pip", "note": "灵动团子"},
+    {"id": "byte", "name_zh": "比特", "name_en": "Byte", "note": "紫罗兰极客"},
+    {"id": "luna", "name_zh": "露娜", "name_en": "Luna", "note": "弯月"},
+    {"id": "orbi", "name_zh": "环环", "name_en": "Orbi", "note": "行星环"},
+    {"id": "chatty", "name_zh": "叨叨", "name_en": "Chatty", "note": "对话气泡"},
+    {"id": "waddle", "name_zh": "摇摇", "name_en": "Waddle", "note": "小企鹅"},
+    {"id": "hop", "name_zh": "跳跳", "name_en": "Hop", "note": "小兔"},
+    {"id": "lumi", "name_zh": "点点", "name_en": "Lumi", "note": "灵感灯泡"},
+    {"id": "berry", "name_zh": "莓莓", "name_en": "Berry", "note": "小草莓"},
+    {"id": "boba", "name_zh": "波波", "name_en": "Boba", "note": "珍珠奶茶"},
+]
+
+AORA_STYLE_VARIANTS: dict[str, list[str]] = {
+    "vector": [
+        "solid",
+        "neon",
+        "glass",
+        "soft",
+        "outline",
+        "sticker",
+        "paper",
+        "riso",
+        "pencil",
+        "marker",
+        "crayon",
+        "watercolor",
+        "chalk",
+        "origami",
+        "relief",
+        "gothic",
+    ],
+    "pixel": ["crisp", "dot", "block"],
+    "kaomoji": ["plain", "bubble"],
+    "ascii": ["classic"],
+}
+
+AORA_COLOR_OPTIONS: list[dict[str, str]] = [
+    {"id": "", "label": "跟随角色默认"},
+    {"id": "cream", "label": "奶白 (cream)"},
+    {"id": "cyan", "label": "青蓝 (cyan)"},
+    {"id": "blue", "label": "天蓝 (blue)"},
+    {"id": "violet", "label": "紫罗兰 (violet)"},
+    {"id": "orange", "label": "暖橙 (orange)"},
+    {"id": "yellow", "label": "明黄 (yellow)"},
+    {"id": "green", "label": "翠绿 (green)"},
+    {"id": "pink", "label": "粉红 (pink)"},
+    {"id": "magenta", "label": "洋红 (magenta)"},
+    {"id": "red", "label": "赤红 (red)"},
+    {"id": "sage", "label": "鼠尾草 (sage)"},
+    {"id": "ivory", "label": "象牙白 (ivory)"},
+    {"id": "navy", "label": "深海蓝 (navy)"},
+    {"id": "black", "label": "墨黑/反白 (black)"},
+]
+
+AORA_FACE_OPTIONS: list[dict[str, str]] = [
+    {"id": "", "label": "跟随角色默认"},
+    {"id": "cute", "label": "萌系圆眼 (cute)"},
+    {"id": "capsule", "label": "胶囊眼 (capsule)"},
+    {"id": "eyes", "label": "大眼模式 (eyes)"},
+    {"id": "line", "label": "极简线条脸 (line)"},
+    {"id": "sparkle", "label": "星光眼 (sparkle)"},
+    {"id": "glossy", "label": "水润光泽眼 (glossy)"},
+    {"id": "screen", "label": "像素屏眼 (screen)"},
+    {"id": "shades", "label": "墨镜酷眼 (shades)"},
+    {"id": "brow", "label": "有眉表情 (brow)"},
+    {"id": "button", "label": "纽扣眼 (button)"},
+    {"id": "specs", "label": "圆眼镜 (specs)"},
+    {"id": "bigmouth", "label": "大嘴活力 (bigmouth)"},
+]
+
+AORA_STATE_MAPPING: dict[str, dict[str, str]] = {
+    "idle": {"aora_state": "idle", "desc": "自然呼吸眨眼 + 偶发闲置小动作"},
+    "listening": {"aora_state": "listening", "desc": "专注倾听 + 放大聚睛 + 拾音光晕"},
+    "thinking": {"aora_state": "thinking", "desc": "上望思考 + 思维气泡点特效"},
+    "speaking": {"aora_state": "dictating", "desc": "动态张嘴说话 + 声波特效"},
+    "error": {"aora_state": "confused", "desc": "困惑表情提示"},
 }
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
@@ -195,27 +322,32 @@ class PreviewRuntime:
         if not _SAFE_ID_RE.match(pack_id):
             raise ValueError("表情包 id 须为 2-40 位字母、数字、下划线或连字符。")
         name = str(pack_data.get("name", pack_id)).strip() or pack_id
+        style_id = str(pack_data.get("style_id", "vector")).strip() or "vector"
+        if style_id not in AORA_STYLE_VARIANTS:
+            style_id = "vector"
         normalized = {
             "id": pack_id,
             "name": name,
+            "engine": "aora-bot",
             "author": str(pack_data.get("author", "custom")),
             "version": str(pack_data.get("version", "1.0.0")),
+            "character": str(pack_data.get("character", "dot")).strip() or "dot",
+            "style_id": style_id,
+            "variant": str(pack_data.get("variant", "solid")).strip() or "solid",
+            "color": str(pack_data.get("color", "")).strip(),
+            "face": str(pack_data.get("face", "")).strip(),
             "background": str(pack_data.get("background", "#070b14")),
             "glow": str(pack_data.get("glow", "#22d3ee")),
-            "core_primary": str(pack_data.get("core_primary", "#38bdf8")),
-            "core_secondary": str(pack_data.get("core_secondary", "#6366f1")),
-            "eye_color": str(pack_data.get("eye_color", "#e0f2fe")),
             "accent_listening": str(pack_data.get("accent_listening", "#34d399")),
             "accent_thinking": str(pack_data.get("accent_thinking", "#a78bfa")),
             "accent_speaking": str(pack_data.get("accent_speaking", "#fbbf24")),
-            "eye_style": str(pack_data.get("eye_style", "rounded")),
         }
         pack_dir = Path(self.config.display.expression_pack_dir)
         pack_dir.mkdir(parents=True, exist_ok=True)
         # Suffix with .local.json so custom imported packs stay local and gitignored
         out_file = pack_dir / f"{pack_id}.local.json"
         out_file.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        self._log("INFO", f"已导入自定义表情包：{name} ({pack_id})")
+        self._log("INFO", f"已导入自定义 Aora 角色预设：{name} ({pack_id})")
         return normalized
 
     def get_basic_settings_payload(self) -> dict[str, Any]:
@@ -234,6 +366,16 @@ class PreviewRuntime:
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
+                "aora_catalog": {
+                    "engine": "@aora-bot/element@0.3.0",
+                    "license": "MIT",
+                    "upstream": "https://github.com/sam70361/aora-bot",
+                    "characters": AORA_CHARACTER_CATALOG,
+                    "styles": AORA_STYLE_VARIANTS,
+                    "colors": AORA_COLOR_OPTIONS,
+                    "faces": AORA_FACE_OPTIONS,
+                    "state_mapping": AORA_STATE_MAPPING,
+                },
             }
 
     def verify_pin(self, provided_pin: str | None) -> bool:
@@ -321,7 +463,18 @@ class PreviewRuntime:
                 ),
                 display=replace(
                     cfg.display,
-                    theme=str(disp.get("theme", cfg.display.theme)).strip() or "aora-cyan",
+                    theme=str(disp.get("theme", cfg.display.theme)).strip() or "dot-classic",
+                    aora_character=str(
+                        disp.get("aora_character", cfg.display.aora_character)
+                    ).strip() or "dot",
+                    aora_style=str(
+                        disp.get("aora_style", cfg.display.aora_style)
+                    ).strip() or "vector",
+                    aora_variant=str(
+                        disp.get("aora_variant", cfg.display.aora_variant)
+                    ).strip() or "solid",
+                    aora_color=str(disp.get("aora_color", cfg.display.aora_color)).strip(),
+                    aora_face=str(disp.get("aora_face", cfg.display.aora_face)).strip(),
                     show_subtitles=bool(disp.get("show_subtitles", cfg.display.show_subtitles)),
                     subtitle_font_size=int(disp.get("subtitle_font_size", cfg.display.subtitle_font_size)),
                     idle_mode=str(disp.get("idle_mode", cfg.display.idle_mode)),

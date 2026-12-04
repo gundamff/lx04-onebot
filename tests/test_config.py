@@ -11,6 +11,7 @@ from lx04_onebot.config import (
     ConfigError,
     ConversationConfig,
     DeviceConfig,
+    DisplayConfig,
     config_to_basic_settings_dict,
     load_config,
     save_config_toml,
@@ -30,8 +31,18 @@ def test_load_example_config_succeeds() -> None:
     assert cfg.onebot.message_type == "private"
     assert cfg.tts.provider == "auto"
     assert cfg.tts.audio_source == "device_local"
+    assert cfg.display.theme == "dot-classic"
+    assert cfg.display.aora_character == "dot"
+    assert cfg.display.aora_style == "vector"
+    assert cfg.display.aora_variant == "solid"
     assert cfg.daily_management_bridge.enabled is False
     assert cfg.daily_management_bridge.mode == "stub"
+
+
+def test_reject_invalid_aora_style() -> None:
+    bad_cfg = AppConfig(display=DisplayConfig(aora_style="unknown_style"))
+    with pytest.raises(ConfigError, match="aora_style"):
+        validate_config(bad_cfg)
 
 
 def test_reject_non_lx04_model_guardrail() -> None:

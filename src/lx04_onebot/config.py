@@ -31,6 +31,7 @@ SUPPORTED_TTS_PROVIDERS = (
     "console_stub",
 )
 SUPPORTED_IDLE_MODES = ("orb", "clock", "screen_off")
+SUPPORTED_AORA_STYLES = ("vector", "pixel", "kaomoji", "ascii")
 
 
 class ConfigError(ValueError):
@@ -196,9 +197,14 @@ class TTSConfig:
 
 @dataclass(frozen=True)
 class DisplayConfig:
-    """On-speaker emotion orb and screen settings (also previewable in PC browser)."""
+    """On-speaker Aora Bot avatar and screen settings (also previewable in PC browser)."""
 
-    theme: str = "aora-cyan"
+    theme: str = "dot-classic"
+    aora_character: str = "dot"
+    aora_style: str = "vector"
+    aora_variant: str = "solid"
+    aora_color: str = ""
+    aora_face: str = ""
     expression_pack_dir: str = "config/expression_packs"
     show_subtitles: bool = True
     subtitle_font_size: int = 20
@@ -322,6 +328,9 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.display.idle_mode not in SUPPORTED_IDLE_MODES:
         raise ConfigError(f"Unknown display.idle_mode: {cfg.display.idle_mode!r}")
+
+    if cfg.display.aora_style not in SUPPORTED_AORA_STYLES:
+        raise ConfigError(f"Unknown display.aora_style: {cfg.display.aora_style!r}")
 
     if not (10 <= cfg.display.brightness <= 100):
         raise ConfigError("display.brightness must be between 10 and 100.")
@@ -459,6 +468,11 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
     disp_raw = _as_dict(raw, "display")
     display = DisplayConfig(
         theme=str(disp_raw.get("theme", DisplayConfig.theme)),
+        aora_character=str(disp_raw.get("aora_character", DisplayConfig.aora_character)),
+        aora_style=str(disp_raw.get("aora_style", DisplayConfig.aora_style)),
+        aora_variant=str(disp_raw.get("aora_variant", DisplayConfig.aora_variant)),
+        aora_color=str(disp_raw.get("aora_color", DisplayConfig.aora_color)),
+        aora_face=str(disp_raw.get("aora_face", DisplayConfig.aora_face)),
         expression_pack_dir=str(
             disp_raw.get("expression_pack_dir", DisplayConfig.expression_pack_dir)
         ),
@@ -620,6 +634,11 @@ def dump_config_toml(cfg: AppConfig) -> str:
         "",
         "[display]",
         f"theme = {_toml_val(cfg.display.theme)}",
+        f"aora_character = {_toml_val(cfg.display.aora_character)}",
+        f"aora_style = {_toml_val(cfg.display.aora_style)}",
+        f"aora_variant = {_toml_val(cfg.display.aora_variant)}",
+        f"aora_color = {_toml_val(cfg.display.aora_color)}",
+        f"aora_face = {_toml_val(cfg.display.aora_face)}",
         f"expression_pack_dir = {_toml_val(cfg.display.expression_pack_dir)}",
         f"show_subtitles = {_toml_val(cfg.display.show_subtitles)}",
         f"subtitle_font_size = {_toml_val(cfg.display.subtitle_font_size)}",
@@ -718,6 +737,11 @@ def config_to_basic_settings_dict(
         },
         "display": {
             "theme": cfg.display.theme,
+            "aora_character": cfg.display.aora_character,
+            "aora_style": cfg.display.aora_style,
+            "aora_variant": cfg.display.aora_variant,
+            "aora_color": cfg.display.aora_color,
+            "aora_face": cfg.display.aora_face,
             "show_subtitles": cfg.display.show_subtitles,
             "subtitle_font_size": cfg.display.subtitle_font_size,
             "idle_mode": cfg.display.idle_mode,

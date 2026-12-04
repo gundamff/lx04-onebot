@@ -51,17 +51,20 @@
 
 ### 3.1 环境与安装
 
-仅需 **Python 3.11+**，开箱零外部依赖即可跑通全部电脑端预览与联调功能（内建纯标准库 RFC 6455 `ws://` 客户端/服务端、本地 OneBot 回声服务、Windows SAPI 离线中文人声 / macOS `say` / Linux `espeak-ng` + 纯标准库 WAV 兜底合成，以及统一 Web 预览服务）：
+仅需 **Python 3.11+**，克隆后开箱零外部依赖即可跑通全部电脑端预览与联调功能（无需额外 Node 构建步骤：前端所用的 MIT 主线 **Aora Bot** Web Component 与 **Swiper / Chart.js / Lucide** 看板构建产物已直接 vendoring 至 `src/lx04_onebot/web/static/vendor/`，上游许可证与商标声明保留在 [`third_party/`](third_party/README.md)；后端内建纯标准库 RFC 6455 `ws://` 客户端/服务端、本地 OneBot 回声服务、Windows SAPI 离线中文人声 / macOS `say` / Linux `espeak-ng` + 纯标准库 WAV 兜底合成，以及统一 Web 预览服务）：
 
-```bash
-# 验证单元测试（含 OneBot、TTS、Web 预览、插件注册与 flash 安全检查单测）
+```powershell
+# Windows PowerShell 试跑验证
+$env:PYTHONPATH = "src"
+
+# 1. 运行单元测试（含 OneBot、TTS、Aora Bot / 看板 Web 预览、插件注册与 flash 安全检查）
 python -m pytest
 
-# 校验无密钥示例配置
-PYTHONPATH=src python -m lx04_onebot --check-config config/config.example.toml
+# 2. 校验无密钥示例配置
+python -m lx04_onebot --check-config config/config.example.toml
 ```
 
-（Windows PowerShell 下将 `PYTHONPATH=src` 写为 `$env:PYTHONPATH="src"; python ...`，或直接 `pip install -e .` 后用 `lx04-onebot` 命令。）
+（若在其他 Shell 或已执行 `pip install -e .`，可用 `PYTHONPATH=src python ...` 或直接运行 `lx04-onebot`。）
 
 #### 可选增强依赖（按需安装）
 
@@ -118,15 +121,20 @@ python -m lx04_onebot --serve
 
 在电脑浏览器中打开：
 
-- **表情球 & 实时文字对话联调**：`http://127.0.0.1:8765/orb`
-  - 可手动预览 **空闲（表情球 / 时钟 / 息屏）**、**聆听**、**思考**、**说话** 四种状态；
-  - 右侧直接输入文字触发真实 `OneBot → TTS`，表情球随状态机实时联动并附带网页 `<audio>` 播报；
-  - 右上角可点击 **「4 寸屏预览 (800×480)」** 直观预览 LX04 屏幕比例。
+- **表情角色（Powered by Aora Bot）& 实时文字对话联调**：`http://127.0.0.1:8765/orb`
+  - 已接入 MIT 主线 [sam70361/aora-bot](https://github.com/sam70361/aora-bot)（`@aora-bot/element@0.3.0`）的 `<aora-bot>` Web Component 真实角色引擎，并完整映射至本项目状态机：
+    - **空闲 `idle`** → `idle`（自然呼吸眨眼 + 偶发闲置小动作；仍支持切换时钟 / 息屏待机）；
+    - **聆听 `listening`** → `listening` + `emphasis` 放大聚睛 + 轻跳 + 拾音光晕；
+    - **思考 `thinking`** → `thinking`（上望扫描 + 思维气泡点特效）；
+    - **说话 `speaking`** → `dictating`（动态张嘴说话 + 声波特效，支持回放 `<audio>` 联动）；
+  - 右侧支持一键试换多种 Aora 角色/画风预设，并可直接输入文字触发真实 `OneBot → TTS` 闭环；
+  - 右上角可点击 **「4 寸屏预览 (800×480)」** 直观预览 LX04 屏幕比例，角色与字幕自动按 800×480 适配缩放。
 - **统一基础设置页（音箱与浏览器同套页面）**：`http://127.0.0.1:8765/settings`
-  - 修改对话模式、OneBot 正/反向 WS 连接与「测试连通」、唤醒超时、TTS 音色/语速/音量与「试听」、表情包切换与 `.json` 导入、设备名/本地 PIN/日志/恢复默认；
+  - 修改对话模式、OneBot 正/反向 WS 连接与「测试连通」、唤醒超时、TTS 音色/语速/音量与「试听」、**Aora 角色预设与角色/画风/变体/配色/脸型实时预览**（支持 `.json` 预设导入）、设备名/本地 PIN/日志/恢复默认；
   - 保存只写入本地忽略文件 `config/config.local.toml` 与 `config/secrets.local.json`，不污染仓库。
-- **编码与额度状态页预览（额外能力，非基础配置）**：`http://127.0.0.1:8765/status`
-  - 展示 **OpenCode Go**、**Cursor**、**Gemini / 反重力** 额度条、项目编码状态与实机清单轮播；
+- **编码与额度状态看板预览（额外能力，非基础配置）**：`http://127.0.0.1:8765/status`
+  - 采用 **Swiper (MIT)** 多页触控轮播 + **Chart.js (MIT)** 环形额度仪表盘/占比对比图 + **Lucide (ISC)** 矢量图标重做，具备 HUD 顶栏时钟、数据源呼吸灯、自动轮播开关与进度条，以及 4 寸屏 800×480 适配；
+  - 展示 **OpenCode Go**、**Cursor**、**Gemini / 反重力** 额度仪表盘、编码任务与本机桥接遥测、以及插件与实机就绪清单（不含 Mac 专用功能与第三方版权背景视频）；
   - 默认读取无密钥示例 [`config/status.sample.json`](config/status.sample.json)；若你本机或局域网桥接服务把真实汇总写入被 `.gitignore` 忽略的 `config/status.local.json`，刷新即可自动接管展示。
 
 ### 3.4 今晚预览刷机/安装脚本（`-DryRun`，不接设备）
@@ -192,9 +200,15 @@ lx04-onebot/
 ├── device/
 │   └── README.md                        # 音箱主体应用板端落位与 Goldloli 旁路适配说明（刷机脚本已外迁至 flash/）
 ├── config/
-│   ├── config.example.toml              # 无密钥基础配置模板（三模式/OneBot/TTS/表情球/维护）
+│   ├── config.example.toml              # 无密钥基础配置模板（三模式/OneBot/TTS/Aora 角色与屏幕/维护）
 │   ├── status.sample.json               # 额外额度与编码状态页无密钥示例数据
-│   └── expression_packs/                # 表情球主题包目录（支持自定义 JSON 导入）
+│   └── expression_packs/                # Aora Bot 角色预设目录（支持自定义 JSON 导入）
+├── third_party/                         # 前端 vendoring 组件的上游许可证与商标声明（根目录暂不附 LICENSE）
+│   ├── README.md                        # 第三方组件版本、路径与合规清单
+│   ├── aora-bot/                        # @aora-bot/element (MIT) LICENSE 与 TRADEMARKS.md
+│   ├── swiper/                          # swiper (MIT) LICENSE
+│   ├── chartjs/                         # chart.js (MIT) LICENSE.md
+│   └── lucide/                          # lucide (ISC) LICENSE
 ├── src/lx04_onebot/                     # 音箱主体应用核心逻辑 & 电脑端开发/试跑入口（不含刷机脚本与插件本体）
 │   ├── config.py                        # TOML 配置加载/校验/本地持久化与基础设置视图
 │   ├── models.py                        # 三模式、状态机、表情球与 TTS 结果模型
@@ -236,7 +250,8 @@ lx04-onebot/
 
 ## 7. 开源致谢与许可证
 
+- **Powered by Aora Bot**：表情角色引擎使用 [sam70361/aora-bot](https://github.com/sam70361/aora-bot) 当前 **MIT** 主线（`@aora-bot/element@0.3.0`，代码与角色设计均为 MIT，未使用 `emotion-ball` 旧分支或旧社区许可视觉资产）；上游 MIT 版权声明与 `TRADEMARKS.md` 保留在 [`third_party/aora-bot/`](third_party/aora-bot/)。遵循其商标政策：本项目不命名为 Aora Bot 或易混淆名称，不使用其官方 logo 作为本产品图标。
+- **状态看板前端组件**：使用 **Swiper** (`swiper@14.5.0`, MIT)、**Chart.js** (`chart.js@4.6.2`, MIT) 与 **Lucide** (`lucide@1.87.0`, ISC)，构建产物已 vendoring 于 `src/lx04_onebot/web/static/vendor/`，上游许可文件均保留在 [`third_party/`](third_party/README.md)。
+- 编码与额度状态页的多页轮播与本地 JSON 驱动思路参考 [syu-lk4b/xiaoai-lx04-agent-screen](https://github.com/syu-lk4b/xiaoai-lx04-agent-screen)（MIT，基于 [cenzihao1987-svg/lx04-status-display](https://github.com/cenzihao1987-svg/lx04-status-display)），未整包引入其代码，未复制其背景视频，已剔除 Mac 专用功能。
 - 设备侧唤醒/识别主路径参考并拟适配 [Goldloli/xiaoai-deepseek-lx04](https://github.com/Goldloli/xiaoai-deepseek-lx04)（Apache 2.0）；后续如收录或改编其源码，将严格保留其版权声明与 `NOTICE` 要求。
-- 表情球交互思路参考开源桌面助手谱系（如 [sam70361/aora-bot](https://github.com/sam70361/aora-bot)，遵循其署名规范，本仓库当前内置 SVG 表情球均为独立绘制）。
-- 编码与额度状态轮播思路借鉴 [syu-lk4b/xiaoai-lx04-agent-screen](https://github.com/syu-lk4b/xiaoai-lx04-agent-screen)（MIT，基于 [cenzihao1987-svg/lx04-status-display](https://github.com/cenzihao1987-svg/lx04-status-display)），已剔除 Mac 专用功能。
-- **本项目许可证：许可待定（License TBD）**。当前阶段暂不添加根目录 `LICENSE` 文件。
+- **本项目许可证：许可待定（License TBD）**。当前阶段暂不添加仓库根目录 `LICENSE` 或 `NOTICE` 文件。

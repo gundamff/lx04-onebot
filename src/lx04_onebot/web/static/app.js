@@ -1,20 +1,101 @@
 (() => {
   "use strict";
 
+  const AORA_STATE_CONFIG = {
+    idle: {
+      aoraState: "idle",
+      emphasis: false,
+      antics: true,
+      hint: "idle · 自然呼吸眨眼 + 闲置互动",
+    },
+    listening: {
+      aoraState: "listening",
+      emphasis: true,
+      antics: false,
+      hint: "listening · 专注倾听 + 放大聚睛 + 拾音光晕",
+    },
+    thinking: {
+      aoraState: "thinking",
+      emphasis: false,
+      antics: false,
+      hint: "thinking · 上望思考 + 思维点阵特效",
+    },
+    speaking: {
+      aoraState: "dictating",
+      emphasis: false,
+      antics: false,
+      hint: "dictating · 动态张嘴说话 + 声波特效",
+    },
+    error: {
+      aoraState: "confused",
+      emphasis: false,
+      antics: false,
+      hint: "confused · 异常状态提示",
+    },
+  };
+
+  const DEFAULT_AORA_CATALOG = {
+    characters: [
+      { id: "dot", name_zh: "球球", name_en: "Dot", note: "经典圆球" },
+      { id: "mochi", name_zh: "糯糯", name_en: "Mochi", note: "软糯团子" },
+      { id: "beep", name_zh: "哔哔", name_en: "Beep", note: "桌面小机器人" },
+      { id: "nimbo", name_zh: "云宝", name_en: "Nimbo", note: "云朵伙伴" },
+      { id: "twinkle", name_zh: "亮亮", name_en: "Twinkle", note: "小星星" },
+      { id: "miso", name_zh: "喵喵", name_en: "Miso", note: "橘猫" },
+    ],
+    styles: {
+      vector: ["solid", "neon", "glass", "soft", "outline", "sticker", "paper", "riso"],
+      pixel: ["crisp", "dot", "block"],
+      kaomoji: ["plain", "bubble"],
+      ascii: ["classic"],
+    },
+    colors: [{ id: "", label: "跟随角色默认" }],
+    faces: [{ id: "", label: "跟随角色默认" }],
+  };
+
   const state = {
     settingsPayload: null,
+    aoraCatalog: DEFAULT_AORA_CATALOG,
     orbState: "idle",
+    activeAora: {
+      theme: "dot-classic",
+      character: "dot",
+      style_id: "vector",
+      variant: "solid",
+      color: "",
+      face: "",
+    },
     packsById: {},
     clearFlags: {
       accessToken: false,
       rtApiKey: false,
       pin: false,
     },
+    speakingIdleTimer: null,
+    happyTapTimer: null,
     currentSlide: 0,
-    carouselTimer: null,
+    statusSwiper: null,
+    carouselIntervalMs: 12000,
+    quotaCharts: [],
+    compareChart: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function refreshIcons() {
+    if (window.lucide && typeof window.lucide.createIcons === "function") {
+      window.lucide.createIcons();
+    }
+  }
+
+  function whenAoraReady(cb) {
+    if (!window.customElements) return;
+    if (customElements.get("aora-bot")) {
+      cb();
+    } else {
+      customElements.whenDefined("aora-bot").then(cb).catch(() => {});
+    }
+  }
 
   async function apiJson(url, options = {}) {
     const resp = await fetch(url, {
@@ -26,6 +107,14 @@
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
     return data;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
   }
 
   // ==================== Navigation & Viewport ====================
@@ -42,8 +131,15 @@
     }
     if (tabName === "status") {
       loadStatusDashboard();
+      requestAnimationFrame(() => {
+        if (state.statusSwiper) state.statusSwiper.update();
+        resizeStatusCharts();
+      });
     } else if (tabName === "settings") {
       loadLogs();
+      syncSettingsAoraPreview();
+    } else if (tabName === "orb") {
+      syncAoraViewportSize();
     }
   }
 
@@ -51,108 +147,269 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
+  function syncAoraViewportSize() {
+    const isSmall = $("appContainer").classList.contains("lx04-viewport");
+    const avatar = $("aoraAvatar");
+    if (avatar) {
+      avatar.setAttribute("size", isSmall ? "160" : "192");
+    }
+  }
+
   $("toggleViewportBtn").addEventListener("click", () => {
     const cont = $("appContainer");
     const isSmall = cont.classList.toggle("lx04-viewport");
-    $("toggleViewportBtn").textContent = isSmall ? "恢复桌面视图" : "4 寸屏预览 (800×480)";
+    $("toggleViewportLabel").textContent = isSmall ? "恢复桌面视图" : "4 寸屏预览 (800×480)";
+    syncAoraViewportSize();
+    requestAnimationFrame(() => {
+      if (state.statusSwiper) state.statusSwiper.update();
+      resizeStatusCharts();
+    });
   });
 
-  // ==================== Emotion Orb Rendering ====================
-  function applyExpressionPack(pack) {
-    if (!pack) return;
-    const root = document.documentElement.style;
-    root.setProperty("--orb-bg", pack.background || "#070b14");
-    root.setProperty("--orb-glow", pack.glow || "#22d3ee");
-    $("gradStop1").setAttribute("stop-color", pack.core_primary || "#38bdf8");
-    $("gradStop2").setAttribute("stop-color", pack.core_secondary || "#6366f1");
-    document.querySelectorAll(".orb-eye").forEach((el) => el.setAttribute("fill", pack.eye_color || "#e0f2fe"));
-    document.querySelectorAll("#mouthBars rect").forEach((el) => el.setAttribute("fill", pack.eye_color || "#e0f2fe"));
-    $("mouthSmile").setAttribute("stroke", pack.eye_color || "#e0f2fe");
-
-    const eyeStyle = pack.eye_style || "rounded";
-    const rx = eyeStyle === "visor" ? "4" : eyeStyle === "cute" ? "14" : "12";
-    const h = eyeStyle === "visor" ? "16" : eyeStyle === "oval" ? "36" : "32";
-    const y = eyeStyle === "visor" ? "104" : "96";
-    ["eyeLeft", "eyeRight"].forEach((id) => {
-      const el = $(id);
-      el.setAttribute("rx", rx);
-      el.setAttribute("height", h);
-      el.setAttribute("y", y);
-    });
+  // ==================== Aora Bot Rendering & State Machine ====================
+  function applyAoraAttributes(el, opts) {
+    if (!el || !opts) return;
+    el.setAttribute("character", opts.character || "dot");
+    el.setAttribute("style-id", opts.style_id || "vector");
+    el.setAttribute("variant", opts.variant || "solid");
+    if (opts.color) el.setAttribute("color", opts.color);
+    else el.removeAttribute("color");
+    if (opts.face) el.setAttribute("face", opts.face);
+    else el.removeAttribute("face");
   }
 
-  function renderOrbView(orbStateName, subtitleText) {
-    state.orbState = orbStateName;
+  function getCharacterDisplayName(charId) {
+    const found = (state.aoraCatalog.characters || []).find((c) => c.id === charId);
+    return found ? `${found.name_zh} · ${found.id}` : charId || "dot";
+  }
+
+  function renderOrbView(orbStateName, subtitleText, { triggerBounce = false } = {}) {
+    const prevState = state.orbState;
+    const normalizedState = AORA_STATE_CONFIG[orbStateName] ? orbStateName : "idle";
+    state.orbState = normalizedState;
+
     const s = state.settingsPayload ? state.settingsPayload.settings : null;
-    const disp = s ? s.display : {
-      theme: "aora-cyan",
-      show_subtitles: true,
-      subtitle_font_size: 20,
-      idle_mode: "orb",
-      brightness: 80,
-      idle_label: "待机中",
-      listening_label: "聆听中…",
-      thinking_label: "思考中…",
-      speaking_label: "播报中",
+    const disp = s
+      ? s.display
+      : {
+          theme: "dot-classic",
+          aora_character: "dot",
+          aora_style: "vector",
+          aora_variant: "solid",
+          aora_color: "",
+          aora_face: "",
+          show_subtitles: true,
+          subtitle_font_size: 20,
+          idle_mode: "orb",
+          brightness: 80,
+          idle_label: "待机中",
+          listening_label: "聆听中…",
+          thinking_label: "思考中…",
+          speaking_label: "播报中",
+        };
+
+    const pack =
+      state.packsById[state.activeAora.theme] ||
+      state.packsById[disp.theme] ||
+      Object.values(state.packsById)[0];
+
+    const charOpts = {
+      character: state.activeAora.character || disp.aora_character || (pack && pack.character) || "dot",
+      style_id: state.activeAora.style_id || disp.aora_style || (pack && pack.style_id) || "vector",
+      variant: state.activeAora.variant || disp.aora_variant || (pack && pack.variant) || "solid",
+      color: state.activeAora.color !== undefined ? state.activeAora.color : disp.aora_color || "",
+      face: state.activeAora.face !== undefined ? state.activeAora.face : disp.aora_face || "",
     };
 
-    const pack = state.packsById[disp.theme] || Object.values(state.packsById)[0];
-    applyExpressionPack(pack);
+    const root = document.documentElement.style;
+    root.setProperty("--orb-bg", (pack && pack.background) || "#070b14");
 
     const accentByState = {
-      idle: pack ? pack.glow : "#22d3ee",
-      listening: pack ? pack.accent_listening : "#34d399",
-      thinking: pack ? pack.accent_thinking : "#a78bfa",
-      speaking: pack ? pack.accent_speaking : "#fbbf24",
+      idle: (pack && pack.glow) || "#e2d4b7",
+      listening: (pack && pack.accent_listening) || "#34d399",
+      thinking: (pack && pack.accent_thinking) || "#a78bfa",
+      speaking: (pack && pack.accent_speaking) || "#fbbf24",
+      error: "#f87171",
     };
-    document.documentElement.style.setProperty("--orb-accent", accentByState[orbStateName] || "#38bdf8");
-    document.documentElement.style.setProperty("--orb-glow", accentByState[orbStateName] || "#22d3ee");
-    document.documentElement.style.setProperty("--screen-brightness", String(Math.max(0.25, disp.brightness / 100)));
-    document.documentElement.style.setProperty("--subtitle-size", `${disp.subtitle_font_size}px`);
+    const activeAccent = accentByState[normalizedState] || "#38bdf8";
+    root.setProperty("--orb-accent", activeAccent);
+    root.setProperty("--orb-glow", activeAccent);
+    root.setProperty("--screen-brightness", String(Math.max(0.25, (disp.brightness ?? 80) / 100)));
+    root.setProperty("--subtitle-size", `${disp.subtitle_font_size ?? 20}px`);
 
     const stage = $("orbStage");
-    stage.className = `orb-stage state-${orbStateName}`;
+    stage.className = `orb-stage state-${normalizedState}`;
 
     const labels = {
       idle: disp.idle_label || "待机中",
       listening: disp.listening_label || "聆听中…",
       thinking: disp.thinking_label || "思考中…",
       speaking: disp.speaking_label || "播报中",
+      error: "异常",
     };
-    $("screenStateBadge").textContent = labels[orbStateName] || orbStateName;
+    $("screenStateBadge").textContent = labels[normalizedState] || normalizedState;
+    $("screenCharacterBadge").textContent = `${getCharacterDisplayName(charOpts.character)} (${charOpts.variant})`;
 
-    const showClock = orbStateName === "idle" && disp.idle_mode === "clock";
-    const showOff = orbStateName === "idle" && disp.idle_mode === "screen_off";
+    // Sync state preview buttons highlight
+    document.querySelectorAll(".state-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.state === normalizedState);
+    });
+
+    const showClock = normalizedState === "idle" && disp.idle_mode === "clock";
+    const showOff = normalizedState === "idle" && disp.idle_mode === "screen_off";
     $("idleClockView").classList.toggle("hidden", !showClock);
     $("idleOffView").classList.toggle("hidden", !showOff);
     $("orbVisualWrap").classList.toggle("hidden", showClock || showOff);
+    $("aoraStateHint").classList.toggle("hidden", showClock || showOff);
 
     const subEl = $("orbSubtitle");
     if (typeof subtitleText === "string") {
       subEl.textContent = subtitleText;
     }
     subEl.classList.toggle("hidden", !disp.show_subtitles || showOff);
+
+    // Apply Aora Bot attributes + full expressive face/FX + bounce (keep hud=null so face stays visible)
+    const cfg = AORA_STATE_CONFIG[normalizedState];
+    $("aoraStateHintText").textContent = `Aora 状态：${cfg.hint}`;
+
+    const avatar = $("aoraAvatar");
+    if (avatar) {
+      applyAoraAttributes(avatar, charOpts);
+      avatar.setAttribute("state", cfg.aoraState);
+      avatar.toggleAttribute("emphasis", !!cfg.emphasis);
+      avatar.toggleAttribute("antics", !!cfg.antics);
+      syncAoraViewportSize();
+
+      whenAoraReady(() => {
+        if (avatar.controller) {
+          avatar.controller.update({ hud: null });
+        }
+      });
+
+      const enteredNew = prevState !== normalizedState || triggerBounce;
+      if (enteredNew && (normalizedState === "listening" || normalizedState === "speaking")) {
+        whenAoraReady(() => {
+          if (typeof avatar.bounce === "function") {
+            avatar.bounce(normalizedState === "speaking" ? 0.55 : 0.45);
+          }
+        });
+      }
+    }
+
+    // Keep Status slide companion synced with the chosen character/style
+    const companion = $("statusCompanionBot");
+    if (companion) {
+      applyAoraAttributes(companion, charOpts);
+    }
   }
 
+  function renderQuickPresetChips() {
+    const container = $("quickPresetChips");
+    if (!container) return;
+    container.innerHTML = "";
+    Object.values(state.packsById).forEach((pack) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.classList.toggle("active", state.activeAora.theme === pack.id);
+      btn.textContent = pack.name.split("(")[0].trim();
+      btn.title = `${pack.character || "dot"} · ${pack.style_id || "vector"}/${pack.variant || "solid"}`;
+      btn.addEventListener("click", () => {
+        applyPresetSelection(pack.id, true);
+      });
+      container.appendChild(btn);
+    });
+  }
+
+  function applyPresetSelection(packId, triggerHop = false) {
+    const pack = state.packsById[packId];
+    if (!pack) return;
+    state.activeAora = {
+      theme: pack.id,
+      character: pack.character || "dot",
+      style_id: pack.style_id || "vector",
+      variant: pack.variant || "solid",
+      color: pack.color || "",
+      face: pack.face || "",
+    };
+
+    // Keep settings form dropdowns in sync
+    if ($("dispTheme")) $("dispTheme").value = pack.id;
+    if ($("dispAoraCharacter")) $("dispAoraCharacter").value = state.activeAora.character;
+    if ($("dispAoraStyle")) {
+      $("dispAoraStyle").value = state.activeAora.style_id;
+      populateVariantOptions(state.activeAora.style_id, state.activeAora.variant);
+    }
+    if ($("dispAoraColor")) $("dispAoraColor").value = state.activeAora.color;
+    if ($("dispAoraFace")) $("dispAoraFace").value = state.activeAora.face;
+
+    renderQuickPresetChips();
+    syncSettingsAoraPreview();
+    renderOrbView(state.orbState, undefined, { triggerBounce: triggerHop });
+
+    if (triggerHop) {
+      whenAoraReady(() => {
+        const av = $("aoraAvatar");
+        if (av && typeof av.bounce === "function") av.bounce(0.5);
+      });
+    }
+  }
+
+  // Interactive tap on Aora Bot avatar + subtle pointer gaze tracking
+  $("aoraAvatar").addEventListener("click", () => {
+    const av = $("aoraAvatar");
+    whenAoraReady(() => {
+      if (typeof av.bounce === "function") av.bounce(0.6);
+      if (state.orbState === "idle") {
+        av.setAttribute("state", "happy");
+        clearTimeout(state.happyTapTimer);
+        state.happyTapTimer = setTimeout(() => {
+          if (state.orbState === "idle") av.setAttribute("state", "idle");
+        }, 1500);
+      }
+    });
+  });
+
+  $("orbStage").addEventListener("mousemove", (e) => {
+    const av = $("aoraAvatar");
+    if (!av || !av.controller) return;
+    if (state.orbState === "idle" || state.orbState === "listening") {
+      av.controller.update({ followTarget: { x: e.clientX, y: e.clientY } });
+    }
+  });
+
+  $("orbStage").addEventListener("mouseleave", () => {
+    const av = $("aoraAvatar");
+    if (av && av.controller) {
+      av.controller.update({ followTarget: null });
+    }
+  });
+
+  // Live Clock (both /orb idle clock and /status HUD clock)
   function tickClock() {
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
     const yyyy = now.getFullYear();
     const mon = String(now.getMonth() + 1).padStart(2, "0");
     const dd = String(now.getDate()).padStart(2, "0");
-    $("clockTime").textContent = `${hh}:${mm}`;
-    $("clockDate").textContent = `${yyyy}-${mon}-${dd}`;
+
+    if ($("clockTime")) $("clockTime").textContent = `${hh}:${mm}`;
+    if ($("clockDate")) $("clockDate").textContent = `${yyyy}-${mon}-${dd}`;
+    if ($("hudClockTime")) $("hudClockTime").textContent = `${hh}:${mm}:${ss}`;
+    if ($("hudClockDate")) $("hudClockDate").textContent = `${mon}-${dd}`;
   }
   setInterval(tickClock, 1000);
   tickClock();
 
   $("idleOffView").addEventListener("click", () => {
-    renderOrbView("listening", "已轻点亮屏 · 聆听中…");
+    renderOrbView("listening", "已轻点亮屏 · 聆听中…", { triggerBounce: true });
   });
 
   document.querySelectorAll(".state-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      clearTimeout(state.speakingIdleTimer);
       const target = btn.dataset.state;
       const defaultSubs = {
         idle: "待机中 · 说出「小爱同学」或下方输入文本",
@@ -160,7 +417,7 @@
         thinking: "正在通过标准 OneBot 等待机器人回复…",
         speaking: "正在通过本地 TTS 播报回复内容…",
       };
-      renderOrbView(target, defaultSubs[target]);
+      renderOrbView(target, defaultSubs[target], { triggerBounce: true });
       try {
         await apiJson("/api/orb/state", {
           method: "POST",
@@ -189,28 +446,60 @@
     });
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Tie <audio> playback directly to speaking animation so replaying also animates Aora Bot
+  const turnAudioEl = $("turnAudioPlayer");
+  if (turnAudioEl) {
+    turnAudioEl.addEventListener("play", () => {
+      clearTimeout(state.speakingIdleTimer);
+      const replyText = $("lastTurnReply")?.textContent || undefined;
+      renderOrbView("speaking", replyText);
+    });
+    turnAudioEl.addEventListener("ended", () => {
+      const replyText = $("lastTurnReply")?.textContent || undefined;
+      renderOrbView("idle", replyText);
+    });
+    turnAudioEl.addEventListener("pause", () => {
+      if (!turnAudioEl.ended && state.orbState === "speaking") {
+        renderOrbView("idle");
+      }
+    });
+  }
+
   async function submitChat(text, simulateLost = false) {
     const cleaned = (text || "").trim();
     if (!cleaned) return;
+    clearTimeout(state.speakingIdleTimer);
     $("sendChatBtn").disabled = true;
-    renderOrbView("listening", `识别文本：${cleaned}`);
 
-    setTimeout(() => {
-      if ($("sendChatBtn").disabled) {
-        renderOrbView("thinking", `正在经 OneBot 发送：${cleaned}`);
-      }
-    }, 260);
+    // 1. Listening phase (visibly show listening expression + voice ring)
+    renderOrbView("listening", `识别文本：${cleaned}`, { triggerBounce: true });
+    const playHost = $("hostSpeakerCheck").checked;
+
+    const reqPromise = apiJson("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({
+        text: cleaned,
+        simulate_arbitration_lost: simulateLost,
+        play_on_host_speaker: playHost,
+      }),
+    });
+
+    await sleep(420);
+
+    // 2. Thinking phase (visibly show thinking dots FX + syncing HUD ring)
+    renderOrbView("thinking", `正在经 OneBot 发送：${cleaned}`);
+    const thinkStart = Date.now();
 
     try {
-      const playHost = $("hostSpeakerCheck").checked;
-      const res = await apiJson("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({
-          text: cleaned,
-          simulate_arbitration_lost: simulateLost,
-          play_on_host_speaker: playHost,
-        }),
-      });
+      const res = await reqPromise;
+      const elapsed = Date.now() - thinkStart;
+      if (elapsed < 460) {
+        await sleep(460 - elapsed);
+      }
 
       const box = $("lastTurnBox");
       box.classList.remove("hidden");
@@ -223,12 +512,16 @@
       if (res.audio_url) {
         audioEl.src = `${res.audio_url}?t=${Date.now()}`;
         audioEl.classList.remove("hidden");
-        renderOrbView("speaking", res.reply_text);
-        audioEl.onended = () => renderOrbView("idle", res.reply_text);
+        // 3. Speaking phase (dictating talking mouth + sound waves + voice HUD ring)
+        renderOrbView("speaking", res.reply_text, { triggerBounce: true });
         if (!playHost) {
-          audioEl.play().catch(() => {});
+          audioEl.play().catch(() => {
+            const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 160));
+            state.speakingIdleTimer = setTimeout(() => renderOrbView("idle", res.reply_text), estMs);
+          });
         } else {
-          setTimeout(() => renderOrbView("idle", res.reply_text), 1800);
+          const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 165));
+          state.speakingIdleTimer = setTimeout(() => renderOrbView("idle", res.reply_text), estMs);
         }
       } else {
         audioEl.classList.add("hidden");
@@ -238,7 +531,7 @@
       const orbSnap = await apiJson("/api/orb");
       renderHistory(orbSnap.history);
     } catch (err) {
-      renderOrbView("idle", `请求失败：${err.message}`);
+      renderOrbView("error", `请求失败：${err.message}`);
       $("lastTurnBox").classList.remove("hidden");
       $("lastTurnMeta").textContent = "联调出错";
       $("lastTurnReply").textContent = err.message;
@@ -257,14 +550,14 @@
     submitChat(text, true);
   });
 
-  document.querySelectorAll(".chip").forEach((chip) => {
+  document.querySelectorAll(".chip[data-text]").forEach((chip) => {
     chip.addEventListener("click", () => {
       $("chatInput").value = chip.dataset.text;
       submitChat(chip.dataset.text, false);
     });
   });
 
-  // ==================== Basic Settings ====================
+  // ==================== Basic Settings & Aora Controls ====================
   function updateRealtimePanelVisibility() {
     const checked = document.querySelector('input[name="conversation_mode"]:checked');
     const mode = checked ? checked.value : "onebot";
@@ -275,8 +568,110 @@
     radio.addEventListener("change", updateRealtimePanelVisibility);
   });
 
+  function populateVariantOptions(styleId, selectedVariant) {
+    const variantSel = $("dispAoraVariant");
+    if (!variantSel) return;
+    const stylesMap = state.aoraCatalog.styles || DEFAULT_AORA_CATALOG.styles;
+    const variants = stylesMap[styleId] || stylesMap.vector || ["solid"];
+    variantSel.innerHTML = "";
+    variants.forEach((v) => {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      variantSel.appendChild(opt);
+    });
+    variantSel.value = variants.includes(selectedVariant) ? selectedVariant : variants[0];
+  }
+
+  function populateAoraCatalogControls() {
+    const cat = state.aoraCatalog || DEFAULT_AORA_CATALOG;
+
+    const charSel = $("dispAoraCharacter");
+    if (charSel) {
+      charSel.innerHTML = "";
+      (cat.characters || []).forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = `${c.name_zh} (${c.id}) · ${c.note || c.name_en}`;
+        charSel.appendChild(opt);
+      });
+    }
+
+    const colorSel = $("dispAoraColor");
+    if (colorSel) {
+      colorSel.innerHTML = "";
+      (cat.colors || DEFAULT_AORA_CATALOG.colors).forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = c.label;
+        colorSel.appendChild(opt);
+      });
+    }
+
+    const faceSel = $("dispAoraFace");
+    if (faceSel) {
+      faceSel.innerHTML = "";
+      (cat.faces || DEFAULT_AORA_CATALOG.faces).forEach((f) => {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = f.label;
+        faceSel.appendChild(opt);
+      });
+    }
+  }
+
+  function syncSettingsAoraPreview() {
+    const preview = $("settingsAoraPreview");
+    if (!preview) return;
+    const opts = {
+      character: $("dispAoraCharacter")?.value || state.activeAora.character || "dot",
+      style_id: $("dispAoraStyle")?.value || state.activeAora.style_id || "vector",
+      variant: $("dispAoraVariant")?.value || state.activeAora.variant || "solid",
+      color: $("dispAoraColor")?.value || "",
+      face: $("dispAoraFace")?.value || "",
+    };
+    applyAoraAttributes(preview, opts);
+    const title = $("settingsAoraTitle");
+    if (title) {
+      const colorLabel = opts.color ? ` · ${opts.color}` : "";
+      const faceLabel = opts.face ? ` · ${opts.face}` : "";
+      title.textContent = `${getCharacterDisplayName(opts.character)} · ${opts.style_id}/${opts.variant}${colorLabel}${faceLabel}`;
+    }
+  }
+
+  function onSettingsAoraFieldChanged() {
+    state.activeAora = {
+      theme: $("dispTheme")?.value || state.activeAora.theme,
+      character: $("dispAoraCharacter")?.value || "dot",
+      style_id: $("dispAoraStyle")?.value || "vector",
+      variant: $("dispAoraVariant")?.value || "solid",
+      color: $("dispAoraColor")?.value || "",
+      face: $("dispAoraFace")?.value || "",
+    };
+    syncSettingsAoraPreview();
+    renderOrbView(state.orbState);
+  }
+
+  $("dispTheme").addEventListener("change", () => {
+    applyPresetSelection($("dispTheme").value, false);
+  });
+
+  $("dispAoraStyle").addEventListener("change", () => {
+    populateVariantOptions($("dispAoraStyle").value, $("dispAoraVariant").value);
+    onSettingsAoraFieldChanged();
+  });
+
+  ["dispAoraCharacter", "dispAoraVariant", "dispAoraColor", "dispAoraFace"].forEach((id) => {
+    $(id).addEventListener("change", onSettingsAoraFieldChanged);
+  });
+
   function populateSettingsForm(payload) {
     state.settingsPayload = payload;
+    if (payload.aora_catalog) {
+      state.aoraCatalog = payload.aora_catalog;
+    }
+    populateAoraCatalogControls();
+
     const s = payload.settings;
     state.packsById = {};
     (payload.expression_packs || []).forEach((p) => {
@@ -349,16 +744,49 @@
     $("hostSpeakerCheck").checked = !!s.playback.play_audio;
     $("allowBargeIn").checked = !!s.playback.allow_barge_in_on_new_wake;
 
-    // Display & Expression Packs
+    // Display & Aora Bot Presets
     const themeSel = $("dispTheme");
     themeSel.innerHTML = "";
     (payload.expression_packs || []).forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `${p.name} (${p.id})`;
+      opt.textContent = `${p.name}`;
       themeSel.appendChild(opt);
     });
-    themeSel.value = s.display.theme;
+
+    const chosenTheme = state.packsById[s.display.theme] ? s.display.theme : Object.keys(state.packsById)[0] || "dot-classic";
+    const chosenPack = state.packsById[chosenTheme] || {};
+    themeSel.value = chosenTheme;
+
+    const aoraChar = s.display.aora_character || chosenPack.character || "dot";
+    const aoraStyle = s.display.aora_style || chosenPack.style_id || "vector";
+    const aoraVariant = s.display.aora_variant || chosenPack.variant || "solid";
+    const aoraColor = s.display.aora_color ?? chosenPack.color ?? "";
+    const aoraFace = s.display.aora_face ?? chosenPack.face ?? "";
+
+    // Ensure custom character ID is selectable if imported from JSON
+    const charSel = $("dispAoraCharacter");
+    if (charSel && ![...charSel.options].some((o) => o.value === aoraChar)) {
+      const extra = document.createElement("option");
+      extra.value = aoraChar;
+      extra.textContent = `${aoraChar} (自定义)`;
+      charSel.appendChild(extra);
+    }
+    charSel.value = aoraChar;
+    $("dispAoraStyle").value = aoraStyle;
+    populateVariantOptions(aoraStyle, aoraVariant);
+    $("dispAoraColor").value = aoraColor;
+    $("dispAoraFace").value = aoraFace;
+
+    state.activeAora = {
+      theme: chosenTheme,
+      character: aoraChar,
+      style_id: aoraStyle,
+      variant: $("dispAoraVariant").value,
+      color: aoraColor,
+      face: aoraFace,
+    };
+
     $("labelIdle").value = s.display.idle_label;
     $("labelListening").value = s.display.listening_label;
     $("labelThinking").value = s.display.thinking_label;
@@ -383,6 +811,8 @@
     $("maintAppVersion").value = `v${payload.version}`;
 
     state.clearFlags = { accessToken: false, rtApiKey: false, pin: false };
+    renderQuickPresetChips();
+    syncSettingsAoraPreview();
     renderOrbView(state.orbState);
   }
 
@@ -460,6 +890,11 @@
       },
       display: {
         theme: $("dispTheme").value,
+        aora_character: $("dispAoraCharacter").value,
+        aora_style: $("dispAoraStyle").value,
+        aora_variant: $("dispAoraVariant").value,
+        aora_color: $("dispAoraColor").value,
+        aora_face: $("dispAoraFace").value,
         show_subtitles: $("dispSubtitles").checked,
         subtitle_font_size: Number($("dispFontSize").value),
         idle_mode: $("dispIdleMode").value,
@@ -565,11 +1000,11 @@
       });
       const latest = await apiJson("/api/settings");
       populateSettingsForm(latest);
-      $("dispTheme").value = res.pack.id;
-      $("saveFeedback").textContent = `已导入表情包「${res.pack.name}」，点击「保存基础设置」即可启用。`;
+      applyPresetSelection(res.pack.id, false);
+      $("saveFeedback").textContent = `已导入 Aora 角色预设「${res.pack.name}」，点击「保存基础设置」即可持久化。`;
       $("saveFeedback").style.color = "#6ee7b7";
     } catch (err) {
-      $("saveFeedback").textContent = `导入表情包失败：${err.message}`;
+      $("saveFeedback").textContent = `导入角色预设失败：${err.message}`;
       $("saveFeedback").style.color = "#fca5a5";
     } finally {
       e.target.value = "";
@@ -578,24 +1013,26 @@
 
   $("downloadPackTemplateBtn").addEventListener("click", () => {
     const tpl = {
-      id: "my-custom-orb",
-      name: "我的自定义表情球",
+      id: "my-aora-preset",
+      name: "我的自定义 Aora 角色预设",
+      engine: "aora-bot",
       author: "local-user",
       version: "1.0.0",
-      background: "#08101c",
-      glow: "#34d399",
-      core_primary: "#10b981",
-      core_secondary: "#0284c7",
-      eye_color: "#ecfdf5",
-      accent_listening: "#38bdf8",
-      accent_thinking: "#c084fc",
+      character: "mochi",
+      style_id: "vector",
+      variant: "neon",
+      color: "cyan",
+      face: "sparkle",
+      background: "#06101c",
+      glow: "#22d3ee",
+      accent_listening: "#34d399",
+      accent_thinking: "#a78bfa",
       accent_speaking: "#fbbf24",
-      eye_style: "rounded",
     };
     const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "my-custom-orb.json";
+    a.download = "my-aora-preset.json";
     a.click();
     URL.revokeObjectURL(a.href);
   });
@@ -610,125 +1047,441 @@
 
   $("refreshLogsBtn").addEventListener("click", loadLogs);
 
-  // ==================== Status & Quota Dashboard ====================
-  function showSlide(index) {
-    state.currentSlide = ((index % 3) + 3) % 3;
+  // ==================== Status & Quota Dashboard (Swiper + Chart.js + Lucide) ====================
+  function updateSlideTabs(index) {
+    state.currentSlide = index;
     document.querySelectorAll(".slide-tab").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.slide) === state.currentSlide);
+      b.classList.toggle("active", Number(b.dataset.slide) === index);
     });
-    document.querySelectorAll(".status-slide").forEach((p) => {
-      p.classList.toggle("active", Number(p.dataset.slidePanel) === state.currentSlide);
+  }
+
+  function initStatusSwiper() {
+    if (state.statusSwiper || typeof window.Swiper !== "function") return;
+    state.statusSwiper = new window.Swiper("#statusSwiper", {
+      slidesPerView: 1,
+      spaceBetween: 16,
+      speed: 460,
+      grabCursor: true,
+      keyboard: { enabled: true },
+      pagination: {
+        el: ".status-pagination",
+        clickable: true,
+      },
+      autoplay: {
+        delay: state.carouselIntervalMs,
+        disableOnInteraction: false,
+      },
+      on: {
+        slideChange(sw) {
+          updateSlideTabs(sw.activeIndex);
+          requestAnimationFrame(resizeStatusCharts);
+        },
+        autoplayTimeLeft(_sw, timeLeft, progress) {
+          const autoOn = $("carouselAutoToggle")?.checked;
+          const bar = $("autoplayBarFill");
+          const badge = $("autoplayCountdown");
+          if (!autoOn) {
+            if (bar) bar.style.width = "0%";
+            return;
+          }
+          const pct = Math.max(0, Math.min(100, (1 - progress) * 100));
+          if (bar) bar.style.width = `${pct.toFixed(1)}%`;
+          if (badge) badge.textContent = `${Math.max(1, Math.ceil(timeLeft / 1000))}s`;
+        },
+      },
     });
+    // Start paused until user enables auto-carousel toggle
+    if (state.statusSwiper.autoplay) {
+      state.statusSwiper.autoplay.stop();
+    }
+  }
+
+  function showSlide(index) {
+    const safeIdx = ((index % 3) + 3) % 3;
+    updateSlideTabs(safeIdx);
+    if (state.statusSwiper) {
+      state.statusSwiper.slideTo(safeIdx);
+    }
   }
 
   document.querySelectorAll(".slide-tab").forEach((btn) => {
     btn.addEventListener("click", () => showSlide(Number(btn.dataset.slide)));
   });
 
+  $("statusPrevBtn").addEventListener("click", () => {
+    if (state.statusSwiper) state.statusSwiper.slidePrev();
+    else showSlide(state.currentSlide - 1);
+  });
+
+  $("statusNextBtn").addEventListener("click", () => {
+    if (state.statusSwiper) state.statusSwiper.slideNext();
+    else showSlide(state.currentSlide + 1);
+  });
+
   $("carouselAutoToggle").addEventListener("change", () => {
-    if (state.carouselTimer) {
-      clearInterval(state.carouselTimer);
-      state.carouselTimer = null;
-    }
-    if ($("carouselAutoToggle").checked) {
-      state.carouselTimer = setInterval(() => showSlide(state.currentSlide + 1), 6000);
+    initStatusSwiper();
+    const on = $("carouselAutoToggle").checked;
+    const badge = $("autoplayCountdown");
+    const bar = $("autoplayBarFill");
+    if (badge) badge.classList.toggle("hidden", !on);
+    if (!on && bar) bar.style.width = "0%";
+    if (state.statusSwiper && state.statusSwiper.autoplay) {
+      if (on) {
+        state.statusSwiper.params.autoplay.delay = state.carouselIntervalMs;
+        state.statusSwiper.autoplay.start();
+      } else {
+        state.statusSwiper.autoplay.stop();
+      }
     }
   });
 
   $("refreshStatusBtn").addEventListener("click", loadStatusDashboard);
 
+  function destroyStatusCharts() {
+    state.quotaCharts.forEach((c) => {
+      try {
+        c.destroy();
+      } catch (_) {}
+    });
+    state.quotaCharts = [];
+    if (state.compareChart) {
+      try {
+        state.compareChart.destroy();
+      } catch (_) {}
+      state.compareChart = null;
+    }
+  }
+
+  function resizeStatusCharts() {
+    state.quotaCharts.forEach((c) => {
+      try {
+        c.resize();
+      } catch (_) {}
+    });
+    if (state.compareChart) {
+      try {
+        state.compareChart.resize();
+      } catch (_) {}
+    }
+  }
+
+  function getQuotaBrandTheme(quotaId, pct) {
+    const baseMap = {
+      "opencode-go": { color: "#38bdf8", icon: "terminal" },
+      cursor: { color: "#a78bfa", icon: "code-2" },
+      "gemini-antigravity": { color: "#34d399", icon: "sparkles" },
+    };
+    const base = baseMap[quotaId] || { color: "#38bdf8", icon: "gauge" };
+    let gaugeColor = base.color;
+    let levelClass = "";
+    if (pct >= 88) {
+      gaugeColor = "#fb7185";
+      levelClass = "high";
+    } else if (pct >= 70) {
+      gaugeColor = "#fbbf24";
+      levelClass = "warn";
+    }
+    return { accent: base.color, gaugeColor, icon: base.icon, levelClass };
+  }
+
   async function loadStatusDashboard() {
+    initStatusSwiper();
     try {
       const data = await apiJson("/api/status");
-      $("statusSourceTag").textContent = `数据源: ${data.loaded_from || "sample"}`;
-      $("statusUpdatedTag").textContent = `更新于 ${data.updated_at || "--"}`;
+      const loadedFrom = String(data.loaded_from || "config/status.sample.json");
+      const isLocalLive = loadedFrom.includes("status.local.json") || data.data_source !== "sample_local_json";
 
-      // Slide 0: Quotas
-      const qGrid = $("quotaGrid");
-      qGrid.innerHTML = "";
-      (data.quotas || []).forEach((q) => {
-        const pct = q.limit > 0 ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0;
-        const card = document.createElement("div");
-        card.className = "quota-card";
-        card.innerHTML = `
-          <div class="quota-name">${escapeHtml(q.name)}</div>
-          <div class="quota-cat">${escapeHtml(q.category || "")} · <span class="pill">${escapeHtml(q.status || "sample")}</span></div>
-          <div class="quota-bar-bg"><div class="quota-bar-fill ${pct >= 80 ? "high" : ""}" style="width:${pct}%"></div></div>
-          <div class="quota-nums"><span>已用 ${q.used} / ${q.limit} ${escapeHtml(q.unit || "")}</span><span>${pct}%</span></div>
-          <div class="quota-note">${escapeHtml(q.reset_hint || "")}</div>
-          <div class="quota-note">${escapeHtml(q.provider_note || "")}</div>
-        `;
-        qGrid.appendChild(card);
-      });
+      if (typeof data.carousel_interval_seconds === "number" && data.carousel_interval_seconds >= 3) {
+        state.carouselIntervalMs = Math.round(data.carousel_interval_seconds * 1000);
+      }
 
-      // Slide 1: Project & Live Bridge
+      $("statusSourceTag").textContent = loadedFrom;
+      $("statusUpdatedTag").textContent = data.updated_at || "--";
+
+      const beacon = $("statusBeacon");
+      const srcBadge = $("statusSourceBadge");
+      if (beacon) {
+        beacon.className = `hud-beacon ${isLocalLive ? "live" : "sample"}`;
+      }
+      if (srcBadge) {
+        srcBadge.textContent = isLocalLive ? "本地同步 JSON" : "示例数据";
+        srcBadge.className = `hud-badge ${isLocalLive ? "hud-badge-ok" : "hud-badge-warn"}`;
+      }
+
       const proj = data.project_status || {};
       const live = data.live_bridge || {};
-      const eventsHtml = (proj.recent_events || [])
-        .map((ev) => `<li><span class="pill ${ev.level === "ok" ? "pill-ok" : "pill-warn"}">${escapeHtml(ev.time)}</span> ${escapeHtml(ev.text)}</li>`)
-        .join("");
-      $("projectStatusPanel").innerHTML = `
-        <div class="card">
-          <h4>编码任务与本机桥接</h4>
-          <div class="kv-list">
-            <div class="kv-row"><span class="muted">仓库</span><span>${escapeHtml(proj.repo || "lx04-onebot")}</span></div>
-            <div class="kv-row"><span class="muted">当前阶段</span><span>${escapeHtml(proj.milestone || "")}</span></div>
-            <div class="kv-row"><span class="muted">当前任务</span><span>${escapeHtml(proj.current_task || "")}</span></div>
-            <div class="kv-row"><span class="muted">活动对话模式</span><span>${escapeHtml(live.conversation_mode || "")}</span></div>
-            <div class="kv-row"><span class="muted">OneBot 通道</span><span>${escapeHtml(live.onebot_mode || "")}</span></div>
-            <div class="kv-row"><span class="muted">TTS 引擎</span><span>${escapeHtml(live.tts_provider || "")}</span></div>
-            <div class="kv-row"><span class="muted">本次会话轮数</span><span>${live.recent_turn_count ?? 0}</span></div>
+      $("hudRepoText").textContent = `${proj.repo || "lx04-onebot"} · ${proj.branch || "main"}`;
+      $("hudAgentTag").textContent = proj.active_agent || "Coding Assistant";
+
+      // Reset old Chart.js instances cleanly
+      destroyStatusCharts();
+
+      // ==================== Slide 0: Chart.js Radial Quota Gauges ====================
+      const quotas = Array.isArray(data.quotas) ? data.quotas : [];
+      const qGrid = $("quotaGrid");
+      qGrid.innerHTML = "";
+
+      let pctSum = 0;
+      const chartConfigs = [];
+
+      quotas.forEach((q, idx) => {
+        const limit = Number(q.limit) || 0;
+        const used = Number(q.used) || 0;
+        const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+        const remaining = Math.max(0, limit - used);
+        pctSum += pct;
+
+        const theme = getQuotaBrandTheme(q.id, pct);
+        const canvasId = `quotaGauge_${idx}`;
+
+        const card = document.createElement("div");
+        card.className = "quota-card";
+        card.style.setProperty("--card-accent", theme.accent);
+        card.innerHTML = `
+          <div class="quota-card-head">
+            <div class="quota-title-row">
+              <div class="quota-icon-box"><i data-lucide="${theme.icon}" class="icon-xs"></i></div>
+              <div>
+                <div class="quota-name">${escapeHtml(q.name)}</div>
+                <div class="quota-cat">${escapeHtml(q.category || "")}</div>
+              </div>
+            </div>
+            <span class="hud-badge ${q.status === "live" ? "hud-badge-ok" : "hud-badge-warn"}">${escapeHtml(q.status === "sample" ? "示例" : q.status || "示例")}</span>
           </div>
+
+          <div class="gauge-wrap">
+            <canvas id="${canvasId}"></canvas>
+            <div class="gauge-center">
+              <div class="gauge-pct">${pct}%</div>
+              <div class="gauge-sub">已用额度</div>
+            </div>
+          </div>
+
+          <div class="quota-metrics-row">
+            <span class="quota-used-text">${used} / ${limit} ${escapeHtml(q.unit || "")}</span>
+            <span class="quota-rem-pill ${theme.levelClass}">剩 ${remaining}</span>
+          </div>
+
+          <div class="quota-reset-row" title="${escapeHtml(q.reset_hint || "")}">
+            <i data-lucide="rotate-ccw" class="icon-xxs"></i>
+            <span>${escapeHtml(q.reset_hint || "")}</span>
+          </div>
+          <div class="quota-note-row" title="${escapeHtml(q.provider_note || "")}">
+            <i data-lucide="info" class="icon-xxs"></i>
+            <span>${escapeHtml(q.provider_note || "")}</span>
+          </div>
+        `;
+        qGrid.appendChild(card);
+        chartConfigs.push({ canvasId, pct, color: theme.gaugeColor, name: q.name });
+      });
+
+      const avgPct = quotas.length ? Math.round(pctSum / quotas.length) : 0;
+      $("quotaAvgPct").textContent = `${avgPct}%`;
+      $("quotaAvgBar").style.width = `${avgPct}%`;
+      $("quotaSummaryNote").textContent = isLocalLive
+        ? "已接管本地 status.local.json"
+        : "示例数据 · 可写入 status.local.json 覆盖";
+
+      // Instantiate Chart.js radial gauges
+      if (typeof window.Chart === "function") {
+        chartConfigs.forEach(({ canvasId, pct, color }) => {
+          const ctx = $(canvasId);
+          if (!ctx) return;
+          const chart = new window.Chart(ctx, {
+            type: "doughnut",
+            data: {
+              datasets: [
+                {
+                  data: [pct, Math.max(0, 100 - pct)],
+                  backgroundColor: [color, "rgba(148, 163, 184, 0.14)"],
+                  borderWidth: 0,
+                  borderRadius: [8, 0],
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              rotation: -125,
+              circumference: 250,
+              cutout: "75%",
+              animation: { duration: 650 },
+              plugins: {
+                legend: { display: false },
+                tooltip: { enabled: false },
+              },
+            },
+          });
+          state.quotaCharts.push(chart);
+        });
+      }
+
+      // ==================== Slide 1: Coding / Assistant Status + Comparison Chart ====================
+      $("projMilestone").textContent = proj.milestone || "PC Preview Ready";
+      $("projCurrentTask").textContent = proj.current_task || "--";
+
+      const modeMap = {
+        stock_xiaoai: "原版小爱",
+        onebot: "OneBot v11",
+        realtime_voice: "双向实时语音",
+      };
+      $("bridgeKpiGrid").innerHTML = `
+        <div class="kpi-tile">
+          <div class="kpi-label"><i data-lucide="messages-square" class="icon-xxs accent-cyan"></i> 对话模式</div>
+          <div class="kpi-value">${escapeHtml(modeMap[live.conversation_mode] || live.conversation_mode || "--")}</div>
         </div>
-        <div class="card">
-          <h4>近期动态</h4>
-          <ul class="history-list">${eventsHtml || '<li class="muted">暂无动态</li>'}</ul>
+        <div class="kpi-tile">
+          <div class="kpi-label"><i data-lucide="radio" class="icon-xxs accent-emerald"></i> OneBot 通道</div>
+          <div class="kpi-value">${escapeHtml(live.onebot_mode || "--")}</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label"><i data-lucide="volume-2" class="icon-xxs accent-violet"></i> TTS 引擎</div>
+          <div class="kpi-value">${escapeHtml(live.tts_provider || "--")}</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label"><i data-lucide="hash" class="icon-xxs accent-amber"></i> 本次会话轮数</div>
+          <div class="kpi-value">${live.recent_turn_count ?? 0} 轮</div>
         </div>
       `;
 
-      // Slide 2: Plugins & SP5.5 Hardware Checklist
-      const dev = proj.device_readiness || {};
-      const pluginsHtml = (data.plugins || [])
+      const eventsHtml = (proj.recent_events || [])
         .map(
-          (p) => `
-          <li>
-            <strong>${escapeHtml(p.name)}</strong> (${escapeHtml(p.platform)})
-            <span class="pill">${escapeHtml(p.status)}</span>
-            <div class="muted">可选安装位置：${escapeHtml((p.supported_targets || []).join(" / "))} · ${escapeHtml(p.description || "")}</div>
+          (ev) => `
+          <li class="timeline-item ${ev.level === "warn" ? "warn" : ""}">
+            <span class="timeline-time">${escapeHtml(ev.time || "")}</span>
+            <span>${escapeHtml(ev.text || "")}</span>
           </li>`
         )
         .join("");
+      $("recentEventsList").innerHTML = eventsHtml || '<li class="muted">暂无动态</li>';
 
-      $("readinessPanel").innerHTML = `
-        <div class="card">
-          <h4>明晚 LX04 实机核对状态</h4>
-          <div class="kv-list">
-            <div class="kv-row"><span class="muted">目标机型红线</span><span>${escapeHtml(dev.target_model || "LX04")}（严禁刷 X08E）</span></div>
-            <div class="kv-row"><span class="muted">推荐设备底座</span><span>${escapeHtml(dev.recommended_rom || "社区官改 SP5.5")}</span></div>
-            <div class="kv-row"><span class="muted">Goldloli logcat 路径（SP5.5）</span><span class="pill pill-warn">${dev.goldloli_logcat_verified_on_sp55 ? "已核对" : "实机必须核对"}</span></div>
-            <div class="kv-row"><span class="muted">状态页 LX04 实机展示</span><span class="pill pill-warn">${dev.status_screen_verified_on_lx04 ? "已验证" : "尚未实机验证"}</span></div>
+      // Horizontal comparison chart
+      if (typeof window.Chart === "function" && $("quotaCompareChart")) {
+        const labels = quotas.map((q) => q.name.replace(" (Antigravity)", ""));
+        const values = quotas.map((q) => (q.limit > 0 ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0));
+        const colors = quotas.map((q, i) => getQuotaBrandTheme(q.id, values[i]).gaugeColor);
+
+        state.compareChart = new window.Chart($("quotaCompareChart"), {
+          type: "bar",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "已用比例 (%)",
+                data: values,
+                backgroundColor: colors,
+                borderRadius: 6,
+                barThickness: 16,
+              },
+            ],
+          },
+          options: {
+            indexAxis: "y",
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: { duration: 550 },
+            scales: {
+              x: {
+                min: 0,
+                max: 100,
+                grid: { color: "rgba(148, 163, 184, 0.1)" },
+                ticks: { color: "#94a3b8", font: { size: 10 }, callback: (v) => `${v}%` },
+              },
+              y: {
+                grid: { display: false },
+                ticks: { color: "#e2e8f0", font: { size: 11, weight: "600" } },
+              },
+            },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => ` 已用 ${ctx.parsed.x}%`,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      // ==================== Slide 2: Hardware Readiness & Companion Plugins ====================
+      const dev = proj.device_readiness || {};
+      $("readinessChecklist").innerHTML = `
+        <div class="readiness-row">
+          <div class="readiness-left">
+            <i data-lucide="shield-check" class="icon-sm accent-emerald"></i>
+            <div>
+              <div class="readiness-label">型号安全红线：${escapeHtml(dev.target_model || "LX04")}</div>
+              <div class="readiness-sub">刷机脚本与配置校验严格拒绝 X08E 及其他机型</div>
+            </div>
           </div>
+          <span class="hud-badge hud-badge-ok">红线启用</span>
         </div>
-        <div class="card">
-          <h4>扩展插件机制（可装音箱或电脑）</h4>
-          <ul class="history-list">${pluginsHtml || '<li class="muted">见 plugins/ 目录说明</li>'}</ul>
+        <div class="readiness-row">
+          <div class="readiness-left">
+            <i data-lucide="hard-drive" class="icon-sm accent-cyan"></i>
+            <div>
+              <div class="readiness-label">推荐底座：${escapeHtml(dev.recommended_rom || "社区官改 SP5.5")}</div>
+              <div class="readiness-sub">不内置固件镜像，不反编译/不修改闭源 Nabu APK</div>
+            </div>
+          </div>
+          <span class="hud-badge hud-badge-info">规划底座</span>
+        </div>
+        <div class="readiness-row">
+          <div class="readiness-left">
+            <i data-lucide="terminal-square" class="icon-sm accent-amber"></i>
+            <div>
+              <div class="readiness-label">Goldloli logcat 旁路路径（SP5.5）</div>
+              <div class="readiness-sub">原项目仅测过原厂 2.42.118，SP5.5 必须真机抓日志核对</div>
+            </div>
+          </div>
+          <span class="hud-badge ${dev.goldloli_logcat_verified_on_sp55 ? "hud-badge-ok" : "hud-badge-warn"}">
+            ${dev.goldloli_logcat_verified_on_sp55 ? "已核对" : "实机必核对"}
+          </span>
+        </div>
+        <div class="readiness-row">
+          <div class="readiness-left">
+            <i data-lucide="monitor-smartphone" class="icon-sm accent-amber"></i>
+            <div>
+              <div class="readiness-label">LX04 4 寸屏 WebView 实机展示</div>
+              <div class="readiness-sub">当前为电脑端 800×480 预览，实机到位后核验</div>
+            </div>
+          </div>
+          <span class="hud-badge ${dev.status_screen_verified_on_lx04 ? "hud-badge-ok" : "hud-badge-warn"}">
+            ${dev.status_screen_verified_on_lx04 ? "已验证" : "尚未实机验证"}
+          </span>
         </div>
       `;
+
+      const pluginsHtml = (data.plugins || [])
+        .map((p) => {
+          const targets = (p.supported_targets || [])
+            .map((t) => `<span class="target-chip">${escapeHtml(t === "speaker" ? "音箱 speaker" : "电脑 pc")}</span>`)
+            .join("");
+          return `
+            <div class="plugin-item">
+              <div class="plugin-item-head">
+                <strong>${escapeHtml(p.name)}</strong>
+                <span class="hud-badge ${p.status === "prototype" ? "hud-badge-info" : "hud-badge-warn"}">${escapeHtml(p.status)}</span>
+              </div>
+              <div class="muted">${escapeHtml(p.description || "")}</div>
+              <div class="plugin-targets">${targets}</div>
+            </div>
+          `;
+        })
+        .join("");
+      $("pluginCardsList").innerHTML = pluginsHtml || '<div class="muted">见 plugins/ 目录说明</div>';
+
+      refreshIcons();
+      if (state.statusSwiper) state.statusSwiper.update();
     } catch (err) {
       $("quotaGrid").innerHTML = `<div class="muted">加载状态页数据失败：${escapeHtml(err.message)}</div>`;
     }
   }
 
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
-
   // ==================== Boot ====================
   async function init() {
+    refreshIcons();
     try {
       const payload = await apiJson("/api/settings");
       populateSettingsForm(payload);

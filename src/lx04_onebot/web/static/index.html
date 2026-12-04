@@ -4,44 +4,62 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LX04-OneBot · 音箱端与浏览器统一控制台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='32%25' cy='30%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%2367e8f9'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/vendor/swiper/swiper-bundle.min.css" />
   <link rel="stylesheet" href="/static/app.css" />
+  <script type="module" src="/static/vendor/aora-bot/aora-bot.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-dot"></div>
+      <div class="brand-dot" aria-hidden="true"></div>
       <div>
         <div class="brand-title">LX04-OneBot</div>
         <div class="brand-sub">推荐底座：社区官改 SP5.5 · 音箱核心能力与电脑浏览器同套预览</div>
       </div>
     </div>
     <nav class="nav-tabs" aria-label="主导航">
-      <button class="nav-btn active" data-tab="orb">表情球 &amp; 对话</button>
-      <button class="nav-btn" data-tab="settings">基础设置</button>
-      <button class="nav-btn" data-tab="status">额度与编码看板</button>
+      <button class="nav-btn active" data-tab="orb">
+        <i data-lucide="smile" class="icon-xs"></i>
+        <span>角色与对话</span>
+      </button>
+      <button class="nav-btn" data-tab="settings">
+        <i data-lucide="sliders-horizontal" class="icon-xs"></i>
+        <span>基础设置</span>
+      </button>
+      <button class="nav-btn" data-tab="status">
+        <i data-lucide="layout-dashboard" class="icon-xs"></i>
+        <span>额度与编码看板</span>
+      </button>
     </nav>
     <div class="topbar-actions">
       <button id="toggleViewportBtn" class="btn btn-ghost" title="切换 4 寸 LX04 屏幕尺寸模拟">
-        4 寸屏预览 (800×480)
+        <i data-lucide="tablet" class="icon-xs"></i>
+        <span id="toggleViewportLabel">4 寸屏预览 (800×480)</span>
       </button>
     </div>
   </header>
 
   <main id="appContainer" class="app-container">
-    <!-- ==================== TAB 1: EMOTION ORB & LIVE CHAT ==================== -->
+    <!-- ==================== TAB 1: AORA BOT CHARACTER & LIVE CHAT ==================== -->
     <section id="tab-orb" class="tab-panel active">
       <div class="banner banner-info">
         <strong>音箱基本功能（电脑浏览器同步预览）：</strong>
-        表情球、基础配置、唤醒/听写旁路与播报均为 LX04 音箱本机基本能力；此处提供电脑端实时预览与
+        表情角色（基于开源 MIT 主线 <a class="inline-link" href="https://github.com/sam70361/aora-bot" target="_blank" rel="noopener noreferrer">Aora Bot</a> 角色引擎）、基础配置、唤醒/听写旁路与播报均为 LX04 音箱本机基本能力；此处提供电脑端实时预览与
         <code>文字 → 标准 OneBot → 真实 TTS</code> 联调通道。
       </div>
 
       <div class="orb-layout">
         <div class="screen-shell" id="screenShell">
           <div class="screen-bezel-meta">
-            <span id="screenDeviceName">桌面小爱 LX04</span>
-            <span id="screenModeBadge" class="pill">模式 2 · OneBot</span>
-            <span id="screenStateBadge" class="pill pill-accent">待机中</span>
+            <div class="bezel-left">
+              <span id="screenDeviceName" class="bezel-device">桌面小爱 LX04</span>
+              <span id="screenCharacterBadge" class="pill">球球 · dot</span>
+            </div>
+            <div class="bezel-right">
+              <span id="screenModeBadge" class="pill">模式 2 · OneBot</span>
+              <span id="screenStateBadge" class="pill pill-accent">待机中</span>
+            </div>
           </div>
 
           <div id="orbStage" class="orb-stage state-idle">
@@ -58,49 +76,60 @@
               <div class="idle-off-text">息屏待机中（点击屏幕或唤醒恢复显示）</div>
             </div>
 
-            <!-- Emotion Orb SVG -->
+            <!-- Aora Bot Procedural Character Stage -->
             <div id="orbVisualWrap" class="orb-visual-wrap">
-              <div class="orb-ring ring-1"></div>
-              <div class="orb-ring ring-2"></div>
-              <div class="orb-orbit">
-                <span class="orbit-dot d1"></span>
-                <span class="orbit-dot d2"></span>
-                <span class="orbit-dot d3"></span>
-              </div>
-              <svg id="orbSvg" class="orb-svg" viewBox="0 0 240 240" aria-label="表情球">
-                <defs>
-                  <radialGradient id="orbCoreGrad" cx="38%" cy="32%" r="68%">
-                    <stop id="gradStop1" offset="0%" stop-color="#38bdf8" />
-                    <stop id="gradStop2" offset="100%" stop-color="#6366f1" />
-                  </radialGradient>
-                </defs>
-                <circle class="orb-core" cx="120" cy="120" r="82" fill="url(#orbCoreGrad)" />
-                <ellipse class="orb-highlight" cx="95" cy="82" rx="34" ry="18" fill="rgba(255,255,255,0.18)" />
-                <g class="orb-face">
-                  <rect id="eyeLeft" class="orb-eye" x="78" y="96" width="24" height="32" rx="12" fill="#e0f2fe" />
-                  <rect id="eyeRight" class="orb-eye" x="138" y="96" width="24" height="32" rx="12" fill="#e0f2fe" />
-                  <g id="mouthBars" class="orb-mouth">
-                    <rect x="96" y="146" width="6" height="10" rx="3" fill="#e0f2fe" />
-                    <rect x="108" y="142" width="6" height="18" rx="3" fill="#e0f2fe" />
-                    <rect x="120" y="144" width="6" height="14" rx="3" fill="#e0f2fe" />
-                    <rect x="132" y="146" width="6" height="10" rx="3" fill="#e0f2fe" />
-                  </g>
-                  <path id="mouthSmile" class="orb-smile" d="M 102 146 Q 120 158 138 146" fill="none" stroke="#e0f2fe" stroke-width="4.5" stroke-linecap="round" />
-                </g>
-              </svg>
+              <div class="orb-aura" aria-hidden="true"></div>
+              <div class="orb-ripple" aria-hidden="true"></div>
+              <aora-bot
+                id="aoraAvatar"
+                class="aora-avatar"
+                character="dot"
+                style-id="vector"
+                variant="solid"
+                state="idle"
+                size="192"
+                antics
+                title="点击与角色互动"
+              ></aora-bot>
+            </div>
+
+            <div class="orb-state-telemetry" id="aoraStateHint">
+              <span class="telemetry-dot"></span>
+              <span id="aoraStateHintText">Aora 状态：idle · 自然呼吸眨眼</span>
             </div>
 
             <div id="orbSubtitle" class="orb-subtitle">说出「小爱同学」，或在下方输入文字测试 OneBot → TTS</div>
+
+            <div class="powered-badge">
+              Powered by <a href="https://github.com/sam70361/aora-bot" target="_blank" rel="noopener noreferrer">Aora Bot</a> (MIT)
+            </div>
           </div>
         </div>
 
         <div class="orb-controls-panel card">
-          <h3>状态预览（空闲 / 聆听 / 思考 / 说话）</h3>
-          <div class="btn-row">
-            <button class="btn btn-secondary state-btn" data-state="idle">空闲 (Idle)</button>
-            <button class="btn btn-secondary state-btn" data-state="listening">聆听 (Listening)</button>
-            <button class="btn btn-secondary state-btn" data-state="thinking">思考 (Thinking)</button>
-            <button class="btn btn-secondary state-btn" data-state="speaking">说话 (Speaking)</button>
+          <h3>状态预览（联动 Aora Bot 表情与动画）</h3>
+          <div class="btn-row state-btn-grid">
+            <button class="btn btn-secondary state-btn active" data-state="idle">
+              <i data-lucide="moon" class="icon-xs"></i>
+              <span>空闲 (Idle)</span>
+            </button>
+            <button class="btn btn-secondary state-btn" data-state="listening">
+              <i data-lucide="mic" class="icon-xs"></i>
+              <span>聆听 (Listening)</span>
+            </button>
+            <button class="btn btn-secondary state-btn" data-state="thinking">
+              <i data-lucide="brain" class="icon-xs"></i>
+              <span>思考 (Thinking)</span>
+            </button>
+            <button class="btn btn-secondary state-btn" data-state="speaking">
+              <i data-lucide="volume-2" class="icon-xs"></i>
+              <span>说话 (Speaking)</span>
+            </button>
+          </div>
+
+          <div class="quick-preset-bar">
+            <span class="muted">快速试换 Aora 角色预设：</span>
+            <div id="quickPresetChips" class="quick-chips"></div>
           </div>
 
           <hr class="divider" />
@@ -115,7 +144,10 @@
               required
             />
             <div class="btn-row">
-              <button type="submit" id="sendChatBtn" class="btn btn-primary">发送并 TTS 播报</button>
+              <button type="submit" id="sendChatBtn" class="btn btn-primary">
+                <i data-lucide="send" class="icon-xs"></i>
+                <span>发送并 TTS 播报</span>
+              </button>
               <button type="button" id="simLostBtn" class="btn btn-ghost">模拟「仅听到唤醒、未获选」</button>
             </div>
             <label class="checkbox-inline">
@@ -370,22 +402,65 @@
           <audio id="settingsAudioPlayer" class="audio-player hidden" controls></audio>
         </div>
 
-        <!-- 5. Orb & Screen -->
+        <!-- 5. Aora Bot Character & Screen -->
         <div class="card">
-          <h3>5. 表情球与屏幕</h3>
-          <div class="form-row-2 align-end">
-            <label class="field">
-              <span>主题 / 表情包</span>
-              <select id="dispTheme"></select>
-            </label>
-            <div class="btn-row">
-              <label class="btn btn-secondary btn-file">
-                导入表情包 (.json)
-                <input id="importPackFile" type="file" accept=".json,application/json" hidden />
-              </label>
-              <button type="button" id="downloadPackTemplateBtn" class="btn btn-ghost btn-sm">模板</button>
+          <div class="card-head-inline">
+            <h3>5. 表情角色与屏幕（Powered by Aora Bot · MIT）</h3>
+          </div>
+
+          <div class="aora-settings-preview-box">
+            <div class="aora-preview-stage">
+              <aora-bot id="settingsAoraPreview" character="dot" style-id="vector" variant="solid" state="happy" size="78"></aora-bot>
+            </div>
+            <div class="aora-preview-meta">
+              <div class="aora-preview-title" id="settingsAoraTitle">球球 (dot) · vector / solid</div>
+              <div class="muted">实时预览当前所选 Aora Bot 角色与画风；状态自动映射至空闲 / 聆听 / 思考 / 说话（dictating）。</div>
+              <div class="btn-row" style="margin-top:6px;">
+                <label class="btn btn-secondary btn-sm btn-file">
+                  导入角色预设 (.json)
+                  <input id="importPackFile" type="file" accept=".json,application/json" hidden />
+                </label>
+                <button type="button" id="downloadPackTemplateBtn" class="btn btn-ghost btn-sm">下载预设模板</button>
+              </div>
             </div>
           </div>
+
+          <label class="field">
+            <span>Aora 角色预设（主题方案）</span>
+            <select id="dispTheme"></select>
+          </label>
+
+          <div class="form-row-3">
+            <label class="field">
+              <span>角色 (character)</span>
+              <select id="dispAoraCharacter"></select>
+            </label>
+            <label class="field">
+              <span>画风 (style)</span>
+              <select id="dispAoraStyle">
+                <option value="vector">矢量 (vector)</option>
+                <option value="pixel">像素 (pixel)</option>
+                <option value="kaomoji">颜文字 (kaomoji)</option>
+                <option value="ascii">字符画 (ascii)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>变体 (variant)</span>
+              <select id="dispAoraVariant"></select>
+            </label>
+          </div>
+
+          <div class="form-row-2">
+            <label class="field">
+              <span>角色配色 (color)</span>
+              <select id="dispAoraColor"></select>
+            </label>
+            <label class="field">
+              <span>脸型 (face)</span>
+              <select id="dispAoraFace"></select>
+            </label>
+          </div>
+
           <div class="form-row-2">
             <label class="field"><span>空闲文案</span><input id="labelIdle" type="text" /></label>
             <label class="field"><span>聆听文案</span><input id="labelListening" type="text" /></label>
@@ -405,7 +480,7 @@
             <label class="field">
               <span>空闲显示模式</span>
               <select id="dispIdleMode">
-                <option value="orb">表情球 (orb)</option>
+                <option value="orb">Aora 角色 (orb)</option>
                 <option value="clock">时钟 (clock)</option>
                 <option value="screen_off">息屏 (screen_off)</option>
               </select>
@@ -484,62 +559,214 @@
       </form>
     </section>
 
-    <!-- ==================== TAB 3: CODING & QUOTA STATUS PREVIEW ==================== -->
+    <!-- ==================== TAB 3: SMART DISPLAY STATUS & QUOTA DASHBOARD ==================== -->
     <section id="tab-status" class="tab-panel">
       <div class="banner banner-warn">
         <strong>额度与编码看板（额外能力预览 · 不属于基础配置）：</strong>
-        借鉴 <code>xiaoai-lx04-agent-screen</code> 的轮播展示思路（不含 Mac 专用相册/<code>caffeinate</code>/音量控制）。
-        额度数据由本机或局域网桥接服务写入本地 JSON 提供，仓库内不含任何真实 Token。<strong>LX04 实机展示尚未验证。</strong>
+        基于 <strong>Swiper (MIT)</strong>、<strong>Chart.js (MIT)</strong> 与 <strong>Lucide (ISC)</strong> 构建的桌面 / 4 寸屏看板（参考轮播与额度展示思路，不含 Mac 专用功能或第三方视频素材）。
+        数据读取自本地 JSON（默认 <code>config/status.sample.json</code>，可由未追踪的 <code>config/status.local.json</code> 覆盖）。<strong>LX04 实机展示尚未验证。</strong>
       </div>
 
       <div class="status-controls">
-        <div class="btn-row">
-          <button type="button" class="btn btn-secondary slide-tab active" data-slide="0">1. 额度总览</button>
-          <button type="button" class="btn btn-secondary slide-tab" data-slide="1">2. 编码与助手状态</button>
-          <button type="button" class="btn btn-secondary slide-tab" data-slide="2">3. 插件与实机清单</button>
+        <div class="segmented-tabs" role="tablist" aria-label="看板页面切换">
+          <button type="button" class="seg-tab slide-tab active" data-slide="0">
+            <i data-lucide="gauge" class="icon-xs"></i>
+            <span>1. 额度总览</span>
+          </button>
+          <button type="button" class="seg-tab slide-tab" data-slide="1">
+            <i data-lucide="code-2" class="icon-xs"></i>
+            <span>2. 编码与助手</span>
+          </button>
+          <button type="button" class="seg-tab slide-tab" data-slide="2">
+            <i data-lucide="cpu" class="icon-xs"></i>
+            <span>3. 插件与实机</span>
+          </button>
         </div>
-        <div class="btn-row">
-          <label class="checkbox-inline"><input type="checkbox" id="carouselAutoToggle" /> <span>自动轮播</span></label>
-          <button type="button" id="refreshStatusBtn" class="btn btn-ghost btn-sm">刷新本地数据</button>
+
+        <div class="status-toolbar-right">
+          <div class="btn-row">
+            <button type="button" id="statusPrevBtn" class="btn btn-ghost btn-icon" title="上一页">
+              <i data-lucide="chevron-left" class="icon-xs"></i>
+            </button>
+            <button type="button" id="statusNextBtn" class="btn btn-ghost btn-icon" title="下一页">
+              <i data-lucide="chevron-right" class="icon-xs"></i>
+            </button>
+          </div>
+
+          <label class="switch-control" title="自动轮播看板页面">
+            <input type="checkbox" id="carouselAutoToggle" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span class="switch-label">自动轮播</span>
+            <span id="autoplayCountdown" class="countdown-badge hidden">--s</span>
+          </label>
+
+          <button type="button" id="refreshStatusBtn" class="btn btn-secondary btn-sm">
+            <i data-lucide="refresh-cw" class="icon-xs"></i>
+            <span>刷新数据</span>
+          </button>
         </div>
       </div>
 
+      <!-- Smart-Display Bezel Frame (locks cleanly to 800x480 in 4-inch preview mode) -->
       <div id="statusScreen" class="status-screen">
-        <!-- Slide 0: Quotas -->
-        <div class="status-slide active" data-slide-panel="0">
-          <div class="slide-head">
-            <h3>AI 编码与助手额度（OpenCode Go · Cursor · Gemini / 反重力）</h3>
-            <span id="statusSourceTag" class="pill">示例数据</span>
+        <!-- Integrated HUD Header -->
+        <div class="hud-topbar">
+          <div class="hud-brand">
+            <span id="statusBeacon" class="hud-beacon sample"></span>
+            <span class="hud-title">LX04 状态看板</span>
+            <span id="statusSourceBadge" class="hud-badge hud-badge-warn">示例数据</span>
           </div>
-          <div id="quotaGrid" class="quota-grid"></div>
+          <div class="hud-center">
+            <span class="hud-chip" id="hudRepoChip">
+              <i data-lucide="git-branch" class="icon-xxs"></i>
+              <span id="hudRepoText">lx04-onebot · main</span>
+            </span>
+            <span class="hud-chip" id="hudUpdatedChip">
+              <i data-lucide="clock" class="icon-xxs"></i>
+              <span id="statusUpdatedTag">--</span>
+            </span>
+          </div>
+          <div class="hud-clock">
+            <span id="hudClockTime" class="hud-clock-time">00:00</span>
+            <span id="hudClockDate" class="hud-clock-date">12-03</span>
+          </div>
         </div>
 
-        <!-- Slide 1: Coding / Assistant Status -->
-        <div class="status-slide" data-slide-panel="1">
-          <div class="slide-head">
-            <h3>项目编码与本地桥接状态</h3>
-            <span id="statusUpdatedTag" class="pill">--</span>
-          </div>
-          <div id="projectStatusPanel" class="project-status-grid"></div>
+        <!-- Autoplay progress strip -->
+        <div class="hud-progress-track" aria-hidden="true">
+          <div id="autoplayBarFill" class="hud-progress-fill"></div>
         </div>
 
-        <!-- Slide 2: Plugins & SP5.5 Hardware Readiness -->
-        <div class="status-slide" data-slide-panel="2">
-          <div class="slide-head">
-            <h3>平台插件架构与明晚 LX04 实机清单</h3>
-            <span class="pill pill-warn">尚未实机验证</span>
+        <!-- Swiper Carousel Viewport -->
+        <div class="swiper status-swiper" id="statusSwiper">
+          <div class="swiper-wrapper">
+            <!-- Slide 0: Quotas (OpenCode Go, Cursor, Gemini/Antigravity) -->
+            <div class="swiper-slide status-slide" data-slide-panel="0">
+              <div class="slide-inner">
+                <div class="slide-head-compact">
+                  <div class="slide-title-group">
+                    <i data-lucide="gauge" class="icon-sm accent-cyan"></i>
+                    <h3>AI 编码与助手额度</h3>
+                  </div>
+                  <span id="statusSourceTag" class="hud-mono-tag">config/status.sample.json</span>
+                </div>
+
+                <div id="quotaGrid" class="quota-grid"></div>
+
+                <div class="quota-summary-dock" id="quotaSummaryDock">
+                  <div class="dock-item">
+                    <i data-lucide="pie-chart" class="icon-xs accent-cyan"></i>
+                    <span>综合平均占用</span>
+                    <strong id="quotaAvgPct">--%</strong>
+                  </div>
+                  <div class="dock-bar-wrap">
+                    <div id="quotaAvgBar" class="dock-bar-fill" style="width: 0%"></div>
+                  </div>
+                  <div class="dock-item muted">
+                    <i data-lucide="shield-check" class="icon-xs accent-emerald"></i>
+                    <span id="quotaSummaryNote">本地 JSON 驱动 · 仓库零密钥</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 1: Coding / Assistant Status & Comparison Chart -->
+            <div class="swiper-slide status-slide" data-slide-panel="1">
+              <div class="slide-inner">
+                <div class="slide-head-compact">
+                  <div class="slide-title-group">
+                    <i data-lucide="activity" class="icon-sm accent-emerald"></i>
+                    <h3>编码任务与本地桥接遥测</h3>
+                  </div>
+                  <span id="hudAgentTag" class="hud-badge hud-badge-info">Antigravity</span>
+                </div>
+
+                <div class="slide-two-col">
+                  <!-- Left: Companion + Task + Bridge KPIs -->
+                  <div class="glass-panel panel-stack">
+                    <div class="companion-row">
+                      <div class="companion-avatar-box">
+                        <aora-bot id="statusCompanionBot" character="dot" style-id="vector" variant="solid" state="working" size="54"></aora-bot>
+                      </div>
+                      <div class="companion-info">
+                        <div class="companion-milestone" id="projMilestone">--</div>
+                        <div class="companion-task" id="projCurrentTask">--</div>
+                      </div>
+                    </div>
+
+                    <div class="telemetry-kpi-grid" id="bridgeKpiGrid"></div>
+                  </div>
+
+                  <!-- Right: Quota Comparison Chart.js + Events Timeline -->
+                  <div class="glass-panel panel-stack">
+                    <div class="mini-section-head">
+                      <i data-lucide="bar-chart-3" class="icon-xs accent-violet"></i>
+                      <span>额度占用对比</span>
+                    </div>
+                    <div class="compare-chart-wrap">
+                      <canvas id="quotaCompareChart"></canvas>
+                    </div>
+                    <div class="mini-section-head">
+                      <i data-lucide="list-checks" class="icon-xs accent-cyan"></i>
+                      <span>近期动态</span>
+                    </div>
+                    <ul id="recentEventsList" class="timeline-list"></ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 2: Plugins & Pre-Hardware LX04 Checklist -->
+            <div class="swiper-slide status-slide" data-slide-panel="2">
+              <div class="slide-inner">
+                <div class="slide-head-compact">
+                  <div class="slide-title-group">
+                    <i data-lucide="cpu" class="icon-sm accent-amber"></i>
+                    <h3>LX04 SP5.5 实机清单与扩展插件</h3>
+                  </div>
+                  <span class="hud-badge hud-badge-warn">尚未实机验证</span>
+                </div>
+
+                <div class="slide-two-col">
+                  <div class="glass-panel panel-stack">
+                    <div class="mini-section-head">
+                      <i data-lucide="shield-alert" class="icon-xs accent-amber"></i>
+                      <span>实机就绪检查项（不编造已验证）</span>
+                    </div>
+                    <div id="readinessChecklist" class="readiness-list"></div>
+                  </div>
+
+                  <div class="glass-panel panel-stack">
+                    <div class="mini-section-head">
+                      <i data-lucide="blocks" class="icon-xs accent-cyan"></i>
+                      <span>Agent 扩展插件（可选装音箱或电脑）</span>
+                    </div>
+                    <div id="pluginCardsList" class="plugin-grid"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div id="readinessPanel" class="project-status-grid"></div>
+
+          <div class="swiper-pagination status-pagination"></div>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>lx04-onebot · 许可待定（暂不附 LICENSE）</span>
-    <span>表情球设计参考开源谱系（如 sam70361/aora-bot）· 状态轮播思路参考 xiaoai-lx04-agent-screen（MIT）· 设备侧旁路参考 Goldloli/xiaoai-deepseek-lx04（Apache 2.0）</span>
+    <span>lx04-onebot · 许可待定（暂不附根目录 LICENSE）</span>
+    <span>
+      Powered by <a class="inline-link" href="https://github.com/sam70361/aora-bot" target="_blank" rel="noopener noreferrer">Aora Bot</a> (MIT)
+      · 看板组件：Swiper (MIT) / Chart.js (MIT) / Lucide (ISC)
+      · 轮播思路参考 xiaoai-lx04-agent-screen (MIT)
+      · 设备侧旁路参考 Goldloli/xiaoai-deepseek-lx04 (Apache 2.0)
+    </span>
   </footer>
 
+  <script src="/static/vendor/swiper/swiper-bundle.min.js"></script>
+  <script src="/static/vendor/chartjs/chart.umd.min.js"></script>
+  <script src="/static/vendor/lucide/lucide.min.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

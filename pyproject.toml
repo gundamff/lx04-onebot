@@ -28,6 +28,12 @@ lx04-onebot = "lx04_onebot.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+lx04_onebot = [
+    "web/static/*",
+    "web/static/vendor/*/*",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

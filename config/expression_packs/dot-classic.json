@@ -1,0 +1,17 @@
+{
+  "id": "dot-classic",
+  "name": "球球 · 经典实色 (Dot)",
+  "engine": "aora-bot",
+  "author": "Powered by Aora Bot (MIT)",
+  "version": "1.0.0",
+  "character": "dot",
+  "style_id": "vector",
+  "variant": "solid",
+  "color": "cream",
+  "face": "capsule",
+  "background": "#070b14",
+  "glow": "#e2d4b7",
+  "accent_listening": "#34d399",
+  "accent_thinking": "#a78bfa",
+  "accent_speaking": "#fbbf24"
+}

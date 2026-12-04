@@ -135,12 +135,22 @@ http_voice = "default"
 http_api_key_env = "LX04_TTS_API_KEY"
 
 [display]
-# 表情球与屏幕基础配置（音箱端核心功能；电脑浏览器打开同一套页面做配置与预览）
-theme = "aora-cyan"
+# 表情角色与屏幕基础配置（基于 MIT 主线 Aora Bot 角色引擎；音箱与电脑浏览器同套配置与预览）
+theme = "dot-classic"
+# Aora Bot 角色与画风设置（也可在设置页选择预设或单独调整）
+# character 示例: "dot"(球球) | "mochi"(糯糯) | "beep"(哔哔) | "nimbo"(云宝) | "twinkle"(亮亮) | "miso"(喵喵)
+aora_character = "dot"
+# style: "vector" | "pixel" | "kaomoji" | "ascii"
+aora_style = "vector"
+# variant: vector 支持 solid/neon/glass/soft/outline/sticker/paper/riso/watercolor 等；pixel 支持 crisp/dot/block
+aora_variant = "solid"
+# 留空 "" 表示跟随角色默认配色与脸型
+aora_color = ""
+aora_face = ""
 expression_pack_dir = "config/expression_packs"
 show_subtitles = true
 subtitle_font_size = 20
-# 空闲显示模式："orb"（表情球）| "clock"（时钟）| "screen_off"（息屏）
+# 空闲显示模式："orb"（Aora 角色）| "clock"（时钟）| "screen_off"（息屏）
 idle_mode = "orb"
 brightness = 80
 auto_screen_off_seconds = 300

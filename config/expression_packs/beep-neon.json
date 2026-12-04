@@ -1,0 +1,17 @@
+{
+  "id": "beep-neon",
+  "name": "哔哔机器人 · 暗夜霓虹 (Beep Neon)",
+  "engine": "aora-bot",
+  "author": "Powered by Aora Bot (MIT)",
+  "version": "1.0.0",
+  "character": "beep",
+  "style_id": "vector",
+  "variant": "neon",
+  "color": "cyan",
+  "face": "screen",
+  "background": "#050914",
+  "glow": "#22d3ee",
+  "accent_listening": "#34d399",
+  "accent_thinking": "#818cf8",
+  "accent_speaking": "#f59e0b"
+}
