@@ -135,7 +135,15 @@ python -m lx04_onebot --serve
 - **编码与额度状态看板预览（额外能力，非基础配置）**：`http://127.0.0.1:8765/status`
   - 采用 **Swiper (MIT)** 多页触控轮播 + **Chart.js (MIT)** 环形额度仪表盘/占比对比图 + **Lucide (ISC)** 矢量图标重做，具备 HUD 顶栏时钟、数据源呼吸灯、自动轮播开关与进度条，以及 4 寸屏 800×480 适配；
   - 展示 **OpenCode Go**、**Cursor**、**Gemini / 反重力** 额度仪表盘、编码任务与本机桥接遥测、以及插件与实机就绪清单（不含 Mac 专用功能与第三方版权背景视频）；
-  - 默认读取无密钥示例 [`config/status.sample.json`](config/status.sample.json)；若你本机或局域网桥接服务把真实汇总写入被 `.gitignore` 忽略的 `config/status.local.json`，刷新即可自动接管展示。
+  - 默认读取无密钥示例 [`config/status.sample.json`](config/status.sample.json)；运行采集器写入被忽略的 `config/status.local.json` 后刷新即可接管展示：
+
+```powershell
+$env:PYTHONPATH = "src"
+# 先复制 config/status.sources.example.toml → config/status.sources.local.toml，并按需写 feeds
+python -m lx04_onebot --collect-status
+```
+
+- **模式 3 PC 回环**：在基础设置中将对话模式设为「双向实时语音」，并保持 `realtime.provider = "local_loopback"`（见 [`config/config.example.toml`](config/config.example.toml)），即可在 `/orb` 做文字→Mode3→TTS 联调；云厂商实流仍为占位。
 
 ### 3.4 今晚预览刷机/安装脚本（`-DryRun`，不接设备）
 
@@ -183,9 +191,9 @@ powershell -ExecutionPolicy Bypass -File .\flash\04-install-app-and-grant.ps1 -D
 
 额度与编码状态页属于**额外能力**（不放进基础配置，对应插件清单见 [`plugins/quota-status-board/plugin.json`](plugins/quota-status-board/plugin.json)）：
 
-1. 在电脑或局域网宿主机（如 X1）运行本项目的状态/桥接服务（或定时把 OpenCode Go、Cursor、Gemini/反重力 的本地汇总写入 `config/status.local.json`，绝不把真实 Token 放进仓库或前端页面）；
+1. 在电脑或局域网宿主机（如 X1）配置 [`config/status.sources.example.toml`](config/status.sources.example.toml) → `config/status.sources.local.toml`，用 feed 文件或 HTTP hook 接入 OpenCode Go / Cursor / Gemini（密钥只放 `secrets.local.json`），然后运行 `python3 -m lx04_onebot --collect-status` 写入被忽略的 `config/status.local.json`；无本地文件时 `/status` 仍回落示例 JSON，**不会**把 sample 数字伪装成 live；
 2. 在刷好 **SP5.5** 的 LX04 上，从「英语绘本」进入安卓桌面后，使用轻量 WebView / 全屏 Kiosk 浏览器打开 `http://<宿主机内网IP>:8765/status`（或在音箱主体应用 WebView 容器里在 `/orb` 表情球与 `/status` 状态轮播间切换）；
-3. **当前状态：尚未在真实 LX04（Android 8.1 WebView 内核）上实机验证**；页面侧已加老 WebView 降级（见 [`docs/webview-compat.md`](docs/webview-compat.md)），板端可用 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 自行构建安装，实机核验仍待机器到手。
+3. **当前状态：采集桥接已可在 PC 运行；尚未在真实 LX04（Android 8.1 WebView 内核）上实机验证轮播**；页面侧已加老 WebView 降级（见 [`docs/webview-compat.md`](docs/webview-compat.md)），板端可用 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 自行构建安装，实机核验仍待机器到手。
 
 ---
 
@@ -233,14 +241,14 @@ lx04-onebot/
 │   ├── 04-install-app-and-grant.ps1     # 第 4 步：安装主体应用 APK 与授予所需权限
 │   └── 05-capture-logcat-sp55.ps1       # 第 5 步：SP5.5 实机抓 logcat 核对 Goldloli 路径
 │
-├── 【第 3 块：独立各 Agent 适配插件（第一版仅接口、目录与清单占位）】
+├── 【第 3 块：独立各 Agent 适配插件（PC prototype 适配器；深度耦合待后续）】
 ├── plugins/
 │   ├── README.md                        # 插件机制规范、安装位置（音箱/电脑）与对接优先级
 │   ├── plugin-manifest.schema.json      # plugin.json 清单 Schema
-│   ├── astrbot-companion/plugin.json    # [规划占位 · P1] AstrBot 伴随插件清单
-│   ├── dsh-tavern-companion/plugin.json # [规划占位 · P2] DSH 酒馆插件清单
-│   ├── hermes-companion/plugin.json     # [规划占位 · P3] Hermes 扩展插件清单
-│   └── quota-status-board/plugin.json   # [原型预览] 编码与额度状态看板清单
+│   ├── astrbot-companion/               # [prototype] AstrBot 伴随（探测/表情/TTS 分段）
+│   ├── dsh-tavern-companion/            # [prototype] DSH 酒馆 persona / mood 映射
+│   ├── hermes-companion/                # [prototype] Mode 3 handoff hooks（不碰 Nabu APK）
+│   └── quota-status-board/              # [prototype] 本机额度采集 → status.local.json
 │
 ├── docs/                                # 架构、硬件风险、模块、参考与路线图文档
 └── tests/                               # 单元测试、本地端到端联调与 flash 安全红线单测

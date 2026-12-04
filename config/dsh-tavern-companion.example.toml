@@ -1,0 +1,10 @@
+# 复制为 config/dsh-tavern-companion.local.toml（gitignore）。无密钥。
+persona_file = "config/feeds/dsh-persona.local.json"
+
+[mood_map]
+joy = "happy"
+anger = "angry"
+sadness = "sad"
+neutral = "idle"
+affection = "happy"
+curious = "thinking"

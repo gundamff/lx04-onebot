@@ -136,4 +136,9 @@ class RealtimeVoiceBackendStub(RealtimeVoiceBackend):
 
 def create_realtime_backend(config: RealtimeVoiceConfig) -> RealtimeVoiceBackend:
     """Factory returning the configured Mode 3 realtime voice backend."""
+    provider = (config.provider or "").strip().lower()
+    if provider == "local_loopback":
+        from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend
+
+        return LocalLoopbackRealtimeBackend(config)
     return RealtimeVoiceBackendStub(config)

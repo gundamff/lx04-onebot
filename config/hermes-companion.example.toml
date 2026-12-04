@@ -1,0 +1,4 @@
+# 复制为 config/hermes-companion.local.toml（gitignore）。无密钥。
+# Mode 3 PC 联调优先搭配 realtime.provider = "local_loopback"
+realtime_provider_preference = "local_loopback"
+note = "PC handoff hooks only; do not decompile Nabu APK"

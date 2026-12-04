@@ -26,8 +26,10 @@ from lx04_onebot.realtime.base import (
     RealtimeVoiceBackendStub,
     create_realtime_backend,
 )
+from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend
 
 __all__ = [
+    "LocalLoopbackRealtimeBackend",
     "RealtimeAudioChunk",
     "RealtimeEvent",
     "RealtimeSessionInfo",

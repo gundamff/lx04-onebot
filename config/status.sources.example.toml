@@ -1,0 +1,36 @@
+# 额度看板本机采集源配置（无任何密钥）
+# 使用方式：
+#   1. 复制为 config/status.sources.local.toml（已被 .gitignore 的 config/*.local.toml 忽略）
+#   2. 按需填写各源的 feed_file，或由你自己的桥接脚本定期写入对应 JSON
+#   3. 运行：python3 -m lx04_onebot --collect-status
+# 密钥（如 HTTP Bearer）只放环境变量或 config/secrets.local.json，绝不写入本文件或仓库。
+
+output_path = "config/status.local.json"
+carousel_interval_seconds = 12
+
+# 可选：覆盖看板项目状态字段（留空则由 collector 从 git / 默认模板填充）
+[project_status]
+# milestone = "Pre-Hardware PC Preview"
+# active_agent = "Local Coding Assistant"
+# current_task = "额度采集联调"
+
+[sources.opencode_go]
+enabled = true
+# 推荐：由本机 OpenCode Go 桥接/脚本写出的汇总 JSON（无 Token）
+feed_file = "config/feeds/opencode-go.local.json"
+# 可选 HTTP 拉取（Authorization: Bearer <secret>）
+# http_url = "http://127.0.0.1:4096/usage"
+# http_secret_key = "opencode_go_usage_token"
+
+[sources.cursor]
+enabled = true
+feed_file = "config/feeds/cursor.local.json"
+# Cursor 官方用量通常需登录态；把 cookie/token 仅放入 secrets.local.json 对应键
+# http_url = "http://127.0.0.1:9119/cursor-usage"
+# http_secret_key = "cursor_usage_token"
+
+[sources.gemini_antigravity]
+enabled = true
+feed_file = "config/feeds/gemini-antigravity.local.json"
+# http_url = "http://127.0.0.1:9119/gemini-usage"
+# http_secret_key = "gemini_usage_token"

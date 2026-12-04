@@ -46,14 +46,17 @@ def test_three_part_repository_boundaries() -> None:
     internal_plugin_py = sorted(p.name for p in (APP_SRC_DIR / "plugins").glob("*.py"))
     assert internal_plugin_py == ["__init__.py", "base.py", "registry.py"]
 
-    # 5. Top-level plugins/ holds schema & manifests; platform plugins stay honestly planned in V1
+    # 5. Top-level plugins/ holds schema & PC-testable prototype adapters (not inside src/)
     assert (PLUGINS_DIR / "plugin-manifest.schema.json").is_file()
     schema = json.loads((PLUGINS_DIR / "plugin-manifest.schema.json").read_text(encoding="utf-8"))
     assert "plugin_id" in schema["required"]
-    for planned_id in ("astrbot-companion", "dsh-tavern-companion", "hermes-companion"):
-        manifest = json.loads((PLUGINS_DIR / planned_id / "plugin.json").read_text(encoding="utf-8"))
-        assert manifest["status"] == "planned"
-        assert manifest["entrypoint"] == ""
+    for plugin_id in ("astrbot-companion", "dsh-tavern-companion", "hermes-companion", "quota-status-board"):
+        manifest = json.loads((PLUGINS_DIR / plugin_id / "plugin.json").read_text(encoding="utf-8"))
+        assert manifest["status"] == "prototype"
+        assert manifest["entrypoint"].endswith("Adapter")
+        assert (PLUGINS_DIR / plugin_id / "adapter.py").is_file()
+        # Platform business code must not leak into host package
+        assert not (APP_SRC_DIR / "plugins" / f"{plugin_id.replace('-', '_')}.py").exists()
 
 
 def test_flash_docs_include_required_warnings_and_rom_reference() -> None:

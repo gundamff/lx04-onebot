@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lx04_onebot.plugins.base import AgentPluginAdapter
 
 
 class PluginInstallTarget(str, Enum):
@@ -93,3 +97,48 @@ class PluginRegistry:
             for m in self._manifests.values()
             if target in m.supported_targets or PluginInstallTarget.BOTH in m.supported_targets
         ]
+
+
+def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
+    """Parse `adapter.py:ClassName` style entrypoints used by top-level plugins/."""
+    cleaned = (entrypoint or "").strip()
+    if not cleaned or ":" not in cleaned:
+        raise ValueError(f"Invalid plugin entrypoint {entrypoint!r}; expected 'file.py:Symbol'")
+    module_part, _, symbol = cleaned.partition(":")
+    module_part = module_part.strip()
+    symbol = symbol.strip()
+    if not module_part or not symbol:
+        raise ValueError(f"Invalid plugin entrypoint {entrypoint!r}; expected 'file.py:Symbol'")
+    return module_part, symbol
+
+
+def load_plugin_adapter(
+    manifest: PluginManifest,
+    plugins_dir: str | Path,
+) -> AgentPluginAdapter:
+    """Import a concrete AgentPluginAdapter from `plugins/<id>/<entrypoint>` via importlib.
+
+    Host code stays free of platform business logic; only path-based loading lives here.
+    """
+    if not manifest.entrypoint:
+        raise ValueError(f"Plugin {manifest.plugin_id!r} has empty entrypoint (still planned?)")
+    module_file, symbol = parse_entrypoint(manifest.entrypoint)
+    plugin_root = Path(plugins_dir) / manifest.plugin_id
+    target = plugin_root / module_file
+    if not target.is_file():
+        raise FileNotFoundError(f"Plugin entrypoint file not found: {target}")
+    module_name = f"lx04_external_plugin_{manifest.plugin_id}_{target.stem}"
+    spec = importlib.util.spec_from_file_location(module_name, target)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load plugin module spec for {target}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    attr = getattr(module, symbol, None)
+    if attr is None:
+        raise AttributeError(f"Plugin symbol {symbol!r} not found in {target}")
+    adapter_obj = attr(manifest) if callable(attr) else attr
+    # Duck-typing check without importing ABC methods list heavily
+    for required in ("manifest", "start", "stop", "status"):
+        if not hasattr(adapter_obj, required):
+            raise TypeError(f"Plugin {manifest.plugin_id!r} entrypoint missing {required}()")
+    return adapter_obj  # type: ignore[return-value]
