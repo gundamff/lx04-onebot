@@ -24,6 +24,9 @@
 - [x] 为 Android 8.1 级 WebView 增加 Aora Bot / Swiper / Chart.js / Lucide / CSS 的优雅降级（见 `docs/webview-compat.md`；**实机渲染效果仍待验证**）
 - [x] 在 `device/android-webview-kiosk/` 提供可构建的薄 WebView/Kiosk 工程与构建说明（**不提交 APK**；**未在 LX04/SP5.5 验证**）
 - [x] `flash/04-install-app-and-grant.ps1` 指向上述产物路径约定，并保持未验证 / DryRun / LX04 红线
+- [x] 本机额度采集桥接：`python3 -m lx04_onebot --collect-status` 写入 gitignored `config/status.local.json`（OpenCode Go / Cursor / Gemini 本地 feed 或 HTTP hook；无密钥入库；无本地文件时仍回落 sample）
+- [x] Mode 3 `local_loopback` PC 文字/音频回环（云厂商实流仍占位；音箱麦/喇叭交接仍待实机）
+- [x] `plugins/` AstrBot / DSH 酒馆 / Hermes / quota-status-board 的 PC 可测 prototype 适配器（`AgentPluginAdapter` lifecycle）
 
 ## M2：LX04 实机主体应用闭环
 
@@ -32,13 +35,13 @@
   - 模式 1（官方原版小爱，保持米家正常可用）
   - 模式 2（`原厂唤醒获选 → 原厂 ASR 文本 → X1 AstrBot (OneBot v11) → 本机/下发 TTS 播报`）
 - [ ] 在 LX04 4 寸屏上验证自定义表情球、基础设置页、亮度/息屏与音频焦点冲突处理
-- [ ] 在 LX04 实机验证额外状态/额度看板（`/status`）WebView 轮播部署，并补齐本机额度采集桥接脚本
+- [ ] 在 LX04 实机验证额外状态/额度看板（`/status`）WebView 轮播部署（采集脚本已在 PC 侧就绪）
 - [ ] 实机确认 `device/android-webview-kiosk` 安装、保活、老 WebView 降级与音频焦点行为
 
 ## M3：模式 3 双向实时语音与平台插件落地
 
-- [ ] 基于 `src/lx04_onebot/realtime/` 中立接口，按优先级对接 **OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes**（唤醒由小爱交接，对话不走 OneBot）
-- [ ] 逐步实现 `plugins/` 下各平台扩展插件（AstrBot、DSH 酒馆、Hermes），支持安装时选择装到音箱或电脑
+- [ ] 基于 `src/lx04_onebot/realtime/` 中立接口，按优先级对接 **OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes** 云实流（唤醒由小爱交接，对话不走 OneBot；PC `local_loopback` 已可测）
+- [ ] 将 `plugins/` 下 AstrBot / DSH 酒馆 / Hermes prototype 深化为与真实平台进程的完整业务耦合，并支持安装时选择装到音箱或电脑
 
 ## M4：可选扩展 —— OneBot → 「日常管理」转发桥
 

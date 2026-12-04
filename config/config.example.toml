@@ -41,13 +41,16 @@ disable_mijia_in_stock_mode = false
 
 [realtime]
 # 仅在 conversation.mode = "realtime_voice" 时生效（此模式不走 OneBot）
-# 可选 provider: "openai_realtime" | "gemini_live" | "doubao_seeduplex" | "hermes" | "custom"
-provider = "openai_realtime"
-endpoint_url = "wss://<REALTIME_BACKEND_HOST>/v1/realtime"
+# 可选 provider:
+#   "local_loopback"   : PC 可测文字/音频回环（无需密钥，不接云、不接 LX04 麦/喇叭交接）
+#   "openai_realtime" | "gemini_live" | "doubao_seeduplex" | "hermes" | "custom" : 云厂商仍为诚实 stub
+provider = "local_loopback"
+endpoint_url = "loopback://local"
 # 实时语音后端密钥仅通过环境变量或本地未提交的 config/secrets.local.json 注入，严禁写入本文件
+# （local_loopback 不需要密钥；切换到云厂商时再配置）
 api_key_env = "LX04_REALTIME_API_KEY"
 voice = "default"
-# 是否仍由小爱完成唤醒后再把麦克风与喇叭移交给实时语音会话
+# 是否仍由小爱完成唤醒后再把麦克风与喇叭移交给实时语音会话（实机项；PC loopback 仅作配置保留）
 handoff_after_xiaoai_wake = true
 auto_reconnect = true
 
@@ -170,8 +173,18 @@ log_level = "INFO"
 # 统一本地 Web 服务（提供与音箱一致的基础设置页、表情球预览、以及额外的额度/编码状态页预览）
 host = "127.0.0.1"
 port = 8765
-# 额度看板属于额外能力（不在基础配置内），默认读取示例数据；本地可改为 config/status.local.json
+# 额度看板属于额外能力（不在基础配置内），默认读取示例数据；
+# 运行 `python3 -m lx04_onebot --collect-status` 后会写入被忽略的 config/status.local.json 并自动优先加载。
+# 采集源配置见 config/status.sources.example.toml → 复制为 config/status.sources.local.toml
 status_data_file = "config/status.sample.json"
+
+# ---------------------------------------------------------------------------
+# 插件连接项（不属于基础设置页）：请复制对应 example 为 *.local.toml（已被 gitignore）
+#   config/astrbot-companion.example.toml
+#   config/dsh-tavern-companion.example.toml
+#   config/hermes-companion.example.toml
+# 密钥只放 config/secrets.local.json / 环境变量。
+# ---------------------------------------------------------------------------
 
 [daily_management_bridge]
 # 未来扩展：OneBot -> 「日常管理」转发桥（当前仅为预留接口，尚未打通）

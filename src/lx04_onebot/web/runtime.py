@@ -551,18 +551,32 @@ class PreviewRuntime:
         elif cfg.conversation.mode == "realtime_voice":
             rt = create_realtime_backend(cfg.realtime)
             info = asyncio.run(rt.describe())
-            result = {
-                "ok": False,
-                "mode": "realtime_voice",
-                "provider": info.provider,
-                "endpoint": info.endpoint_url,
-                "has_api_key": info.has_api_key,
-                "detail": (
-                    f"实时语音后端 ({info.provider}) 配置已就绪，但第一版仅预留抽象接口，尚未对接实流传输。"
-                    f"（对话不走 OneBot；密钥配置状态：{'已配置' if info.has_api_key else '未配置'}）"
-                ),
-                "checked_at": _now_iso(),
-            }
+            if info.implemented:
+                result = {
+                    "ok": True,
+                    "mode": "realtime_voice",
+                    "provider": info.provider,
+                    "endpoint": info.endpoint_url,
+                    "has_api_key": info.has_api_key,
+                    "implemented": True,
+                    "detail": info.detail,
+                    "checked_at": _now_iso(),
+                }
+            else:
+                result = {
+                    "ok": False,
+                    "mode": "realtime_voice",
+                    "provider": info.provider,
+                    "endpoint": info.endpoint_url,
+                    "has_api_key": info.has_api_key,
+                    "implemented": False,
+                    "detail": (
+                        f"实时语音后端 ({info.provider}) 配置已就绪，但云厂商实流适配仍为占位。"
+                        "PC 可先将 realtime.provider 设为 local_loopback 做文字回环联调。"
+                        f"（对话不走 OneBot；密钥配置状态：{'已配置' if info.has_api_key else '未配置'}）"
+                    ),
+                    "checked_at": _now_iso(),
+                }
         else:
             res = asyncio.run(test_onebot_connectivity(cfg.onebot))
             result = {**res, "checked_at": _now_iso()}
@@ -624,22 +638,10 @@ class PreviewRuntime:
             }
 
         if mode == ConversationMode.REALTIME_VOICE:
-            rt = create_realtime_backend(cfg.realtime)
-            info = asyncio.run(rt.describe())
-            self._log("INFO", f"[模式 3 双向实时语音] 接口预留占位：{info.provider}")
-            return {
-                "handled": False,
-                "conversation_mode": mode.value,
-                "user_text": cleaned,
-                "reply_text": (
-                    f"当前为「双向实时语音后端」模式（{info.provider}），该模式对话本身不走 OneBot。"
-                    "第一版已预留配置与接口契约，请切换回「OneBot 协议后端」体验今晚的文字→OneBot→TTS 闭环。"
-                ),
-                "reply_source": f"realtime_stub:{info.provider}",
-                "audio_url": None,
-                "tts_provider": "",
-                "orb_state": OrbDisplayState.IDLE.value,
-            }
+            return self._submit_realtime_text_turn(
+                cleaned,
+                play_on_host_speaker=play_on_host_speaker,
+            )
 
         # Mode 2: OneBot turn-based Q&A
         tts_cfg = cfg.tts
@@ -719,6 +721,69 @@ class PreviewRuntime:
         self._log(
             "INFO",
             f"[OneBot->TTS 完成] source={record.reply_source}, tts={record.tts_provider}, audio={audio_url or 'none'}",
+        )
+        return item
+
+    def _submit_realtime_text_turn(
+        self,
+        cleaned: str,
+        *,
+        play_on_host_speaker: bool | None = None,
+    ) -> dict[str, Any]:
+        cfg = self.config
+        mode = ConversationMode.REALTIME_VOICE
+        rt = create_realtime_backend(cfg.realtime)
+        info = asyncio.run(rt.describe())
+        if not info.implemented or not hasattr(rt, "submit_text_turn"):
+            self._log("INFO", f"[模式 3 双向实时语音] 接口占位：{info.provider}")
+            return {
+                "handled": False,
+                "conversation_mode": mode.value,
+                "user_text": cleaned,
+                "reply_text": (
+                    f"当前为「双向实时语音后端」模式（{info.provider}），该模式对话本身不走 OneBot。"
+                    "云厂商实流仍为占位；PC 可将 realtime.provider 设为 local_loopback 做文字回环联调。"
+                ),
+                "reply_source": f"realtime_stub:{info.provider}",
+                "audio_url": None,
+                "tts_provider": "",
+                "orb_state": OrbDisplayState.IDLE.value,
+            }
+
+        async def _execute() -> tuple[str, str | None, str, str]:
+            reply = await rt.submit_text_turn(cleaned)  # type: ignore[attr-defined]
+            tts_cfg = cfg.tts
+            if play_on_host_speaker is not None:
+                tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
+            tts = create_tts_provider(tts_cfg)
+            spoken = await tts.speak(reply)
+            audio_path = spoken.audio_path if spoken else None
+            return reply, audio_path, (spoken.provider if spoken else ""), (spoken.detail if spoken else "")
+
+        reply_text, audio_path, tts_provider, tts_detail = asyncio.run(_execute())
+        asyncio.run(rt.close_session())
+        audio_url = f"/api/audio/{Path(audio_path).name}" if audio_path else None
+        item = {
+            "time": _now_iso(),
+            "handled": True,
+            "conversation_mode": mode.value,
+            "user_text": cleaned,
+            "reply_text": reply_text,
+            "reply_source": f"realtime:{info.provider}",
+            "spoken": True,
+            "audio_path": audio_path,
+            "audio_url": audio_url,
+            "tts_provider": tts_provider,
+            "tts_detail": tts_detail,
+            "orb_state": OrbDisplayState.IDLE.value,
+        }
+        with self._lock:
+            self._last_audio_url = audio_url
+            self._subtitle = reply_text
+            self._history.appendleft(item)
+        self._log(
+            "INFO",
+            f"[Mode3-loopback->TTS 完成] provider={info.provider}, tts={tts_provider}, audio={audio_url or 'none'}",
         )
         return item
 

@@ -6,7 +6,7 @@
 
 1. **音箱主体应用**（[`device/`](../device/README.md) + [`src/lx04_onebot/`](../src/lx04_onebot/) + [`config/`](../config/)）：承载表情球、基础配置、三种对话模式、唤醒/听写旁路和播报；电脑端 Python 服务同时作为今晚开发与试跑预览入口；`src/lx04_onebot/plugins/` 仅作为外部 `plugins/` 的注册器与抽象接口。
 2. **刷机和安装脚本**（独立顶层 [`flash/`](../flash/README.md)）：承载 LX04 底标与型号安全检查、刷前备份、社区官改 SP5.5 刷机指南、主体应用安装授权与 SP5.5 logcat 采样脚本（不内置镜像，拒绝 X08E，尚未实机验证）。
-3. **各 Agent 适配插件**（独立顶层 [`plugins/`](../plugins/README.md)）：承载 AstrBot、DSH 酒馆、Hermes 等扩展插件（第一版仅接口、目录与清单，可选择安装到音箱或运行在电脑上）。
+3. **各 Agent 适配插件**（独立顶层 [`plugins/`](../plugins/README.md)）：承载 AstrBot、DSH 酒馆、Hermes、额度看板等扩展插件（当前为 PC prototype 适配器；可选择安装到音箱或运行在电脑上）。
 
 ### 核心设计原则
 
@@ -68,7 +68,7 @@ stateDiagram-v2
 ### 插话能力对比（模式 2 vs 模式 3）
 
 - **模式 2（OneBot 一问一答）**：依赖再次唤醒或基础 `TTSProvider.stop()` 中断，**插话体验天然弱于实时全双工**；优势是完全开放的 OneBot 生态（AstrBot / DSH 酒馆 / 任意 OneBot Agent）与自由可选的 TTS。
-- **模式 3（双向实时语音后端）**：唤醒交接后由实时后端直接接管全双工音频流，支持自然随时插话；对话本身**不走 OneBot**。第一版在 [`src/lx04_onebot/realtime/base.py`](../src/lx04_onebot/realtime/base.py) 预留中立接口，后续按优先级对接各平台。
+- **模式 3（双向实时语音后端）**：唤醒交接后由实时后端直接接管全双工音频流，支持自然随时插话；对话本身**不走 OneBot**。PC 侧提供 [`local_loopback`](../src/lx04_onebot/realtime/local_loopback.py) 文字/音频回环；云厂商实流仍经 [`RealtimeVoiceBackendStub`](../src/lx04_onebot/realtime/base.py) 诚实占位，音箱麦/喇叭交接待实机。
 
 ---
 

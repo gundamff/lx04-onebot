@@ -15,7 +15,9 @@ from lx04_onebot.plugins.registry import (
     PluginInstallTarget,
     PluginManifest,
     PluginRegistry,
+    load_plugin_adapter,
     load_plugin_manifests,
+    parse_entrypoint,
 )
 
 __all__ = [
@@ -24,5 +26,7 @@ __all__ = [
     "PluginManifest",
     "PluginRegistry",
     "PluginRuntimeStatus",
+    "load_plugin_adapter",
     "load_plugin_manifests",
+    "parse_entrypoint",
 ]

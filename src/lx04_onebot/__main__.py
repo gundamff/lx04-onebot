@@ -215,6 +215,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Run a standalone local OneBot v11 Reverse-WS echo server (default ws://127.0.0.1:6199/ws).",
     )
     parser.add_argument(
+        "--collect-status",
+        action="store_true",
+        help="Run the PC quota/status collector and write gitignored config/status.local.json.",
+    )
+    parser.add_argument(
+        "--status-sources",
+        default=None,
+        help="Optional TOML path for --collect-status (defaults to config/status.sources.local.toml).",
+    )
+    parser.add_argument(
+        "--status-output",
+        default=None,
+        help="Optional output JSON path for --collect-status.",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         help="Optional TOML config path (defaults to config/config.local.toml if present, else config/config.example.toml).",
@@ -258,6 +273,36 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_run_standalone_echo_server(host, port))
         except KeyboardInterrupt:
             return 0
+
+    if args.collect_status:
+        from pathlib import Path as _Path
+
+        from lx04_onebot.plugins import load_plugin_adapter, load_plugin_manifests
+
+        plugins_dir = _Path("plugins")
+        manifests = {m.plugin_id: m for m in load_plugin_manifests(plugins_dir)}
+        board = manifests.get("quota-status-board")
+        if board is None:
+            print("[collect-status] quota-status-board manifest missing", file=sys.stderr)
+            return 2
+        # Prefer direct collector module for CLI (same code the adapter runs).
+        collector_path = plugins_dir / "quota-status-board" / "collector.py"
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("lx04_quota_collector_cli", collector_path)
+        if spec is None or spec.loader is None:
+            print("[collect-status] unable to load collector.py", file=sys.stderr)
+            return 2
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        out = mod.write_status_local(
+            sources_path=_Path(args.status_sources) if args.status_sources else None,
+            output_path=_Path(args.status_output) if args.status_output else None,
+        )
+        # Also smoke-load the adapter entrypoint so plugin wiring stays honest.
+        adapter = load_plugin_adapter(board, plugins_dir)
+        print(f"[collect-status] wrote {out}; adapter={adapter.manifest.plugin_id}")
+        return 0
 
     if args.serve:
         runtime = PreviewRuntime(

@@ -27,6 +27,7 @@ def test_load_example_config_succeeds() -> None:
     assert cfg.device.firmware_target == "sp5.5"
     assert cfg.device.source_mode == "mock"
     assert cfg.conversation.mode == "onebot"
+    assert cfg.realtime.provider == "local_loopback"
     assert cfg.onebot.mode == "local_echo_ws"
     assert cfg.onebot.message_type == "private"
     assert cfg.tts.provider == "auto"

@@ -2,8 +2,8 @@
 
 NOTE: This module only defines the host-side interface contract so `src/lx04_onebot/`
 stays clean as the speaker main app runtime. Concrete platform adapter plugins
-(AstrBot, DSH 酒馆, Hermes, etc.) MUST live in the standalone top-level `plugins/`
-directory and are NOT implemented in V1.
+(AstrBot, DSH 酒馆, Hermes, quota-status-board, etc.) MUST live in the standalone
+top-level `plugins/` directory and are loaded via `registry.load_plugin_adapter`.
 """
 
 from __future__ import annotations

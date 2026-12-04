@@ -17,6 +17,7 @@ SUPPORTED_REALTIME_PROVIDERS = (
     "gemini_live",
     "doubao_seeduplex",
     "hermes",
+    "local_loopback",
     "custom",
 )
 SUPPORTED_ONEBOT_MODES = ("mock", "local_echo_ws", "reverse_ws", "forward_ws")
