@@ -111,32 +111,37 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. HTML pages render cleanly with Aora Bot Web Component and vendored dashboard libraries
+        # 1. HTML pages render cleanly with Aora Bot markup + WebView compat bootstrap
         for route in ("/", "/orb", "/settings", "/status"):
             with urllib.request.urlopen(f"{base}{route}", timeout=5) as resp:
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
                 assert "LX04-OneBot" in html
                 assert "<aora-bot" in html
+                assert 'id="aoraFallbackMain"' in html
                 assert 'id="orbSvg"' not in html
-                assert "/static/vendor/aora-bot/aora-bot.js" in html
-                assert "/static/vendor/swiper/swiper-bundle.min.js" in html
-                assert "/static/vendor/chartjs/chart.umd.min.js" in html
-                assert "/static/vendor/lucide/lucide.min.js" in html
+                assert "/static/webview-compat.js" in html
+                assert "/static/aora-fallback.css" in html
+                assert 'type="module" src="/static/vendor/aora-bot/aora-bot.js"' not in html
                 assert "Powered by" in html
+                assert "Aora Bot" in html
 
-        # 1b. Vendored static assets serve with strict JS/CSS MIME types, and traversal is blocked
-        for asset_path, expected_ct in (
-            ("/static/vendor/aora-bot/aora-bot.js", "text/javascript"),
-            ("/static/vendor/swiper/swiper-bundle.min.js", "text/javascript"),
-            ("/static/vendor/swiper/swiper-bundle.min.css", "text/css"),
-            ("/static/vendor/chartjs/chart.umd.min.js", "text/javascript"),
-            ("/static/vendor/lucide/lucide.min.js", "text/javascript"),
+        # 1b. Vendored + compat static assets serve with strict JS/CSS MIME types; traversal blocked
+        for asset_path, expected_ct, min_len in (
+            ("/static/webview-compat.js", "text/javascript", 500),
+            ("/static/aora-fallback.css", "text/css", 500),
+            ("/static/app.js", "text/javascript", 1000),
+            ("/static/app.css", "text/css", 1000),
+            ("/static/vendor/aora-bot/aora-bot.js", "text/javascript", 1000),
+            ("/static/vendor/swiper/swiper-bundle.min.js", "text/javascript", 1000),
+            ("/static/vendor/swiper/swiper-bundle.min.css", "text/css", 1000),
+            ("/static/vendor/chartjs/chart.umd.min.js", "text/javascript", 1000),
+            ("/static/vendor/lucide/lucide.min.js", "text/javascript", 1000),
         ):
             with urllib.request.urlopen(f"{base}{asset_path}", timeout=5) as resp:
                 assert resp.status == 200
                 assert expected_ct in resp.headers.get("Content-Type", "")
-                assert len(resp.read()) > 1000
+                assert len(resp.read()) > min_len
 
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(f"{base}/static/..%2Fserver.py", timeout=5)

@@ -22,11 +22,38 @@
    - **模式 3 · 双向实时语音 / 双向 TTS 后端（`realtime_voice`）**：小爱唤醒交接后将麦和喇叭交给 OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes 等实时会话（**不走 OneBot**，第一版留好配置与中立接口）；
 4. **唤醒 / 听写旁路与播报**：沿用原厂「小爱同学」唤醒、多设备就近仲裁与原厂 ASR，接入本机 TTS 或电脑下发音频播报。
 
-> **说明**：电脑上的 Python 服务（`src/lx04_onebot/`）目前既是主体应用核心逻辑参考实现，也是今晚的电脑开发/联调与预览入口；其 [`src/lx04_onebot/plugins/`](../src/lx04_onebot/plugins/) 子模块**仅作为外部顶层 `plugins/` 目录的清单加载注册器与接口定义**，不含任何平台插件本体。板端 Android APK 封装待 2026-12-04 实机核对 SP5.5 环境后补齐，不提前假装已完成。
+> **说明**：电脑上的 Python 服务（`src/lx04_onebot/`）目前既是主体应用核心逻辑参考实现，也是今晚的电脑开发/联调与预览入口；其 [`src/lx04_onebot/plugins/`](../src/lx04_onebot/plugins/) 子模块**仅作为外部顶层 `plugins/` 目录的清单加载注册器与接口定义**，不含任何平台插件本体。
 
 ---
 
-## 2. 推荐运行底座：社区官改 SP5.5（刷机步骤见 `flash/`）
+## 2. 板端 WebView / Kiosk 脚手架（可构建 · 未实机验证）
+
+| 路径 | 说明 |
+| :--- | :--- |
+| [`android-webview-kiosk/`](android-webview-kiosk/README.md) | 薄 Android WebView 壳：横屏全屏、加载局域网 `/orb` `/settings` `/status`、轻量保活 Service；**不重做 OneBot/TTS/唤醒** |
+| 包名 | `io.github.gundamff.lx04onebot` |
+| 默认安装脚本 | [`flash/04-install-app-and-grant.ps1`](../flash/04-install-app-and-grant.ps1)（需 `-ApkPath`；**尚未实机验证**） |
+| 老 WebView 降级 | 页面侧见 [`docs/webview-compat.md`](../docs/webview-compat.md)；Aora Bot 能跑就跑，否则 CSS 表情球/看板降级 |
+
+**构建**（需本机 Android SDK；本仓库不提交 APK，也不假装云端已打出二进制）：
+
+```bash
+cd device/android-webview-kiosk
+gradle wrapper --gradle-version 8.2   # 如尚无 gradlew
+./gradlew :app:assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk（被 .gitignore 忽略）
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\flash\04-install-app-and-grant.ps1 `
+  -ApkPath .\device\android-webview-kiosk\app\build\outputs\apk\debug\app-debug.apk
+```
+
+> 脚手架存在 ≠ 已在 LX04/SP5.5 验证安装、保活、开机自启或音频焦点。
+
+---
+
+## 3. 推荐运行底座：社区官改 SP5.5（刷机步骤见 `flash/`）
 
 本项目以**最佳体验**为目标，音箱端推荐底座为 **社区官改 SP5.5**（并非“尽量保留原厂系统”，也**不等于**去安装闭源 Nabu）：
 
@@ -40,7 +67,7 @@
 
 ---
 
-## 3. 设备侧唤醒/识别主路径：复用并适配 Goldloli（Apache 2.0）
+## 4. 设备侧唤醒/识别主路径：复用并适配 Goldloli（Apache 2.0）
 
 设备侧不从零手写唤醒和拾音采集，主路径复用并适配开源项目 [**Goldloli/xiaoai-deepseek-lx04**](https://github.com/Goldloli/xiaoai-deepseek-lx04)（Apache 2.0 协议，公开完整源码与实机报告）：
 
@@ -57,12 +84,13 @@
 > **SP5.5 实机必须核对 logcat 路径！**  
 > `Goldloli/xiaoai-deepseek-lx04` 的 logcat 旁路**只在原厂 `2.42.118` 固件上验证过**。  
 > 刷到社区官改 **SP5.5（2.99.99 开发版）** 后，小爱语音服务包名、日志 Tag、唤醒获选事件字段、ASR 最终文本格式以及原厂播报拦截方式都可能存在差异。  
-> **明日实机刷完 SP5.5 后，请使用 [`flash/05-capture-logcat-sp55.ps1`](../flash/05-capture-logcat-sp55.ps1) 抓取真实 `logcat` 样本逐项核对，绝不可假定原厂 `2.42.118` 的正则与路径原样可用！**
+> **明日实机刷完 SP5.5 后，请使用 [`flash/05-capture-logcat-sp55.ps1`](../flash/05-capture-logcat-sp55.ps1) 抓取真实 `logcat` 样本逐项核对，绝不可假定原厂 `2.42.118` 的正则与路径原样可用！**  
+> 本仓库可保留旁路适配器**结构**，但**不会**编造「已在 SP5.5 工作」的正则，也不把唤醒/ASR 标成已完成。
 
 ---
 
-## 4. 额外能力与插件的协作方式（均不混入本目录）
+## 5. 额外能力与插件的协作方式（均不混入本目录）
 
 - **各 Agent 适配插件（AstrBot / DSH 酒馆 / Hermes 等）**：统一位于顶层 [`plugins/`](../plugins/README.md)，安装时可按需选择装到 **音箱（`speaker`）** 或运行在 **电脑（`pc`）**；第一版仅保留接口、目录与清单。
-- **状态/额度看板（非基础配置）**：刷完 SP5.5 从「英语绘本」进入安卓桌面后，可通过音箱本机 WebView / 全屏浏览器加载电脑/局域网桥接服务提供的 `/status` 轮播页，或与 `/orb` 表情球页面共用本地 WebView 容器切换。
-- 以上板端 WebView、APK 打包与后台保活形态均**尚未在 LX04 实机验证**，待 2026-12-04 晚拿到机器后补齐实测步骤。
+- **状态/额度看板（非基础配置）**：刷完 SP5.5 从「英语绘本」进入安卓桌面后，可通过本目录 WebView 壳或全屏浏览器加载电脑/局域网桥接服务提供的 `/status` 轮播页，或与 `/orb` 表情球页面共用本地 WebView 容器切换。
+- 以上板端 WebView、APK 安装与后台保活形态均**尚未在 LX04 实机验证**；当前仅具备**可构建脚手架 + 文档化安装路径**。

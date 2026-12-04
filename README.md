@@ -15,7 +15,7 @@
 
 | 组成部分 | 对应目录 | 核心职责与边界 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| **① 音箱主体应用** | [`device/`](device/README.md) + [`src/lx04_onebot/`](src/lx04_onebot/) + [`config/`](config/) | **安装到 LX04 音箱中的主体应用**：自定义表情球、基础配置、三种对话模式（官方原版小爱 / OneBot 后端 / 双向实时语音后端）、唤醒/听写旁路和播报。<br>`src/lx04_onebot/` 同时作为今晚电脑端开发与试跑预览入口；其 [`src/lx04_onebot/plugins/`](src/lx04_onebot/plugins/) **仅作为外部 `plugins/` 目录的清单加载注册器与抽象接口**，不含刷机脚本，也不含任何平台插件本体。 | 电脑端核心逻辑、OneBot、TTS 与 Web 预览已可跑；板端 APK 与 SP5.5 实机适配待 2026-12-04 实机后完成 |
+| **① 音箱主体应用** | [`device/`](device/README.md) + [`src/lx04_onebot/`](src/lx04_onebot/) + [`config/`](config/) | **安装到 LX04 音箱中的主体应用**：自定义表情球、基础配置、三种对话模式（官方原版小爱 / OneBot 后端 / 双向实时语音后端）、唤醒/听写旁路和播报。<br>`src/lx04_onebot/` 同时作为今晚电脑端开发与试跑预览入口；其 [`src/lx04_onebot/plugins/`](src/lx04_onebot/plugins/) **仅作为外部 `plugins/` 目录的清单加载注册器与抽象接口**，不含刷机脚本，也不含任何平台插件本体。<br>板端薄 WebView 壳见 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md)（可构建脚手架，**未实机验证**；老 WebView 降级见 [`docs/webview-compat.md`](docs/webview-compat.md)）。 | 电脑端核心逻辑、OneBot、TTS 与 Web 预览已可跑；WebView 降级与 Kiosk 工程已预备；SP5.5 实机安装/旁路待验证 |
 | **② 刷机和安装脚本** | [`flash/`](flash/README.md)（独立顶层目录） | **LX04 设备准备与部署流程**：核对底标 `LX04`、读取当前固件并备份、社区官改 **SP5.5** 底座刷机核对指南、安装音箱主体应用与授予权限、SP5.5 `logcat` 采样核对。<br>严格拒绝 `X08E` 及任何非 `LX04` 设备；**不内置固件镜像**，仅引用 `https://xiaoai.qgmzmy.me/lx04/rom`。 | 安全检查逻辑已单测，支持 `-DryRun` 演练；**尚未实机验证（2026-12-04 才到手）** |
 | **③ 各 Agent 适配插件** | [`plugins/`](plugins/README.md)（独立顶层目录） | **面向各平台的额外扩展能力**：**AstrBot**、**DSH 酒馆**、**Hermes** 等适配插件，以及额外能力 **编码与额度状态看板** 桥接。安装时可按需选择装到 **音箱（`speaker`）** 或运行在 **电脑（`pc`）**；插件选项不进基础设置页。 | **第一版仅保留插件接口、目录与清单占位**，具体平台按优先级后续对接（不假装已完成） |
 
@@ -185,7 +185,7 @@ powershell -ExecutionPolicy Bypass -File .\flash\04-install-app-and-grant.ps1 -D
 
 1. 在电脑或局域网宿主机（如 X1）运行本项目的状态/桥接服务（或定时把 OpenCode Go、Cursor、Gemini/反重力 的本地汇总写入 `config/status.local.json`，绝不把真实 Token 放进仓库或前端页面）；
 2. 在刷好 **SP5.5** 的 LX04 上，从「英语绘本」进入安卓桌面后，使用轻量 WebView / 全屏 Kiosk 浏览器打开 `http://<宿主机内网IP>:8765/status`（或在音箱主体应用 WebView 容器里在 `/orb` 表情球与 `/status` 状态轮播间切换）；
-3. **当前状态：尚未在真实 LX04（Android 8.1 WebView 内核）上实机验证**，明晚实机后将核验 WebView 兼容性、常亮/息屏配合与轮播流畅度。
+3. **当前状态：尚未在真实 LX04（Android 8.1 WebView 内核）上实机验证**；页面侧已加老 WebView 降级（见 [`docs/webview-compat.md`](docs/webview-compat.md)），板端可用 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 自行构建安装，实机核验仍待机器到手。
 
 ---
 

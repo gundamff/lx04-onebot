@@ -336,6 +336,10 @@ body {
   color-scheme: dark;
   --aora-bg-base: var(--orb-bg);
   --aora-accent: var(--orb-accent);
+  /* Fallback first (Android 8.1 WebView lacks color-mix); modern engines override below */
+  background:
+    radial-gradient(circle at 50% 44%, rgba(56, 189, 248, 0.16), transparent 62%),
+    radial-gradient(circle at 50% 100%, rgba(15, 23, 42, 0.7), var(--orb-bg) 72%);
   background:
     radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--orb-glow) 18%, transparent), transparent 62%),
     radial-gradient(circle at 50% 100%, rgba(15, 23, 42, 0.7), var(--orb-bg) 72%);
@@ -351,6 +355,12 @@ body {
   overflow: hidden;
 }
 
+html.no-color-mix .orb-stage {
+  background:
+    radial-gradient(circle at 50% 44%, rgba(56, 189, 248, 0.16), transparent 62%),
+    radial-gradient(circle at 50% 100%, rgba(15, 23, 42, 0.7), var(--orb-bg) 72%);
+}
+
 .orb-visual-wrap {
   position: relative;
   width: 244px;
@@ -363,8 +373,12 @@ body {
 
 .orb-aura {
   position: absolute;
-  inset: 14px;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  left: 14px;
   border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.28) 0%, transparent 70%);
   background: radial-gradient(circle, color-mix(in srgb, var(--orb-glow) 30%, transparent) 0%, transparent 70%);
   filter: blur(18px);
   opacity: 0.75;
@@ -372,13 +386,25 @@ body {
   transition: background 0.3s ease, opacity 0.3s ease, transform 0.3s ease;
 }
 
+html.no-color-mix .orb-aura {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.28) 0%, transparent 70%);
+}
+
 .orb-ripple {
   position: absolute;
-  inset: 22px;
+  top: 22px;
+  right: 22px;
+  bottom: 22px;
+  left: 22px;
   border-radius: 50%;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
   border: 1.5px solid color-mix(in srgb, var(--orb-accent) 45%, transparent);
   opacity: 0;
   pointer-events: none;
+}
+
+html.no-color-mix .orb-ripple {
+  border-color: rgba(56, 189, 248, 0.45);
 }
 
 .orb-stage.state-listening .orb-aura {
@@ -608,7 +634,8 @@ body {
   cursor: pointer;
 }
 
-.mode-card:has(input:checked) {
+.mode-card:has(input:checked),
+.mode-card.is-checked {
   border-color: var(--primary);
   box-shadow: 0 0 0 1px var(--primary);
 }
@@ -1289,10 +1316,99 @@ input[readonly] {
   display: flex;
   align-items: center;
   justify-content: center;
+  background: rgba(56, 189, 248, 0.18);
   background: color-mix(in srgb, var(--card-accent, #38bdf8) 18%, transparent);
   color: var(--card-accent, #38bdf8);
+  border: 1px solid rgba(56, 189, 248, 0.35);
   border: 1px solid color-mix(in srgb, var(--card-accent, #38bdf8) 35%, transparent);
   flex-shrink: 0;
+}
+
+html.no-color-mix .quota-icon-box {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+/* CSS gauge fallback when Chart.js cannot parse on older WebView */
+.css-gauge {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  margin: 10px 0 6px;
+}
+
+.css-gauge-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--card-accent, #38bdf8);
+  width: 0%;
+  transition: width 0.45s ease;
+}
+
+.css-gauge-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.css-compare-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+
+.css-compare-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 0.9fr) 1fr 42px;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.css-compare-track {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.css-compare-fill {
+  height: 100%;
+  border-radius: 999px;
+  width: 0%;
+}
+
+/* Simple non-Swiper carousel for older WebView */
+html.css-carousel .status-swiper .swiper-wrapper {
+  display: block;
+  transform: none !important;
+}
+
+html.css-carousel .status-swiper .swiper-slide {
+  display: none;
+}
+
+html.css-carousel .status-swiper .swiper-slide.css-slide-active {
+  display: block;
+}
+
+html.css-carousel .status-pagination {
+  display: none;
+}
+
+html.text-icons i[data-lucide] {
+  display: none !important;
+}
+
+.topbar {
+  /* Older WebView: blur is expensive / unsupported; keep solid bar */
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .quota-name {

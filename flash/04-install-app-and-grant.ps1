@@ -6,7 +6,9 @@
 
 .NOTES
     STATUS: NOT VERIFIED ON REAL HARDWARE (LX04 arrives 2026-12-04).
-    - Speaker main app Android APK packaging is pending real-device bring-up (see device/README.md).
+    - Thin WebView/kiosk scaffold lives at device/android-webview-kiosk/ (buildable; no APK committed).
+    - Suggested local artifact after assembleDebug:
+      device/android-webview-kiosk/app/build/outputs/apk/debug/app-debug.apk
     - Requires Step 1 bottom-label confirmation ("LX04") and ADB LX04 identity verification.
     - Explicitly refuses X08E and any non-LX04 device.
 #>
@@ -46,7 +48,11 @@ if ($DryRun) {
     Write-Host ""
     Write-Host "[DryRun] 实机运行时预计执行的安装与授权命令（尚未在 LX04 SP5.5 实机验证）：" -ForegroundColor Cyan
     if (-not $SkipInstall) {
-        $shownApk = if ([string]::IsNullOrWhiteSpace($ApkPath)) { "<本地构建的音箱主体应用.apk>" } else { $ApkPath }
+        $shownApk = if ([string]::IsNullOrWhiteSpace($ApkPath)) {
+            "device/android-webview-kiosk/app/build/outputs/apk/debug/app-debug.apk"
+        } else {
+            $ApkPath
+        }
         Write-Host "  - adb install -r `"$shownApk`""
     }
     foreach ($cmd in $grantCommands) {
@@ -54,7 +60,7 @@ if ($DryRun) {
         Write-Host ("    说明：{0}" -f $cmd.Desc) -ForegroundColor DarkGray
     }
     Write-Host ""
-    Write-Host "[说明] 音箱主体应用的板端 APK 打包将在 2026-12-04 实机核对 SP5.5 环境后补齐，不提前假装已完成。" -ForegroundColor Yellow
+    Write-Host "[说明] device/android-webview-kiosk 仅为可构建脚手架：需本机 Android SDK 自行 assembleDebug；仓库不提交 APK，且尚未在 LX04/SP5.5 实机验证。" -ForegroundColor Yellow
     Write-Host "[说明] 平台插件（AstrBot / DSH 酒馆 / Hermes 等）不混入本安装脚本，见顶层 plugins/ 目录。" -ForegroundColor Yellow
     exit 0
 }

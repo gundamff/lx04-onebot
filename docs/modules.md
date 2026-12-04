@@ -16,7 +16,8 @@
 | ① 音箱主体应用 | OneBot v11 适配 | `src/lx04_onebot/onebot/` | 协议编解码 + 反向 WS + 正向 WS + 纯标准库 RFC 6455 WS + 本地回声 WS 服务端 + Mock + 连通测试 | 否（今晚 PC 可连本地回声或 X1 AstrBot） |
 | ① 音箱主体应用 | 模式 3 实时语音接口 | `src/lx04_onebot/realtime/` | 中立抽象接口与配置契约（OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes；不走 OneBot） | 后续按优先级对接实流与音箱麦/喇叭交接 |
 | ① 音箱主体应用 | TTS 播报 | `src/lx04_onebot/tts/` | 自动选择引擎（Windows SAPI 离线中文 / macOS `say` / Linux `espeak-ng`）+ 可选 `edge-tts` + 纯标准库 WAV 落盘兜底 + 本地命令 + HTTP + Console Stub | 电脑端已真出声/落盘；音箱端通道与音频焦点待实机测 |
-| ① 音箱主体应用 | 统一 Web 与预览 | `src/lx04_onebot/web/` | 表情球实时预览 + 音箱/浏览器同套基础设置页 + 编码/额度状态轮播页（含 800×480 四寸屏模拟） | 浏览器端已可测；LX04 SP5.5 WebView 适配待实机验证 |
+| ① 音箱主体应用 | 统一 Web 与预览 | `src/lx04_onebot/web/` | 表情球实时预览 + 音箱/浏览器同套基础设置页 + 编码/额度状态轮播页（含 800×480 四寸屏模拟）；老 WebView 降级见 `docs/webview-compat.md` | 浏览器端已可测；降级逻辑已预备；LX04 SP5.5 实机渲染待验证 |
+| ① 音箱主体应用 | 板端 WebView 壳 | `device/android-webview-kiosk/` | 薄 Kiosk WebView，加载同一套 `/orb` `/settings` `/status` | 可构建脚手架；**未实机验证** |
 | ① 音箱主体应用 | 外部插件加载注册器 | `src/lx04_onebot/plugins/` | 仅含清单加载器（`registry.py`）与中立接口（`base.py`），不含任何平台插件实现 | 否 |
 | ① 音箱主体应用 | 日常管理转发桥 | `src/lx04_onebot/bridge/` | 抽象接口契约 + 显式未实现 Stub | 待后续独立对接「日常管理」API |
 | ① 音箱主体应用 | 音箱板端主体落位 | `device/README.md` | 板端主体应用架构与 Goldloli 适配边界文档（刷机脚本已外迁至 `flash/`） | **是（明晚实机后落地板端组件）** |

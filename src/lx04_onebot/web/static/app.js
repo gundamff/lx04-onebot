@@ -88,33 +88,78 @@
     }
   }
 
+  function usingFallbackOrb() {
+    return !!(window.LX04Compat && window.LX04Compat.useFallbackOrb);
+  }
+
   function whenAoraReady(cb) {
+    if (usingFallbackOrb()) return;
     if (!window.customElements) return;
     if (customElements.get("aora-bot")) {
       cb();
     } else {
-      customElements.whenDefined("aora-bot").then(cb).catch(() => {});
+      customElements.whenDefined("aora-bot").then(cb).catch(function () {});
     }
   }
 
-  async function apiJson(url, options = {}) {
-    const resp = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
+  function toggleAttr(el, name, on) {
+    if (!el) return;
+    if (typeof el.toggleAttribute === "function") {
+      el.toggleAttribute(name, !!on);
+      return;
+    }
+    if (on) el.setAttribute(name, "");
+    else el.removeAttribute(name);
+  }
+
+  function readFileAsText(file) {
+    if (file && typeof file.text === "function") {
+      return file.text();
+    }
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        resolve(String(reader.result || ""));
+      };
+      reader.onerror = function () {
+        reject(reader.error || new Error("FileReader failed"));
+      };
+      reader.readAsText(file);
     });
-    const data = await resp.json().catch(() => ({}));
+  }
+
+  async function apiJson(url, options) {
+    options = options || {};
+    var headers = { "Content-Type": "application/json" };
+    var extraHeaders = options.headers || {};
+    Object.keys(extraHeaders).forEach(function (key) {
+      headers[key] = extraHeaders[key];
+    });
+    var fetchOpts = {};
+    Object.keys(options).forEach(function (key) {
+      if (key !== "headers") fetchOpts[key] = options[key];
+    });
+    fetchOpts.headers = headers;
+    const resp = await fetch(url, fetchOpts);
+    const data = await resp.json().catch(function () {
+      return {};
+    });
     if (!resp.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
     return data;
   }
 
+  function coalesce(value, fallback) {
+    return value === undefined || value === null ? fallback : value;
+  }
+
   function escapeHtml(str) {
-    return String(str ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
+    return String(coalesce(str, ""))
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
   // ==================== Navigation & Viewport ====================
@@ -234,8 +279,8 @@
     const activeAccent = accentByState[normalizedState] || "#38bdf8";
     root.setProperty("--orb-accent", activeAccent);
     root.setProperty("--orb-glow", activeAccent);
-    root.setProperty("--screen-brightness", String(Math.max(0.25, (disp.brightness ?? 80) / 100)));
-    root.setProperty("--subtitle-size", `${disp.subtitle_font_size ?? 20}px`);
+    root.setProperty("--screen-brightness", String(Math.max(0.25, (coalesce(disp.brightness, 80)) / 100)));
+    root.setProperty("--subtitle-size", `${coalesce(disp.subtitle_font_size, 20)}px`);
 
     const stage = $("orbStage");
     stage.className = `orb-stage state-${normalizedState}`;
@@ -270,14 +315,21 @@
 
     // Apply Aora Bot attributes + full expressive face/FX + bounce (keep hud=null so face stays visible)
     const cfg = AORA_STATE_CONFIG[normalizedState];
-    $("aoraStateHintText").textContent = `Aora 状态：${cfg.hint}`;
+    if (usingFallbackOrb()) {
+      $("aoraStateHintText").textContent = `兼容降级表情球：${normalizedState}（当前 WebView 无法加载 Aora Bot）`;
+      if (window.LX04Compat && typeof window.LX04Compat.setFallbackOrbState === "function") {
+        window.LX04Compat.setFallbackOrbState(normalizedState);
+      }
+    } else {
+      $("aoraStateHintText").textContent = `Aora 状态：${cfg.hint}`;
+    }
 
     const avatar = $("aoraAvatar");
-    if (avatar) {
+    if (avatar && !usingFallbackOrb()) {
       applyAoraAttributes(avatar, charOpts);
       avatar.setAttribute("state", cfg.aoraState);
-      avatar.toggleAttribute("emphasis", !!cfg.emphasis);
-      avatar.toggleAttribute("antics", !!cfg.antics);
+      toggleAttr(avatar, "emphasis", !!cfg.emphasis);
+      toggleAttr(avatar, "antics", !!cfg.antics);
       syncAoraViewportSize();
 
       whenAoraReady(() => {
@@ -298,7 +350,7 @@
 
     // Keep Status slide companion synced with the chosen character/style
     const companion = $("statusCompanionBot");
-    if (companion) {
+    if (companion && !usingFallbackOrb()) {
       applyAoraAttributes(companion, charOpts);
     }
   }
@@ -455,11 +507,11 @@
   if (turnAudioEl) {
     turnAudioEl.addEventListener("play", () => {
       clearTimeout(state.speakingIdleTimer);
-      const replyText = $("lastTurnReply")?.textContent || undefined;
+      const replyText = ($("lastTurnReply") && $("lastTurnReply").textContent) || undefined;
       renderOrbView("speaking", replyText);
     });
     turnAudioEl.addEventListener("ended", () => {
-      const replyText = $("lastTurnReply")?.textContent || undefined;
+      const replyText = ($("lastTurnReply") && $("lastTurnReply").textContent) || undefined;
       renderOrbView("idle", replyText);
     });
     turnAudioEl.addEventListener("pause", () => {
@@ -562,10 +614,18 @@
     const checked = document.querySelector('input[name="conversation_mode"]:checked');
     const mode = checked ? checked.value : "onebot";
     $("realtimeSettingsBox").classList.toggle("hidden", mode !== "realtime_voice");
+    if (window.LX04Compat && typeof window.LX04Compat.markModeCardChecked === "function") {
+      window.LX04Compat.markModeCardChecked();
+    }
   }
 
   document.querySelectorAll('input[name="conversation_mode"]').forEach((radio) => {
-    radio.addEventListener("change", updateRealtimePanelVisibility);
+    radio.addEventListener("change", () => {
+      updateRealtimePanelVisibility();
+      if (window.LX04Compat && typeof window.LX04Compat.markModeCardChecked === "function") {
+        window.LX04Compat.markModeCardChecked();
+      }
+    });
   });
 
   function populateVariantOptions(styleId, selectedVariant) {
@@ -624,11 +684,11 @@
     const preview = $("settingsAoraPreview");
     if (!preview) return;
     const opts = {
-      character: $("dispAoraCharacter")?.value || state.activeAora.character || "dot",
-      style_id: $("dispAoraStyle")?.value || state.activeAora.style_id || "vector",
-      variant: $("dispAoraVariant")?.value || state.activeAora.variant || "solid",
-      color: $("dispAoraColor")?.value || "",
-      face: $("dispAoraFace")?.value || "",
+      character: ($("dispAoraCharacter") && $("dispAoraCharacter").value) || state.activeAora.character || "dot",
+      style_id: ($("dispAoraStyle") && $("dispAoraStyle").value) || state.activeAora.style_id || "vector",
+      variant: ($("dispAoraVariant") && $("dispAoraVariant").value) || state.activeAora.variant || "solid",
+      color: ($("dispAoraColor") && $("dispAoraColor").value) || "",
+      face: ($("dispAoraFace") && $("dispAoraFace").value) || "",
     };
     applyAoraAttributes(preview, opts);
     const title = $("settingsAoraTitle");
@@ -641,12 +701,12 @@
 
   function onSettingsAoraFieldChanged() {
     state.activeAora = {
-      theme: $("dispTheme")?.value || state.activeAora.theme,
-      character: $("dispAoraCharacter")?.value || "dot",
-      style_id: $("dispAoraStyle")?.value || "vector",
-      variant: $("dispAoraVariant")?.value || "solid",
-      color: $("dispAoraColor")?.value || "",
-      face: $("dispAoraFace")?.value || "",
+      theme: ($("dispTheme") && $("dispTheme").value) || state.activeAora.theme,
+      character: ($("dispAoraCharacter") && $("dispAoraCharacter").value) || "dot",
+      style_id: ($("dispAoraStyle") && $("dispAoraStyle").value) || "vector",
+      variant: ($("dispAoraVariant") && $("dispAoraVariant").value) || "solid",
+      color: ($("dispAoraColor") && $("dispAoraColor").value) || "",
+      face: ($("dispAoraFace") && $("dispAoraFace").value) || "",
     };
     syncSettingsAoraPreview();
     renderOrbView(state.orbState);
@@ -761,12 +821,12 @@
     const aoraChar = s.display.aora_character || chosenPack.character || "dot";
     const aoraStyle = s.display.aora_style || chosenPack.style_id || "vector";
     const aoraVariant = s.display.aora_variant || chosenPack.variant || "solid";
-    const aoraColor = s.display.aora_color ?? chosenPack.color ?? "";
-    const aoraFace = s.display.aora_face ?? chosenPack.face ?? "";
+    const aoraColor = coalesce(coalesce(s.display.aora_color, chosenPack.color), "");
+    const aoraFace = coalesce(coalesce(s.display.aora_face, chosenPack.face), "");
 
     // Ensure custom character ID is selectable if imported from JSON
     const charSel = $("dispAoraCharacter");
-    if (charSel && ![...charSel.options].some((o) => o.value === aoraChar)) {
+    if (charSel && !Array.prototype.some.call(charSel.options, (o) => o.value === aoraChar)) {
       const extra = document.createElement("option");
       extra.value = aoraChar;
       extra.textContent = `${aoraChar} (自定义)`;
@@ -847,7 +907,7 @@
 
   $("settingsForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const convMode = document.querySelector('input[name="conversation_mode"]:checked')?.value || "onebot";
+    const convMode = (document.querySelector('input[name="conversation_mode"]:checked') || {}).value || "onebot";
     const body = {
       conversation: { mode: convMode },
       realtime: {
@@ -992,7 +1052,7 @@
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     try {
-      const text = await file.text();
+      const text = await readFileAsText(file);
       const packJson = JSON.parse(text);
       const res = await apiJson("/api/expression-packs/import", {
         method: "POST",
@@ -1055,7 +1115,17 @@
     });
   }
 
+  function syncCssCarousel(index) {
+    document.querySelectorAll("#statusSwiper .swiper-slide").forEach((slide, idx) => {
+      slide.classList.toggle("css-slide-active", idx === index);
+    });
+  }
+
   function initStatusSwiper() {
+    if (window.LX04Compat && window.LX04Compat.useCssCarousel) {
+      syncCssCarousel(state.currentSlide || 0);
+      return;
+    }
     if (state.statusSwiper || typeof window.Swiper !== "function") return;
     state.statusSwiper = new window.Swiper("#statusSwiper", {
       slidesPerView: 1,
@@ -1077,7 +1147,7 @@
           requestAnimationFrame(resizeStatusCharts);
         },
         autoplayTimeLeft(_sw, timeLeft, progress) {
-          const autoOn = $("carouselAutoToggle")?.checked;
+          const autoOn = $("carouselAutoToggle") && $("carouselAutoToggle").checked;
           const bar = $("autoplayBarFill");
           const badge = $("autoplayCountdown");
           if (!autoOn) {
@@ -1101,6 +1171,9 @@
     updateSlideTabs(safeIdx);
     if (state.statusSwiper) {
       state.statusSwiper.slideTo(safeIdx);
+    } else {
+      syncCssCarousel(safeIdx);
+      requestAnimationFrame(resizeStatusCharts);
     }
   }
 
@@ -1118,6 +1191,37 @@
     else showSlide(state.currentSlide + 1);
   });
 
+  let cssAutoplayTimer = null;
+  function stopCssAutoplay() {
+    if (cssAutoplayTimer) {
+      clearInterval(cssAutoplayTimer);
+      cssAutoplayTimer = null;
+    }
+    const bar = $("autoplayBarFill");
+    if (bar) bar.style.width = "0%";
+  }
+
+  function startCssAutoplay() {
+    stopCssAutoplay();
+    let cycleStarted = Date.now();
+    cssAutoplayTimer = setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - cycleStarted;
+      const cycle = Math.min(100, (elapsed / state.carouselIntervalMs) * 100);
+      const bar = $("autoplayBarFill");
+      const badge = $("autoplayCountdown");
+      if (bar) bar.style.width = `${cycle.toFixed(1)}%`;
+      if (badge) {
+        const left = Math.max(1, Math.ceil((state.carouselIntervalMs - elapsed) / 1000));
+        badge.textContent = `${left}s`;
+      }
+      if (elapsed >= state.carouselIntervalMs) {
+        cycleStarted = now;
+        showSlide(state.currentSlide + 1);
+      }
+    }, 200);
+  }
+
   $("carouselAutoToggle").addEventListener("change", () => {
     initStatusSwiper();
     const on = $("carouselAutoToggle").checked;
@@ -1132,6 +1236,9 @@
       } else {
         state.statusSwiper.autoplay.stop();
       }
+    } else if (window.LX04Compat && window.LX04Compat.useCssCarousel) {
+      if (on) startCssAutoplay();
+      else stopCssAutoplay();
     }
   });
 
@@ -1233,11 +1340,38 @@
 
         const theme = getQuotaBrandTheme(q.id, pct);
         const canvasId = `quotaGauge_${idx}`;
+        const useCssCharts = !!(window.LX04Compat && window.LX04Compat.useCssCharts);
 
         const card = document.createElement("div");
         card.className = "quota-card";
         card.style.setProperty("--card-accent", theme.accent);
-        card.innerHTML = `
+        card.innerHTML = useCssCharts
+          ? `
+          <div class="quota-card-head">
+            <div class="quota-title-row">
+              <div class="quota-icon-box"><i data-lucide="${theme.icon}" class="icon-xs"></i></div>
+              <div>
+                <div class="quota-name">${escapeHtml(q.name)}</div>
+                <div class="quota-cat">${escapeHtml(q.category || "")}</div>
+              </div>
+            </div>
+            <span class="hud-badge ${q.status === "live" ? "hud-badge-ok" : "hud-badge-warn"}">${escapeHtml(q.status === "sample" ? "示例" : q.status || "示例")}</span>
+          </div>
+          <div class="css-gauge-label"><span>已用额度</span><strong style="color:${theme.gaugeColor}">${pct}%</strong></div>
+          <div class="css-gauge"><div class="css-gauge-fill" style="width:${pct}%;background:${theme.gaugeColor}"></div></div>
+          <div class="quota-metrics-row">
+            <span class="quota-used-text">${used} / ${limit} ${escapeHtml(q.unit || "")}</span>
+            <span class="quota-rem-pill ${theme.levelClass}">剩 ${remaining}</span>
+          </div>
+          <div class="quota-reset-row" title="${escapeHtml(q.reset_hint || "")}">
+            <i data-lucide="rotate-ccw" class="icon-xxs"></i>
+            <span>${escapeHtml(q.reset_hint || "")}</span>
+          </div>
+          <div class="quota-note-row" title="${escapeHtml(q.provider_note || "")}">
+            <i data-lucide="info" class="icon-xxs"></i>
+            <span>${escapeHtml(q.provider_note || "")}</span>
+          </div>`
+          : `
           <div class="quota-card-head">
             <div class="quota-title-row">
               <div class="quota-icon-box"><i data-lucide="${theme.icon}" class="icon-xs"></i></div>
@@ -1272,7 +1406,9 @@
           </div>
         `;
         qGrid.appendChild(card);
-        chartConfigs.push({ canvasId, pct, color: theme.gaugeColor, name: q.name });
+        if (!useCssCharts) {
+          chartConfigs.push({ canvasId, pct, color: theme.gaugeColor, name: q.name });
+        }
       });
 
       const avgPct = quotas.length ? Math.round(pctSum / quotas.length) : 0;
@@ -1340,7 +1476,7 @@
         </div>
         <div class="kpi-tile">
           <div class="kpi-label"><i data-lucide="hash" class="icon-xxs accent-amber"></i> 本次会话轮数</div>
-          <div class="kpi-value">${live.recent_turn_count ?? 0} 轮</div>
+          <div class="kpi-value">${coalesce(live.recent_turn_count, 0)} 轮</div>
         </div>
       `;
 
@@ -1355,13 +1491,38 @@
         .join("");
       $("recentEventsList").innerHTML = eventsHtml || '<li class="muted">暂无动态</li>';
 
-      // Horizontal comparison chart
-      if (typeof window.Chart === "function" && $("quotaCompareChart")) {
+      // Horizontal comparison chart (Chart.js) or CSS bars on older WebView
+      const compareCss = $("quotaCompareCss");
+      const compareCanvas = $("quotaCompareChart");
+      if (window.LX04Compat && window.LX04Compat.useCssCharts) {
+        if (compareCanvas) compareCanvas.classList.add("hidden");
+        if (compareCss) {
+          compareCss.classList.remove("hidden");
+          compareCss.setAttribute("aria-hidden", "false");
+          compareCss.innerHTML = quotas
+            .map((q) => {
+              const value = q.limit > 0 ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0;
+              const color = getQuotaBrandTheme(q.id, value).gaugeColor;
+              const label = String(q.name || "").replace(" (Antigravity)", "");
+              return `<div class="css-compare-row">
+                <span>${escapeHtml(label)}</span>
+                <div class="css-compare-track"><div class="css-compare-fill" style="width:${value}%;background:${color}"></div></div>
+                <strong>${value}%</strong>
+              </div>`;
+            })
+            .join("");
+        }
+      } else if (typeof window.Chart === "function" && compareCanvas) {
+        if (compareCss) {
+          compareCss.classList.add("hidden");
+          compareCss.setAttribute("aria-hidden", "true");
+        }
+        compareCanvas.classList.remove("hidden");
         const labels = quotas.map((q) => q.name.replace(" (Antigravity)", ""));
         const values = quotas.map((q) => (q.limit > 0 ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0));
         const colors = quotas.map((q, i) => getQuotaBrandTheme(q.id, values[i]).gaugeColor);
 
-        state.compareChart = new window.Chart($("quotaCompareChart"), {
+        state.compareChart = new window.Chart(compareCanvas, {
           type: "bar",
           data: {
             labels,
@@ -1481,6 +1642,20 @@
 
   // ==================== Boot ====================
   async function init() {
+    if (window.LX04Compat && typeof window.LX04Compat.boot === "function") {
+      try {
+        await window.LX04Compat.boot();
+      } catch (err) {
+        console.warn("LX04Compat boot failed; continuing with CSS fallbacks", err);
+        if (window.LX04Compat) {
+          window.LX04Compat.useFallbackOrb = true;
+          window.LX04Compat.useCssCarousel = true;
+          window.LX04Compat.useCssCharts = true;
+          document.documentElement.classList.add("webview-legacy", "aora-fallback-active", "css-carousel", "css-charts");
+        }
+      }
+    }
+
     refreshIcons();
     try {
       const payload = await apiJson("/api/settings");

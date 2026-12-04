@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP is required so the speaker WebView can reach the PC/LAN
+  Python preview server (http://<host>:8765). Do not ship secrets in the APK.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -30,7 +30,7 @@
 | 第 1 步 | [`01-check-device.ps1`](01-check-device.ps1) | 核对机身底标 `LX04`，通过 ADB 检查型号并读取当前固件/系统版本 | 拒绝 `X08E` 及任何非 `LX04` 设备；支持 `-DryRun` 演练 | **尚未实机验证（2026-12-04 到手后测）** |
 | 第 2 步 | [`02-backup-device.ps1`](02-backup-device.ps1) | 记录刷前当前固件信息、属性快照、已装包清单与分区表信息到本机 `dumps/`（已被 `.gitignore` 忽略） | 先过 LX04 检查；备份未确认前严禁进入第 3 步；备份文件绝不进仓库 | **尚未实机验证（2026-12-04 到手后测）** |
 | 第 3 步 | [`03-flash-sp55-guide.md`](03-flash-sp55-guide.md) | 社区官改 **SP5.5** 底座刷机核对清单与人工步骤说明（不自动执行危险分区擦写） | 不内置镜像；仅引用 `xiaoai.qgmzmy.me/lx04/rom`；明确避坑 SP6 / 工程 ROM / 官改目录里的官方包 2.6.8 | **尚未实机验证（2026-12-04 到手后测）** |
-| 第 4 步 | [`04-install-app-and-grant.ps1`](04-install-app-and-grant.ps1) | 在 LX04 + SP5.5 底座上安装音箱主体应用 APK 并授予所需权限（`READ_LOGS`、悬浮窗、保活提示等） | 先过 LX04 检查；需显式传入 `-ApkPath`（主体应用 APK 待实机后构建）；支持 `-DryRun` | **尚未实机验证（待板端 APK 构建后测）** |
+| 第 4 步 | [`04-install-app-and-grant.ps1`](04-install-app-and-grant.ps1) | 在 LX04 + SP5.5 底座上安装音箱主体应用 APK 并授予所需权限（`READ_LOGS`、悬浮窗、保活提示等） | 先过 LX04 检查；`-ApkPath` 指向本地构建产物（建议 `device/android-webview-kiosk/.../app-debug.apk`）；支持 `-DryRun` | **脚手架已提供；尚未实机验证** |
 | 第 5 步 | [`05-capture-logcat-sp55.ps1`](05-capture-logcat-sp55.ps1) | 刷完 SP5.5 后抓取实机 `logcat` 样本到本地 `captures/`，核对 `Goldloli` 唤醒/获选/ASR 路径 | 先过 LX04 检查；提醒 Goldloli 仅验证过原厂 `2.42.118`，SP5.5 必须实机核对；日志脱敏后不进仓库 | **尚未实机验证（2026-12-04 到手后必做）** |
 
 > **说明**：本地如在 `flash/downloads/` 或 `flash/backups/` 暂存固件或备份文件，这两个路径以及 `dumps/`、`captures/`、`*.img`、`*.bin`、`*.zip`、`*.rar`、`*.7z`、`*.apk` 均已加入 `.gitignore`，**绝不会提交到仓库**。
