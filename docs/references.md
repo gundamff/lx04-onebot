@@ -3,7 +3,8 @@
 > **边界与合规声明**：
 > - 本项目**不反编译、不修改**任何闭源签名 APK（包括 Nabu 官方 APK）；
 > - 复用或参考开源项目时严格遵守对应协议与署名要求；
-> - 公开资料中的所有硬件/日志线索均在实机核对前标注为**「待实机核对」**。
+> - 公开资料中的所有硬件/日志线索均在实机核对前标注为**「待实机核对」**；
+> - 关联独立仓库：刷机与安装脚本见 [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)，AstrBot 伴随插件见 [gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)。
 
 ---
 

@@ -8,7 +8,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATIC = REPO_ROOT / "src" / "lx04_onebot" / "web" / "static"
 DEVICE_APP = REPO_ROOT / "device" / "android-webview-kiosk"
-FLASH_04 = REPO_ROOT / "flash" / "04-install-app-and-grant.ps1"
 
 
 def _strip_js_comments_and_strings(source: str) -> str:
@@ -107,14 +106,15 @@ def test_device_webview_kiosk_manifest_and_package_paths() -> None:
     assert "不编造" in device_readme or "绝不可假定" in device_readme
 
 
-def test_flash04_points_at_kiosk_artifact_and_stays_unverified() -> None:
-    text = FLASH_04.read_text(encoding="utf-8")
-    assert "io.github.gundamff.lx04onebot" in text
-    assert "android-webview-kiosk" in text
-    assert "app-debug.apk" in text
-    assert "NOT VERIFIED" in text or "尚未" in text
-    assert "DryRun" in text
-    assert "X08E" in text or "x08e" in text.lower()
+def test_device_kiosk_docs_point_to_lx04_flash_and_stay_unverified() -> None:
+    kiosk_readme = (DEVICE_APP / "README.md").read_text(encoding="utf-8")
+    assert "io.github.gundamff.lx04onebot" in kiosk_readme
+    assert "app-debug.apk" in kiosk_readme
+    assert "https://github.com/gundamff/lx04-flash" in kiosk_readme
+    assert "04-install-app-and-grant.ps1" in kiosk_readme
+    assert "DryRun" in kiosk_readme
+    assert "X08E" in kiosk_readme
+    assert "尚未" in kiosk_readme or "未验证" in kiosk_readme
 
 
 def test_roadmap_m2_prep_checked_without_claiming_m1_m2_device_done() -> None:

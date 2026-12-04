@@ -180,9 +180,10 @@ status_data_file = "config/status.sample.json"
 
 # ---------------------------------------------------------------------------
 # 插件连接项（不属于基础设置页）：请复制对应 example 为 *.local.toml（已被 gitignore）
-#   config/astrbot-companion.example.toml
-#   config/dsh-tavern-companion.example.toml
-#   config/hermes-companion.example.toml
+#   AstrBot 独立插件仓库：https://github.com/gundamff/lx04-astrbot-plugin
+#   本仓库暂留原型：
+#     config/dsh-tavern-companion.example.toml
+#     config/hermes-companion.example.toml
 # 密钥只放 config/secrets.local.json / 环境变量。
 # ---------------------------------------------------------------------------
 

@@ -1,25 +1,30 @@
 # 总体架构设计
 
-## 1. 仓库三大组成与核心原则
+## 1. 三仓拆分架构与核心原则
 
-为避免把刷机流程和平台扩展揉进音箱应用里，本仓库拆分为 **互不混杂的三块**：
+为避免把刷机流程和平台伴随插件揉进音箱主体应用里，整体方案拆分为 **三个职责独立的仓库**：
 
-1. **音箱主体应用**（[`device/`](../device/README.md) + [`src/lx04_onebot/`](../src/lx04_onebot/) + [`config/`](../config/)）：承载表情球、基础配置、三种对话模式、唤醒/听写旁路和播报；电脑端 Python 服务同时作为今晚开发与试跑预览入口；`src/lx04_onebot/plugins/` 仅作为外部 `plugins/` 的注册器与抽象接口。
-2. **刷机和安装脚本**（独立顶层 [`flash/`](../flash/README.md)）：承载 LX04 底标与型号安全检查、刷前备份、社区官改 SP5.5 刷机指南、主体应用安装授权与 SP5.5 logcat 采样脚本（不内置镜像，拒绝 X08E，尚未实机验证）。
-3. **各 Agent 适配插件**（独立顶层 [`plugins/`](../plugins/README.md)）：承载 AstrBot、DSH 酒馆、Hermes、额度看板等扩展插件（当前为 PC prototype 适配器；可选择安装到音箱或运行在电脑上）。
+1. **音箱主体应用（本仓库 [`lx04-onebot`](https://github.com/gundamff/lx04-onebot)）**：
+   - [`device/`](../device/README.md)（含薄 Android WebView/Kiosk 壳）+ [`src/lx04_onebot/`](../src/lx04_onebot/) + [`config/`](../config/)：承载表情角色（Powered by [Aora Bot](https://github.com/sam70361/aora-bot)）、基础配置、三种对话模式、唤醒/听写旁路契约、真实 TTS 播报、Mode 3 `local_loopback` 与统一 Web UI；
+   - [`plugins/quota-status-board/`](../plugins/quota-status-board/README.md) 承载本地额度采集器；[`plugins/dsh-tavern-companion/`](../plugins/dsh-tavern-companion/) 与 [`plugins/hermes-companion/`](../plugins/hermes-companion/) 暂留为仓内原型，未来可各自独立成仓；
+   - `src/lx04_onebot/plugins/` 仅作为插件加载注册器与抽象接口（支持按路径加载独立外部插件仓库），不含平台插件本体。
+2. **刷机、备份与安装脚本（独立仓库 [`lx04-flash`](https://github.com/gundamff/lx04-flash)）**：
+   - 承载 `-DryRun` 演练、LX04 底标与型号红线校验（拒绝 `X08E`）、刷前备份、社区官改 **SP5.5** 刷机指南、Kiosk APK 安装授权与 SP5.5 `logcat` 采样脚本（不内置镜像，尚未实机验证）。
+3. **AstrBot 伴随插件（独立仓库 [`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)）**：
+   - 承载标准 AstrBot 插件元数据（`metadata.yaml`、`_conf_schema.json`、`main.py`）与 `lx04-onebot` 兼容适配器（`plugin.json`、`adapter.py`），本仓库不保留第二份副本。
 
 ### 核心设计原则
 
-1. **以最佳体验为目标，社区官改 SP5.5 为推荐底座**：不再以“尽量保留原厂系统”为限制；LX04 推荐刷入 **社区官改 SP5.5**（刷完多为「2.99.99 开发版」，从「英语绘本」进安卓桌面），以获得完整的音箱端界面、WebView、自定义表情球、本地服务保活与扩展插件能力。刷 SP5.5 **不等于**安装 Nabu。
+1. **以最佳体验为目标，社区官改 SP5.5 为推荐底座**：LX04 推荐刷入 **社区官改 SP5.5**（刷完多为「2.99.99 开发版」，从「英语绘本」进安卓桌面），以获得完整的音箱端界面、WebView、自定义表情角色、本地服务保活与扩展能力。刷 SP5.5 **不等于**安装闭源 Nabu。
 2. **基本功能落在音箱主体应用上，电脑浏览器共用同套设置与预览**：
-   - 自定义表情球、基础配置、三种对话模式、唤醒/听写旁路和播报均为**音箱主体应用**的基本功能；
-   - 电脑浏览器打开同一套设置页和预览，是为了方便在 4 寸屏之外编辑长令牌以及实机到手前联调，不是把功能从音箱上拿掉。
+   - 自定义表情角色、基础配置、三种对话模式、唤醒/听写旁路和播报均为**音箱主体应用**的基本功能；
+   - 电脑浏览器打开同一套设置页和预览，是为了方便在 4 寸屏之外编辑长令牌以及实机联调，不是把功能从音箱上拿掉。
 3. **三种对话模式并列可选**：用户可在基础配置里自由选择「官方原版小爱 / OneBot 协议后端 / 双向实时语音后端」。
 4. **复用开源，不从零造轮子，不反编译闭源 APK**：
    - 设备侧唤醒与识别旁路主路径复用并适配 [`Goldloli/xiaoai-deepseek-lx04`](https://github.com/Goldloli/xiaoai-deepseek-lx04)（Apache 2.0），沿用「小爱同学」唤醒与原厂 ASR/TTS（或可配置 TTS 引擎）；
-   - **绝不**反编译或修改闭源 Nabu 官方签名 APK。
+   - **绝不**反编译或复用闭源 Nabu 官方签名 APK，也**绝不**编造未经实机验证的 Goldloli / SP5.5 正则。
 5. **额外能力插件化、看板独立化**：
-   - 各 bot 平台扩展（AstrBot、DSH 酒馆、Hermes 等）以独立插件形式留在 `plugins/`，安装时可选装音箱或电脑；
+   - AstrBot 伴随插件独立于 [`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)；DSH 酒馆 / Hermes 暂留原型，未来可各自独立拆仓；
    - 额度看板（OpenCode Go、Cursor、Gemini/反重力）属于额外能力，不放进基础配置。
 
 ---
@@ -41,27 +46,27 @@ flowchart TD
     Pipeline --> TTS["本机 TTS 或电脑下发音频播报"]
 
     ModeSwitch -->|"模式 3：双向实时语音 / 双向 TTS 后端"| RealtimeHandoff["将麦克风与扬声器移交实时会话（不走 OneBot）"]
-    RealtimeHandoff <-->|"中立抽象接口（第一版预留）"| RealtimeProviders["OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes"]
+    RealtimeHandoff <-->|"中立抽象接口 + PC local_loopback"| RealtimeProviders["OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes"]
 ```
 
 ---
 
-## 3. 模式 2（OneBot）一问一答状态机与表情球联动
+## 3. 模式 2（OneBot）一问一答状态机与表情角色联动
 
-核心编排器 [`src/lx04_onebot/pipeline.py`](../src/lx04_onebot/pipeline.py) 管理模式 2 的单轮对话，并通过回调实时驱动表情球状态（`idle` / `listening` / `thinking` / `speaking`）：
+核心编排器 [`src/lx04_onebot/pipeline.py`](../src/lx04_onebot/pipeline.py) 管理模式 2 的单轮对话，并通过回调实时驱动表情角色状态（`idle` / `listening` / `thinking` / `speaking`）：
 
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
     IDLE --> WAKE_HEARD: 收到 WAKE_HEARD（仅听到唤醒）
     WAKE_HEARD --> IDLE: 超时未获选 / ARBITRATION_LOST
-    WAKE_HEARD --> ARBITRATION_WON: 收到 ARBITRATION_WON（本机获选，表情球 -> listening）
+    WAKE_HEARD --> ARBITRATION_WON: 收到 ARBITRATION_WON（本机获选，表情 -> listening）
     IDLE --> ARBITRATION_WON: 直接收到 ARBITRATION_WON
-    ARBITRATION_WON --> WAITING_AGENT: 收到有效 ASR 最终文本（表情球 -> thinking）
+    ARBITRATION_WON --> WAITING_AGENT: 收到有效 ASR 最终文本（表情 -> thinking）
     ARBITRATION_WON --> IDLE: 聆听超时 / 空文本 / 去重命中
-    WAITING_AGENT --> SPEAKING: 收到 OneBot 回复文本（表情球 -> speaking）
+    WAITING_AGENT --> SPEAKING: 收到 OneBot 回复文本（表情 -> speaking）
     WAITING_AGENT --> IDLE: 等待回复超时 / 出错
-    SPEAKING --> IDLE: TTS 播报完成（表情球 -> idle）
+    SPEAKING --> IDLE: TTS 播报完成（表情 -> idle）
     SPEAKING --> ARBITRATION_WON: 允许插话时收到新获选（尽力中止当前 TTS）
 ```
 
@@ -76,22 +81,23 @@ stateDiagram-v2
 
 | 模式 | 配置值 | 方向与用途 |
 | :--- | :--- | :--- |
-| **反向 WebSocket** | `reverse_ws` | `lx04-onebot` 作为客户端主动连接电脑/X1 上运行的 AstrBot（WebUI 常见 `http://127.0.0.1:6185`，`aiocqhttp` 反向 WS 常见 `ws://<HOST>:6199/ws`），携带 `X-Self-ID`、`X-Client-Role: Universal` 及可选 `Authorization: Bearer <token>`。 |
+| **反向 WebSocket** | `reverse_ws` | `lx04-onebot` 作为客户端主动连接电脑上运行的 AstrBot（WebUI 常见 `http://127.0.0.1:6185`，`aiocqhttp` 反向 WS 常见 `ws://<HOST>:6199/ws`），携带 `X-Self-ID`、`X-Client-Role: Universal` 及可选 `Authorization: Bearer <token>`。 |
 | **正向 WebSocket** | `forward_ws` | `lx04-onebot` 启动标准 OneBot v11 WebSocket 服务端（默认 `ws://127.0.0.1:8080/`），等待外部机器人框架主动连入。 |
-| **本机标准 WS 回声** | `local_echo_ws` | 今晚电脑端免 AstrBot 联调模式：自动拉起本机纯标准库 RFC 6455 OneBot 回声服务端并用反向 WS 客户端连接，跑通真实 JSON 协议帧、API Action 与 ACK。 |
+| **本机标准 WS 回声** | `local_echo_ws` | 电脑端免 AstrBot 联调模式：自动拉起本机纯标准库 RFC 6455 OneBot 回声服务端并用反向 WS 客户端连接，跑通真实 JSON 协议帧、API Action 与 ACK。 |
 | **进程内离线 Mock** | `mock` | 零 socket 离线联调与自动化单元测试模式。 |
 
 ---
 
-## 5. 音箱端与电脑端协同形态
+## 5. 音箱端、电脑端与独立仓库协同形态
 
 1. **音箱本机（LX04 + 社区官改 SP5.5）**：
-   - 运行自定义表情球界面、基础配置页、唤醒/听写旁路（复用 Goldloli 思路，**SP5.5 实机必须核对 logcat 路径**）与本地/下发 TTS 播报；
-   - 可选以 Kiosk / WebView 展示独立于基础配置之外的编码/额度状态轮播页（尚未实机验证）。
-2. **电脑 / 宿主机（如家里 X1）**：
-   - 运行 AstrBot 等 OneBot 机器人平台，以及可选的宿主机 TTS 服务、状态看板本地数据采集器；
-   - 可随时用电脑浏览器访问与音箱完全一致的基础设置页与表情球/状态页预览，便于输入长令牌与开发调试。
-3. **扩展插件（`plugins/`）**：
-   - AstrBot、DSH 酒馆、Hermes 等平台的扩展能力以插件形态解耦，安装时可选择装到音箱或跑在电脑上。
+   - 通过 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 完成刷机、备份与 Kiosk APK 安装；
+   - 运行薄 WebView Kiosk 壳加载局域网 `/orb`、`/settings`、`/status` 页面，并与唤醒/听写旁路、TTS 播报协同（尚未实机验证）。
+2. **电脑 / 宿主机**：
+   - 运行 `lx04-onebot` Web/OneBot/TTS 服务、额度状态采集器与 AstrBot 等 OneBot 机器人平台；
+   - 可随时用浏览器访问与音箱完全一致的基础设置页与预览。
+3. **独立与仓内插件**：
+   - AstrBot 伴随插件独立维护于 [`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)，既可直接装入 AstrBot `data/plugins/`，也可由 `lx04-onebot` 按路径加载；
+   - DSH 酒馆 / Hermes 原型暂留本仓 `plugins/`，后续可各自独立成仓。
 4. **未来「日常管理」转发桥（`bridge/`）**：
    - 保持音箱只说标准 OneBot，未来在独立转发层完成到「日常管理」原生接口的协议转换；当前仅保留接口契约与未实现 Stub。

@@ -1,4 +1,4 @@
-"""Plugin manifest schema and directory loader for lx04-onebot extensions."""
+"""Plugin manifest schema and directory/path loader for lx04-onebot extensions."""
 
 from __future__ import annotations
 
@@ -65,6 +65,15 @@ class PluginManifest:
         )
 
 
+def load_plugin_manifest_from_dir(plugin_dir: str | Path) -> PluginManifest:
+    """Load a single `plugin.json` directly from a standalone plugin directory."""
+    manifest_file = Path(plugin_dir) / "plugin.json"
+    if not manifest_file.is_file():
+        raise FileNotFoundError(f"Plugin manifest not found: {manifest_file}")
+    raw = json.loads(manifest_file.read_text(encoding="utf-8"))
+    return PluginManifest.from_dict(raw)
+
+
 def load_plugin_manifests(plugins_dir: str | Path) -> list[PluginManifest]:
     """Discover all `plugin.json` manifests under `plugins/<name>/plugin.json`."""
     root = Path(plugins_dir)
@@ -100,7 +109,7 @@ class PluginRegistry:
 
 
 def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
-    """Parse `adapter.py:ClassName` style entrypoints used by top-level plugins/."""
+    """Parse `adapter.py:ClassName` style entrypoints used by plugins."""
     cleaned = (entrypoint or "").strip()
     if not cleaned or ":" not in cleaned:
         raise ValueError(f"Invalid plugin entrypoint {entrypoint!r}; expected 'file.py:Symbol'")
@@ -112,22 +121,14 @@ def parse_entrypoint(entrypoint: str) -> tuple[str, str]:
     return module_part, symbol
 
 
-def load_plugin_adapter(
-    manifest: PluginManifest,
-    plugins_dir: str | Path,
-) -> AgentPluginAdapter:
-    """Import a concrete AgentPluginAdapter from `plugins/<id>/<entrypoint>` via importlib.
-
-    Host code stays free of platform business logic; only path-based loading lives here.
-    """
+def _load_adapter_from_root(manifest: PluginManifest, plugin_root: Path) -> AgentPluginAdapter:
     if not manifest.entrypoint:
         raise ValueError(f"Plugin {manifest.plugin_id!r} has empty entrypoint (still planned?)")
     module_file, symbol = parse_entrypoint(manifest.entrypoint)
-    plugin_root = Path(plugins_dir) / manifest.plugin_id
     target = plugin_root / module_file
     if not target.is_file():
         raise FileNotFoundError(f"Plugin entrypoint file not found: {target}")
-    module_name = f"lx04_external_plugin_{manifest.plugin_id}_{target.stem}"
+    module_name = f"lx04_external_plugin_{manifest.plugin_id.replace('-', '_')}_{target.stem}"
     spec = importlib.util.spec_from_file_location(module_name, target)
     if spec is None or spec.loader is None:
         raise ImportError(f"Unable to load plugin module spec for {target}")
@@ -137,8 +138,26 @@ def load_plugin_adapter(
     if attr is None:
         raise AttributeError(f"Plugin symbol {symbol!r} not found in {target}")
     adapter_obj = attr(manifest) if callable(attr) else attr
-    # Duck-typing check without importing ABC methods list heavily
     for required in ("manifest", "start", "stop", "status"):
         if not hasattr(adapter_obj, required):
             raise TypeError(f"Plugin {manifest.plugin_id!r} entrypoint missing {required}()")
     return adapter_obj  # type: ignore[return-value]
+
+
+def load_plugin_adapter(
+    manifest: PluginManifest,
+    plugins_dir: str | Path,
+) -> AgentPluginAdapter:
+    """Import a concrete AgentPluginAdapter from `plugins/<id>/<entrypoint>` via importlib.
+
+    Host code stays free of platform business logic; only path-based loading lives here.
+    """
+    plugin_root = Path(plugins_dir) / manifest.plugin_id
+    return _load_adapter_from_root(manifest, plugin_root)
+
+
+def load_plugin_adapter_from_dir(plugin_dir: str | Path) -> AgentPluginAdapter:
+    """Load an external standalone plugin repo checkout (e.g. `../lx04-astrbot-plugin`) by path."""
+    root = Path(plugin_dir)
+    manifest = load_plugin_manifest_from_dir(root)
+    return _load_adapter_from_root(manifest, root)

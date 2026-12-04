@@ -1,12 +1,12 @@
 """lx04-onebot: Speaker main app core & PC preview/debug runtime for Xiaomi XiaoAI LX04.
 
-Repository three-part layout:
-1. Speaker main app (device/ + src/lx04_onebot/ + config/):
-   emotion orb, basic settings, three conversation modes (stock XiaoAI / OneBot /
-   bidirectional realtime voice), wake/ASR bypass contracts, and TTS playback.
-   NOTE: No flashing scripts and no platform plugin implementations belong here.
-2. Flashing & installation scripts: standalone top-level flash/ directory.
-3. Agent adapter plugins (AstrBot, DSH Tavern, Hermes, etc.): standalone top-level plugins/ directory.
+Three-repository ecosystem layout:
+1. Speaker main app (this repo: https://github.com/gundamff/lx04-onebot):
+   device/ (Android WebView kiosk shell) + src/lx04_onebot/ + config/ + in-tree
+   quota-status-board and DSH Tavern / Hermes prototypes (which may split out later).
+   NOTE: No flashing scripts and no platform plugin implementations belong inside src/lx04_onebot/.
+2. Flashing, backup & install scripts: https://github.com/gundamff/lx04-flash
+3. AstrBot companion plugin: https://github.com/gundamff/lx04-astrbot-plugin
 """
 
 __version__ = "0.1.0.dev0"

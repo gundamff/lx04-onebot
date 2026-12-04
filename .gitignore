@@ -31,8 +31,6 @@ logs/
 audio_cache/
 captures/
 dumps/
-flash/downloads/
-flash/backups/
 *.pcap
 *.wav
 *.mp3
@@ -52,6 +50,8 @@ flash/backups/
 device/.gradle/
 device/local.properties
 device/**/build/
+device/**/gradle/wrapper/gradle-wrapper.jar
+gradle-wrapper.jar
 *.jks
 *.keystore
 

@@ -33,12 +33,14 @@ def test_plugin_manifests_discover_platforms_and_install_targets() -> None:
     manifests = load_plugin_manifests(REPO_ROOT / "plugins")
     registry = PluginRegistry(manifests)
     ids = {m.plugin_id for m in registry.list_plugins()}
-    assert {"astrbot-companion", "dsh-tavern-companion", "hermes-companion", "quota-status-board"} <= ids
+    assert {"dsh-tavern-companion", "hermes-companion", "quota-status-board"} <= ids
+    # AstrBot plugin moved to standalone https://github.com/gundamff/lx04-astrbot-plugin
+    assert "astrbot-companion" not in ids
 
     speaker_plugins = registry.filter_by_target(PluginInstallTarget.SPEAKER)
     pc_plugins = registry.filter_by_target(PluginInstallTarget.PC)
-    assert len(speaker_plugins) >= 4
-    assert len(pc_plugins) >= 4
+    assert len(speaker_plugins) >= 3
+    assert len(pc_plugins) >= 3
 
 
 def test_realtime_voice_stub_is_honestly_reserved_and_bypasses_onebot() -> None:

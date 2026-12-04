@@ -1,9 +1,11 @@
-"""Abstract plugin adapter interface for external top-level `plugins/` packages.
+"""Abstract plugin adapter interface for in-tree and external-repo plugins.
 
 NOTE: This module only defines the host-side interface contract so `src/lx04_onebot/`
-stays clean as the speaker main app runtime. Concrete platform adapter plugins
-(AstrBot, DSH 酒馆, Hermes, quota-status-board, etc.) MUST live in the standalone
-top-level `plugins/` directory and are loaded via `registry.load_plugin_adapter`.
+stays clean as the speaker main app runtime. Concrete platform adapter plugins live
+either in standalone repositories (e.g. https://github.com/gundamff/lx04-astrbot-plugin,
+loaded via `registry.load_plugin_adapter_from_dir`) or in the top-level `plugins/`
+directory (`quota-status-board`, plus DSH Tavern / Hermes prototypes loaded via
+`registry.load_plugin_adapter`).
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ class AgentPluginAdapter(ABC):
     @property
     @abstractmethod
     def manifest(self) -> PluginManifest:
-        """Return the declarative manifest loaded from `plugins/<id>/plugin.json`."""
+        """Return the declarative manifest loaded from `plugin.json`."""
 
     @abstractmethod
     async def start(self, install_target: PluginInstallTarget, config: dict[str, Any] | None = None) -> None:

@@ -145,7 +145,7 @@ def test_plugin_adapters_start_on_pc_without_lx04(tmp_path: Path, monkeypatch: p
     )
 
     manifests = {m.plugin_id: m for m in load_plugin_manifests(REPO_ROOT / "plugins")}
-    for plugin_id in ("astrbot-companion", "dsh-tavern-companion", "hermes-companion", "quota-status-board"):
+    for plugin_id in ("dsh-tavern-companion", "hermes-companion", "quota-status-board"):
         adapter = load_plugin_adapter(manifests[plugin_id], REPO_ROOT / "plugins")
         assert adapter.manifest.plugin_id == plugin_id
 
