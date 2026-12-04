@@ -1,0 +1,231 @@
+/**
+ * CSS-only emotion orb fallback for older Android WebViews that cannot parse
+ * @aora-bot/element 0.3.0 (private class fields). Product name remains LX04-OneBot;
+ * attribution still points to Aora Bot when the real component loads.
+ */
+
+.aora-fallback {
+  position: relative;
+  width: 192px;
+  height: 192px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.aora-fallback.hidden,
+.aora-fallback[hidden] {
+  display: none !important;
+}
+
+.fallback-orb {
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #f8fafc 0%, #94a3b8 38%, #334155 78%, #0f172a 100%);
+  box-shadow:
+    0 0 0 3px rgba(56, 189, 248, 0.22),
+    0 18px 40px rgba(2, 6, 23, 0.55),
+    inset 0 -10px 24px rgba(15, 23, 42, 0.45);
+  position: relative;
+  animation: fallback-breathe 3.6s ease-in-out infinite;
+}
+
+.fallback-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fallback-eye {
+  position: absolute;
+  top: 52px;
+  width: 14px;
+  height: 18px;
+  border-radius: 50%;
+  background: #0f172a;
+  animation: fallback-blink 5.2s ease-in-out infinite;
+}
+
+.fallback-eye.left { left: 44px; }
+.fallback-eye.right { right: 44px; }
+
+.fallback-mouth {
+  position: absolute;
+  bottom: 42px;
+  width: 28px;
+  height: 8px;
+  border-radius: 0 0 16px 16px;
+  border: 2px solid #0f172a;
+  border-top: 0;
+  background: transparent;
+}
+
+/* State accents */
+.aora-fallback.state-listening .fallback-orb {
+  box-shadow:
+    0 0 0 4px rgba(52, 211, 153, 0.45),
+    0 0 28px rgba(52, 211, 153, 0.35),
+    0 18px 40px rgba(2, 6, 23, 0.55);
+  animation: fallback-pulse 1.4s ease-in-out infinite;
+}
+
+.aora-fallback.state-listening .fallback-eye {
+  height: 22px;
+  top: 50px;
+  animation: none;
+}
+
+.aora-fallback.state-thinking .fallback-orb {
+  box-shadow:
+    0 0 0 4px rgba(167, 139, 250, 0.4),
+    0 0 26px rgba(167, 139, 250, 0.3),
+    0 18px 40px rgba(2, 6, 23, 0.55);
+}
+
+.aora-fallback.state-thinking .fallback-eye {
+  height: 8px;
+  top: 48px;
+  animation: none;
+}
+
+.aora-fallback.state-thinking .fallback-mouth {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #0f172a;
+  bottom: 40px;
+}
+
+.aora-fallback.state-speaking .fallback-orb {
+  box-shadow:
+    0 0 0 4px rgba(251, 191, 36, 0.45),
+    0 0 30px rgba(251, 191, 36, 0.28),
+    0 18px 40px rgba(2, 6, 23, 0.55);
+  animation: fallback-talk-bob 0.55s ease-in-out infinite;
+}
+
+.aora-fallback.state-speaking .fallback-mouth {
+  width: 34px;
+  height: 18px;
+  border-radius: 0 0 20px 20px;
+  background: rgba(15, 23, 42, 0.35);
+  animation: fallback-mouth 0.35s ease-in-out infinite alternate;
+}
+
+.aora-fallback.state-error .fallback-orb {
+  box-shadow:
+    0 0 0 4px rgba(248, 113, 113, 0.45),
+    0 18px 40px rgba(2, 6, 23, 0.55);
+}
+
+.aora-fallback.state-error .fallback-eye {
+  height: 4px;
+  top: 58px;
+  width: 18px;
+  border-radius: 2px;
+  animation: none;
+}
+
+.aora-fallback.state-error .fallback-mouth {
+  width: 26px;
+  height: 10px;
+  border-radius: 16px 16px 0 0;
+  border-bottom: 0;
+  border-top: 2px solid #0f172a;
+  bottom: 38px;
+}
+
+.fallback-badge {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: #94a3b8;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
+@keyframes fallback-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+
+@keyframes fallback-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+
+@keyframes fallback-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+@keyframes fallback-talk-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px); }
+}
+
+@keyframes fallback-mouth {
+  from { height: 10px; }
+  to { height: 20px; }
+}
+
+/* Mini variants for settings / status companion */
+.aora-fallback.fallback-sm {
+  width: 78px;
+  height: 78px;
+}
+
+.aora-fallback.fallback-sm .fallback-orb {
+  width: 64px;
+  height: 64px;
+  animation-duration: 4s;
+}
+
+.aora-fallback.fallback-sm .fallback-eye {
+  top: 22px;
+  width: 7px;
+  height: 9px;
+}
+
+.aora-fallback.fallback-sm .fallback-eye.left { left: 18px; }
+.aora-fallback.fallback-sm .fallback-eye.right { right: 18px; }
+
+.aora-fallback.fallback-sm .fallback-mouth {
+  bottom: 16px;
+  width: 14px;
+  height: 5px;
+}
+
+.aora-fallback.fallback-xs {
+  width: 54px;
+  height: 54px;
+}
+
+.aora-fallback.fallback-xs .fallback-orb {
+  width: 44px;
+  height: 44px;
+}
+
+.aora-fallback.fallback-xs .fallback-eye {
+  top: 15px;
+  width: 5px;
+  height: 6px;
+}
+
+.aora-fallback.fallback-xs .fallback-eye.left { left: 12px; }
+.aora-fallback.fallback-xs .fallback-eye.right { right: 12px; }
+
+.aora-fallback.fallback-xs .fallback-mouth {
+  bottom: 11px;
+  width: 10px;
+  height: 4px;
+}
+
+html.aora-fallback-active aora-bot {
+  display: none !important;
+}

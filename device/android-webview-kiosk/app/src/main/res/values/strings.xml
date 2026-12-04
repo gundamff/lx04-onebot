@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LX04-OneBot</string>
+    <string name="keepalive_channel_name">LX04 UI keep-alive</string>
+    <string name="keepalive_notification_title">LX04-OneBot WebView</string>
+    <string name="keepalive_notification_text">Keeping the local UI WebView process alive (unverified on SP5.5).</string>
+    <string name="load_error_title">无法加载本地/局域网 UI</string>
+    <string name="load_error_body">请确认电脑端已启动 lx04-onebot Web 服务，并在下方地址栏填入可达的 /orb 地址。本壳不实现 OneBot / TTS / 唤醒逻辑。</string>
+    <string name="url_hint">UI 地址（默认局域网 Python 服务）</string>
+    <string name="btn_reload">重新加载</string>
+    <string name="btn_orb">表情球</string>
+    <string name="btn_settings">设置</string>
+    <string name="btn_status">看板</string>
+    <string name="unverified_banner">脚手架 · 尚未在真实 LX04 / SP5.5 验证</string>
+</resources>

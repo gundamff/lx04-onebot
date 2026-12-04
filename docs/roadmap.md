@@ -19,6 +19,12 @@
 - [ ] 运行 `flash/05-capture-logcat-sp55.ps1` 抓取 SP5.5 实机 `logcat` 样本，**重新核对 Goldloli 旁路路径**（因 Goldloli 仅验证过原厂 2.42.118），校准唤醒/获选与 ASR 最终文本正则并补充脱敏回放测试
 - [ ] 必要时若主路径一时未就绪，可用 `xiaogpt --use_command` 作临时备用验通路
 
+## M2 预备（实机前可完成的板端脚手架 · 不勾选 M1/M2 实机项）
+
+- [x] 为 Android 8.1 级 WebView 增加 Aora Bot / Swiper / Chart.js / Lucide / CSS 的优雅降级（见 `docs/webview-compat.md`；**实机渲染效果仍待验证**）
+- [x] 在 `device/android-webview-kiosk/` 提供可构建的薄 WebView/Kiosk 工程与构建说明（**不提交 APK**；**未在 LX04/SP5.5 验证**）
+- [x] `flash/04-install-app-and-grant.ps1` 指向上述产物路径约定，并保持未验证 / DryRun / LX04 红线
+
 ## M2：LX04 实机主体应用闭环
 
 - [ ] 适配 Goldloli 旁路源码出口（遵守 Apache 2.0 版权与 NOTICE，不擅自添加本项目根目录 `LICENSE`），按所选对话模式分流，完成音箱主体应用板端打包并用 `flash/04-install-app-and-grant.ps1` 实机验证安装与授权
@@ -27,6 +33,7 @@
   - 模式 2（`原厂唤醒获选 → 原厂 ASR 文本 → X1 AstrBot (OneBot v11) → 本机/下发 TTS 播报`）
 - [ ] 在 LX04 4 寸屏上验证自定义表情球、基础设置页、亮度/息屏与音频焦点冲突处理
 - [ ] 在 LX04 实机验证额外状态/额度看板（`/status`）WebView 轮播部署，并补齐本机额度采集桥接脚本
+- [ ] 实机确认 `device/android-webview-kiosk` 安装、保活、老 WebView 降级与音频焦点行为
 
 ## M3：模式 3 双向实时语音与平台插件落地
 
