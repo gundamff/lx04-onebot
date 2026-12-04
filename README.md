@@ -144,7 +144,7 @@ python -m lx04_onebot --collect-status
 简明联动步骤（全部尚未在 LX04 实机验证）：
 
 1. 前往 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 按顺序完成 `-DryRun` → 底标确认与设备检查 → 备份 → 刷入社区官改 SP5.5。
-2. 在本仓库 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 使用本机 Android SDK 构建薄 Kiosk Debug APK（仓库不提交 `*.apk` 与 `gradle-wrapper.jar`）。
+2. 在本仓库 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 使用本机 Android SDK 构建薄 Kiosk Debug APK，或从 [GitHub Actions](https://github.com/gundamff/lx04-onebot/actions/workflows/build-kiosk-apk.yml) 下载调试 APK（仓库不提交 `*.apk` 与 `gradle-wrapper.jar`）。
 3. 使用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装 APK 并授予权限，然后在音箱端打开 **LX04-OneBot**，将 UI 地址指向电脑局域网 IP（如 `http://<电脑局域网IP>:8765/orb`，并在 `/orb` / `/settings` / `/status` 间切换）。
 4. 使用 `lx04-flash` 的 `scripts/05-capture-logcat-sp55.ps1` 抓取实机 `logcat` 核对 Goldloli 唤醒/获选/ASR 路径（Goldloli 仅在原厂 `2.42.118` 上验证过），脱敏后再将实测正则填入本机 `config/config.local.toml`。
 

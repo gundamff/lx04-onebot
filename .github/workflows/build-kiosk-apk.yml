@@ -1,0 +1,92 @@
+# Build the LX04 thin WebView kiosk debug APK on GitHub-hosted runners.
+#
+# Versions follow device/android-webview-kiosk (do not guess or bump here):
+#   Android Gradle Plugin 8.2.2 (device/android-webview-kiosk/build.gradle)
+#   Gradle 8.2 (gradle/wrapper/gradle-wrapper.properties)
+#   compileSdk / targetSdk 34, minSdk 27 (app/build.gradle)
+#   JDK 17 (device/android-webview-kiosk/README.md)
+#
+# The repository gitignores *.apk, *.jks, *.keystore, and gradle-wrapper.jar,
+# so this workflow installs Gradle 8.2 explicitly instead of calling ./gradlew.
+
+name: Build kiosk debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "device/android-webview-kiosk/**"
+      - ".github/workflows/build-kiosk-apk.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "device/android-webview-kiosk/**"
+      - ".github/workflows/build-kiosk-apk.yml"
+
+# ---------------------------------------------------------------------------
+# Future extension: signed assembleRelease (NOT enabled in this workflow).
+#
+# When a release keystore exists, keep it only in GitHub Actions secrets —
+# never commit a keystore, a signing password, or an APK. Suggested secrets:
+#   ANDROID_KEYSTORE_BASE64       base64-encoded keystore file
+#   ANDROID_KEYSTORE_PASSWORD
+#   ANDROID_KEY_ALIAS
+#   ANDROID_KEY_PASSWORD
+#
+# Add a separate job that does not run unless those secrets are configured,
+# so a missing keystore cannot fail the debug build below. That job should:
+#   1. Decode the keystore to a runner-local path and never upload it.
+#   2. Run `gradle :app:assembleRelease --no-daemon --stacktrace` with the
+#      android.injected.signing.* Gradle properties pointing at that file
+#      and the secret password / alias values.
+#   3. Upload the signed APK as its own artifact, or attach it to a Release.
+# ---------------------------------------------------------------------------
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assemble-debug:
+    name: assembleDebug
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: device/android-webview-kiosk
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.2
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # Quoted so YAML does not treat 8.2 as a float.
+          # Matches gradle-wrapper.properties; the wrapper jar is not in git.
+          gradle-version: "8.2"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # compileSdk 34 from app/build.gradle; AGP 8.2.2 uses build-tools 34.
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
+
+      - name: Assemble debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-debug
+          path: device/android-webview-kiosk/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

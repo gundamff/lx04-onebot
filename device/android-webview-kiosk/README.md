@@ -30,6 +30,15 @@ gradle wrapper --gradle-version 8.2
 
 Android Studio：Open `device/android-webview-kiosk` → Sync → Build APK。
 
+## 用 GitHub Actions 下载调试 APK
+
+本机没有 Android SDK、或本地打包不方便时，可从 GitHub Actions 取同一份 `assembleDebug` 产物（仓库仍不提交 `*.apk`）。
+
+1. 打开 [Build kiosk debug APK](https://github.com/gundamff/lx04-onebot/actions/workflows/build-kiosk-apk.yml)。
+2. 在 `main` 分支上点击 **Run workflow** 手动触发；也可在向 `main` 的 push / pull request 变更了本目录或该工作流文件时自动构建。
+3. 运行成功后，在该次 run 的 Artifacts 里下载 `app-debug`（默认保留 7 天），解压得到 `app-debug.apk`。
+4. 再按下面的 `lx04-flash` 步骤安装。正式签名发版尚未启用，见工作流内注释。
+
 ## 安装到 LX04（仍标记为未验证 · 刷机与安装脚本位于 `lx04-flash`）
 
 1. 电脑端启动 `python -m lx04_onebot --serve --host 0.0.0.0 --port 8765`，记下电脑局域网 IP，例如 `http://192.168.x.x:8765/orb`。
