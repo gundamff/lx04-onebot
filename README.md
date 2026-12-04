@@ -26,7 +26,7 @@
 - **音箱基本功能不外移**：自定义表情角色（Powered by [Aora Bot](https://github.com/sam70361/aora-bot)）、基础配置、唤醒/听写旁路和播报都属于**音箱主体应用**的核心能力；电脑浏览器打开同一套设置页与预览，是为了避免在 4 寸屏上输入长令牌以及实机联调，**绝不是**把功能从音箱上拿掉。
 - **额外能力与未来桥接边界**：
   - **编码与额度看板**（OpenCode Go、Cursor、Gemini / 反重力）属于额外能力，**不放进基础配置**；由 [`plugins/quota-status-board/`](plugins/quota-status-board/README.md) 采集写入本地忽略文件 `config/status.local.json`（仓库不放任何真实 Token）。
-  - **可选伴随屏 PhoneBox**：社区开源 [PhoneBox](https://github.com/ersinkoc/phonebox) 可作为独立伴随屏（硬件监控、宏、额度看板等），不并进基础终端，也不整仓合并。融合口径见 [`docs/phonebox-companion.md`](docs/phonebox-companion.md)；**尚未在 LX04 实机验证**。
+  - **可选伴随屏**：做成我们自己的伴随屏——观感、版式、模板和交互完成度参考 [PhoneBox](https://github.com/ersinkoc/phonebox)，能力与设备适配对齐 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04) 里对 LX04 更实用的部分；不把两个 App 缝成一个，也不整仓合并。短期刷完后两者都可作可选第三方 App 装着当参考。融合口径见 [`docs/phonebox-companion.md`](docs/phonebox-companion.md)；**尚未在 LX04 实机验证**。
   - **DSH 酒馆 / Hermes 适配器**：目前作为原型暂留于 `plugins/`，后续按需要拆分为各自独立仓库。
   - **`OneBot → 「日常管理」` 转发桥**（[`src/lx04_onebot/bridge/`](src/lx04_onebot/bridge/)）当前仅预留抽象接口与显式未实现的 Stub，**尚未打通**。
 
@@ -186,7 +186,7 @@ lx04-onebot/
 │   ├── quota-status-board/              # [prototype] 本机额度采集 -> config/status.local.json
 │   ├── dsh-tavern-companion/            # [prototype] DSH 酒馆原型（后续可独立拆仓）
 │   └── hermes-companion/                # [prototype] Hermes 原型（后续可独立拆仓，不碰 Nabu APK）
-├── docs/                                # 架构、模块、WebView 兼容、硬件整合说明、参考、路线图与 PhoneBox 伴随屏口径
+├── docs/                                # 架构、模块、WebView 兼容、硬件整合说明、参考、路线图与可选伴随屏融合口径
 └── tests/                               # 单元测试、端到端联调与仓边界校验
 ```
 
