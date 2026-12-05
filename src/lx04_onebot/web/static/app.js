@@ -73,6 +73,8 @@
     },
     speakingIdleTimer: null,
     happyTapTimer: null,
+    monoCaptionFadeTimer: null,
+    monoCaptionHideTimer: null,
     orbIdleFocusTimer: null,
     stageFocusFlashTimer: null,
     activeTab: "orb",
@@ -354,9 +356,677 @@
     return found ? `${found.name_zh} · ${found.id}` : charId || "dot";
   }
 
+  // ==================== Real Audio-Reactive Waveform (Web Audio AnalyserNode) ====================
+  const WAVE_MAX_HEIGHTS_NORMAL = [18, 30, 44, 30, 18];
+  const WAVE_MAX_HEIGHTS_COMPACT = [12, 20, 30, 20, 12];
+  const WAVE_BAND_RANGES = [
+    [18, 30], // bar-1: upper-mid voice
+    [8, 18],  // bar-2: mid formants
+    [2, 10],  // bar-3: core fundamental/low-mid voice (tallest center)
+    [10, 22], // bar-4: mid-high formants
+    [22, 38], // bar-5: air/sibilance
+  ];
+  const WAVE_FALLBACK_FLOOR = [0.06, 0.11, 0.16, 0.11, 0.06];
+  const WAVE_FALLBACK_PULSE_AMP = [0.18, 0.28, 0.4, 0.28, 0.18];
+  const WAVE_FALLBACK_PULSE_MS = 650;
+
+  const waveEngine = {
+    audioCtx: null,
+    ttsAnalyser: null,
+    ttsSources: typeof WeakMap === "function" ? new WeakMap() : null,
+    ttsSourcePairs: [],
+    activeAudioEl: null,
+    micAnalyser: null,
+    micSource: null,
+    micStream: null,
+    micPending: false,
+    micRequestToken: 0,
+    micPermissionDenied: false,
+    timeBuf: null,
+    freqBuf: null,
+    rafId: null,
+    sourceMode: "none", // "none" | "tts" | "mic" | "listening-fallback" | "external"
+    smoothed: [0, 0, 0, 0, 0],
+    fallbackStartTs: 0,
+    externalLevel: 0,
+    externalUpdatedAt: 0,
+    userGestureSeen: false,
+  };
+
+  function getWaveElements() {
+    var wrap = $("orbFallbackWave") || document.querySelector("#aoraFallbackMain .fallback-wave");
+    var bars = wrap ? wrap.querySelectorAll(".fallback-wave-bar") : [];
+    return { wrap: wrap, bars: bars };
+  }
+
+  function getWaveBounds() {
+    var compact = (window.innerHeight || 600) <= 360;
+    return {
+      minH: compact ? 3 : 4,
+      maxHeights: compact ? WAVE_MAX_HEIGHTS_COMPACT : WAVE_MAX_HEIGHTS_NORMAL,
+    };
+  }
+
+  function ensureAudioContext() {
+    if (waveEngine.audioCtx) return waveEngine.audioCtx;
+    var AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (typeof AudioCtx !== "function") return null;
+    try {
+      waveEngine.audioCtx = new AudioCtx();
+      return waveEngine.audioCtx;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resumeAudioContext() {
+    var ctx = waveEngine.audioCtx;
+    if (!ctx) return Promise.resolve(false);
+    if (ctx.state === "running") return Promise.resolve(true);
+    try {
+      var p = ctx.resume();
+      if (p && typeof p.then === "function") {
+        return p.then(function () {
+          return ctx.state === "running";
+        }).catch(function () {
+          return false;
+        });
+      }
+      return Promise.resolve(ctx.state === "running");
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function getCachedMediaElementSource(ctx, audioEl) {
+    if (!ctx || !audioEl || typeof ctx.createMediaElementSource !== "function") return null;
+    var cached = null;
+    if (waveEngine.ttsSources) {
+      cached = waveEngine.ttsSources.get(audioEl) || null;
+    } else {
+      for (var i = 0; i < waveEngine.ttsSourcePairs.length; i++) {
+        if (waveEngine.ttsSourcePairs[i].el === audioEl) {
+          cached = waveEngine.ttsSourcePairs[i].src;
+          break;
+        }
+      }
+    }
+    if (!waveEngine.ttsAnalyser && typeof ctx.createAnalyser === "function") {
+      var analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(ctx.destination);
+      waveEngine.ttsAnalyser = analyser;
+    }
+    if (cached) return cached;
+    if (!waveEngine.ttsAnalyser) return null;
+    try {
+      var src = ctx.createMediaElementSource(audioEl);
+      src.connect(waveEngine.ttsAnalyser);
+      if (waveEngine.ttsSources) {
+        waveEngine.ttsSources.set(audioEl, src);
+      } else {
+        waveEngine.ttsSourcePairs.push({ el: audioEl, src: src });
+      }
+      return src;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function applyWaveBars(levels, isSounding, activeMode) {
+    var els = getWaveElements();
+    if (!els.wrap) return;
+    var bounds = getWaveBounds();
+    var mode = activeMode || "none";
+    var isActive = mode !== "none";
+
+    els.wrap.classList.toggle("is-active", isActive);
+    els.wrap.classList.toggle("is-quiet", !isActive);
+    els.wrap.classList.toggle("is-sounding", isActive && !!isSounding);
+    els.wrap.setAttribute("data-wave-active", isActive ? "true" : "false");
+    els.wrap.setAttribute("data-wave-source", mode);
+
+    for (var i = 0; i < els.bars.length; i++) {
+      if (!isActive) {
+        els.bars[i].style.height = "";
+        els.bars[i].style.opacity = "";
+        continue;
+      }
+      var v = Math.max(0, Math.min(1, Number(levels[i]) || 0));
+      var maxH = bounds.maxHeights[i] !== undefined
+        ? bounds.maxHeights[i]
+        : bounds.maxHeights[bounds.maxHeights.length - 1];
+      var h = bounds.minH + (maxH - bounds.minH) * v;
+      els.bars[i].style.height = h.toFixed(1) + "px";
+      var op = 0.28 + 0.72 * v;
+      els.bars[i].style.opacity = op.toFixed(2);
+    }
+  }
+
+  function stopWaveLoop() {
+    if (waveEngine.rafId !== null) {
+      cancelAnimationFrame(waveEngine.rafId);
+      waveEngine.rafId = null;
+    }
+  }
+
+  function resetWaveQuiet() {
+    stopWaveLoop();
+    waveEngine.sourceMode = "none";
+    waveEngine.smoothed = [0, 0, 0, 0, 0];
+    applyWaveBars([0, 0, 0, 0, 0], false, "none");
+  }
+
+  function stopMicAnalyser() {
+    waveEngine.micRequestToken += 1;
+    waveEngine.micPending = false;
+    if (waveEngine.micSource) {
+      try {
+        waveEngine.micSource.disconnect();
+      } catch (_) {}
+      waveEngine.micSource = null;
+    }
+    if (waveEngine.micStream) {
+      try {
+        var tracks = waveEngine.micStream.getTracks();
+        for (var i = 0; i < tracks.length; i++) {
+          tracks[i].stop();
+        }
+      } catch (_) {}
+      waveEngine.micStream = null;
+    }
+  }
+
+  function readAnalyserLevels(analyser, isMic) {
+    var fftSize = analyser.fftSize || 256;
+    var binCount = analyser.frequencyBinCount || 128;
+    if (!waveEngine.timeBuf || waveEngine.timeBuf.length !== fftSize) {
+      waveEngine.timeBuf = new Uint8Array(fftSize);
+    }
+    if (!waveEngine.freqBuf || waveEngine.freqBuf.length !== binCount) {
+      waveEngine.freqBuf = new Uint8Array(binCount);
+    }
+
+    analyser.getByteTimeDomainData(waveEngine.timeBuf);
+    analyser.getByteFrequencyData(waveEngine.freqBuf);
+
+    var sumSq = 0;
+    for (var i = 0; i < waveEngine.timeBuf.length; i++) {
+      var sample = (waveEngine.timeBuf[i] - 128) / 128;
+      sumSq += sample * sample;
+    }
+    var rms = Math.sqrt(sumSq / waveEngine.timeBuf.length);
+    var noiseFloor = isMic ? 0.012 : 0.006;
+    var normGain = isMic ? 0.16 : 0.22;
+    var rawOverall = rms > noiseFloor ? Math.min(1, (rms - noiseFloor) / normGain) : 0;
+    var overall = rawOverall > 0 ? Math.pow(rawOverall, 0.72) : 0;
+
+    var targets = [0, 0, 0, 0, 0];
+    for (var b = 0; b < 5; b++) {
+      var range = WAVE_BAND_RANGES[b];
+      var start = range[0];
+      var end = Math.min(waveEngine.freqBuf.length, range[1]);
+      var count = Math.max(1, end - start);
+      var bandSum = 0;
+      var bandPeak = 0;
+      for (var k = start; k < end; k++) {
+        var val = waveEngine.freqBuf[k] / 255;
+        bandSum += val;
+        if (val > bandPeak) bandPeak = val;
+      }
+      var bandMix = (bandSum / count) * 0.65 + bandPeak * 0.35;
+      var barLevel = overall > 0 ? overall * (0.42 + 0.72 * bandMix) : 0;
+      targets[b] = Math.max(0, Math.min(1, barLevel));
+    }
+
+    return { overall: overall, targets: targets };
+  }
+
+  function waveTick(now) {
+    waveEngine.rafId = null;
+    var ts = typeof now === "number" ? now : (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+
+    if (waveEngine.sourceMode === "tts") {
+      var audioEl = waveEngine.activeAudioEl;
+      if (!audioEl || audioEl.paused || audioEl.ended || !waveEngine.ttsAnalyser) {
+        waveEngine.activeAudioEl = null;
+        syncWaveForOrbState(state.orbState, false);
+        return;
+      }
+      var ttsReading = readAnalyserLevels(waveEngine.ttsAnalyser, false);
+      for (var i = 0; i < 5; i++) {
+        var t = ttsReading.targets[i];
+        var cur = waveEngine.smoothed[i];
+        waveEngine.smoothed[i] = cur + (t - cur) * (t > cur ? 0.48 : 0.22);
+      }
+      applyWaveBars(waveEngine.smoothed, ttsReading.overall > 0.04, "tts");
+      waveEngine.rafId = requestAnimationFrame(waveTick);
+      return;
+    }
+
+    if (waveEngine.sourceMode === "mic") {
+      if (state.orbState !== "listening" || !waveEngine.micStream || !waveEngine.micAnalyser) {
+        stopMicAnalyser();
+        resetWaveQuiet();
+        return;
+      }
+      var micReading = readAnalyserLevels(waveEngine.micAnalyser, true);
+      for (var m = 0; m < 5; m++) {
+        var mt = micReading.targets[m];
+        var mcur = waveEngine.smoothed[m];
+        waveEngine.smoothed[m] = mcur + (mt - mcur) * (mt > mcur ? 0.45 : 0.2);
+      }
+      applyWaveBars(waveEngine.smoothed, micReading.overall > 0.04, "mic");
+      waveEngine.rafId = requestAnimationFrame(waveTick);
+      return;
+    }
+
+    if (waveEngine.sourceMode === "external") {
+      if (state.orbState !== "listening" && state.orbState !== "speaking") {
+        resetWaveQuiet();
+        return;
+      }
+      var ageMs = Date.now() - waveEngine.externalUpdatedAt;
+      var baseLvl = ageMs > 250 ? 0 : Math.max(0, Math.min(1, waveEngine.externalLevel));
+      var extWeights = [0.58, 0.84, 1.0, 0.84, 0.58];
+      var maxDelta = 0;
+      for (var e = 0; e < 5; e++) {
+        var et = baseLvl * extWeights[e];
+        var ecur = waveEngine.smoothed[e];
+        var enext = ecur + (et - ecur) * (et > ecur ? 0.45 : 0.2);
+        waveEngine.smoothed[e] = enext;
+        if (Math.abs(enext - et) > maxDelta) maxDelta = Math.abs(enext - et);
+      }
+      applyWaveBars(waveEngine.smoothed, baseLvl > 0.05, "external");
+      if (baseLvl > 0.01 || maxDelta > 0.01) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
+      return;
+    }
+
+    if (waveEngine.sourceMode === "listening-fallback") {
+      if (state.orbState !== "listening") {
+        resetWaveQuiet();
+        return;
+      }
+      // Brief wake-ack envelope settling to a quiet listening floor (no endless silent fake loop)
+      var dt = Math.max(0, ts - waveEngine.fallbackStartTs);
+      var env = dt < WAVE_FALLBACK_PULSE_MS
+        ? Math.sin(Math.PI * (dt / WAVE_FALLBACK_PULSE_MS)) * Math.exp(-dt / 420)
+        : 0;
+      var settleMaxDiff = 0;
+      for (var f = 0; f < 5; f++) {
+        var ft = WAVE_FALLBACK_FLOOR[f] + env * WAVE_FALLBACK_PULSE_AMP[f];
+        var fcur = waveEngine.smoothed[f];
+        var fnext = fcur + (ft - fcur) * 0.3;
+        waveEngine.smoothed[f] = fnext;
+        if (Math.abs(fnext - WAVE_FALLBACK_FLOOR[f]) > settleMaxDiff) {
+          settleMaxDiff = Math.abs(fnext - WAVE_FALLBACK_FLOOR[f]);
+        }
+      }
+      applyWaveBars(waveEngine.smoothed, env > 0.08, "listening-fallback");
+      if (dt < WAVE_FALLBACK_PULSE_MS || settleMaxDiff > 0.012) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      } else {
+        waveEngine.smoothed = WAVE_FALLBACK_FLOOR.slice();
+        applyWaveBars(waveEngine.smoothed, false, "listening-fallback");
+      }
+      return;
+    }
+
+    resetWaveQuiet();
+  }
+
+  function enterListeningFallbackWave(triggerPulse) {
+    if (state.orbState !== "listening") return;
+    if (waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended) {
+      return;
+    }
+    waveEngine.sourceMode = "listening-fallback";
+    waveEngine.fallbackStartTs =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    stopWaveLoop();
+    if (triggerPulse) {
+      waveEngine.rafId = requestAnimationFrame(waveTick);
+    } else {
+      waveEngine.smoothed = WAVE_FALLBACK_FLOOR.slice();
+      applyWaveBars(waveEngine.smoothed, false, "listening-fallback");
+    }
+  }
+
+  function startMicAnalyser(triggerPulse) {
+    if (state.orbState !== "listening") return;
+    if (waveEngine.micStream && waveEngine.micAnalyser) {
+      waveEngine.sourceMode = "mic";
+      resumeAudioContext();
+      if (waveEngine.rafId === null) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
+      return;
+    }
+    if (waveEngine.micPending) return;
+
+    var hasMediaDevices = !!(
+      navigator &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === "function"
+    );
+    if (!hasMediaDevices || waveEngine.micPermissionDenied) {
+      enterListeningFallbackWave(triggerPulse !== false);
+      return;
+    }
+
+    var ctx = ensureAudioContext();
+    if (!ctx || typeof ctx.createMediaStreamSource !== "function" || typeof ctx.createAnalyser !== "function") {
+      enterListeningFallbackWave(triggerPulse !== false);
+      return;
+    }
+
+    // Show restrained listening-ready state while mic permission/stream initializes
+    enterListeningFallbackWave(triggerPulse !== false);
+
+    waveEngine.micPending = true;
+    var token = ++waveEngine.micRequestToken;
+    resumeAudioContext();
+
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then(function (stream) {
+        if (token !== waveEngine.micRequestToken || state.orbState !== "listening") {
+          try {
+            var staleTracks = stream.getTracks();
+            for (var i = 0; i < staleTracks.length; i++) staleTracks[i].stop();
+          } catch (_) {}
+          return;
+        }
+        waveEngine.micPending = false;
+        waveEngine.micPermissionDenied = false;
+        waveEngine.micStream = stream;
+        if (!waveEngine.micAnalyser) {
+          var micAnalyser = ctx.createAnalyser();
+          micAnalyser.fftSize = 256;
+          micAnalyser.smoothingTimeConstant = 0.72;
+          waveEngine.micAnalyser = micAnalyser;
+        }
+        waveEngine.micSource = ctx.createMediaStreamSource(stream);
+        waveEngine.micSource.connect(waveEngine.micAnalyser);
+        waveEngine.sourceMode = "mic";
+        resumeAudioContext();
+        stopWaveLoop();
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      })
+      .catch(function (err) {
+        if (token !== waveEngine.micRequestToken) return;
+        waveEngine.micPending = false;
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          waveEngine.micPermissionDenied = true;
+        }
+        if (state.orbState === "listening" && waveEngine.sourceMode !== "tts") {
+          enterListeningFallbackWave(false);
+        }
+      });
+  }
+
+  function startTtsWaveForAudio(audioEl) {
+    if (!audioEl) return;
+    if (
+      waveEngine.activeAudioEl === audioEl &&
+      waveEngine.sourceMode === "tts" &&
+      waveEngine.rafId !== null &&
+      waveEngine.audioCtx &&
+      waveEngine.audioCtx.state === "running"
+    ) {
+      return;
+    }
+    waveEngine.activeAudioEl = audioEl;
+    stopMicAnalyser();
+    var ctx = ensureAudioContext();
+    if (!ctx) return;
+
+    function connectAndRun() {
+      if (waveEngine.activeAudioEl !== audioEl || audioEl.paused || audioEl.ended) {
+        return;
+      }
+      var src = getCachedMediaElementSource(ctx, audioEl);
+      if (!src || !waveEngine.ttsAnalyser) return;
+      waveEngine.sourceMode = "tts";
+      stopWaveLoop();
+      waveEngine.rafId = requestAnimationFrame(waveTick);
+    }
+
+    if (ctx.state === "running") {
+      connectAndRun();
+      return;
+    }
+    resumeAudioContext().then(function (running) {
+      if (running) connectAndRun();
+    });
+  }
+
+  function stopTtsWaveForAudio(audioEl) {
+    if (audioEl && waveEngine.activeAudioEl && waveEngine.activeAudioEl !== audioEl) {
+      return;
+    }
+    waveEngine.activeAudioEl = null;
+    if (waveEngine.sourceMode === "tts") {
+      syncWaveForOrbState(state.orbState, false);
+    }
+  }
+
+  function attachAudioWave(audioEl) {
+    if (!audioEl || audioEl.__lx04WaveBound) return;
+    audioEl.__lx04WaveBound = true;
+    audioEl.addEventListener("play", function () {
+      startTtsWaveForAudio(audioEl);
+    });
+    audioEl.addEventListener("ended", function () {
+      stopTtsWaveForAudio(audioEl);
+    });
+    audioEl.addEventListener("pause", function () {
+      stopTtsWaveForAudio(audioEl);
+    });
+    audioEl.addEventListener("error", function () {
+      stopTtsWaveForAudio(audioEl);
+    });
+  }
+
+  function syncWaveForOrbState(orbStateName, enteredFresh) {
+    var ttsPlaying = !!(
+      waveEngine.activeAudioEl &&
+      !waveEngine.activeAudioEl.paused &&
+      !waveEngine.activeAudioEl.ended
+    );
+    if (ttsPlaying) {
+      startTtsWaveForAudio(waveEngine.activeAudioEl);
+      return;
+    }
+
+    if (orbStateName === "listening") {
+      if (waveEngine.micStream && waveEngine.micAnalyser) {
+        waveEngine.sourceMode = "mic";
+        resumeAudioContext();
+        if (waveEngine.rafId === null) {
+          waveEngine.rafId = requestAnimationFrame(waveTick);
+        }
+        return;
+      }
+      if (!waveEngine.micPending && (enteredFresh || waveEngine.sourceMode === "none")) {
+        startMicAnalyser(!!enteredFresh);
+      }
+      return;
+    }
+
+    // idle / thinking / error / speaking without active <audio>: stay quietly collapsed
+    stopMicAnalyser();
+    resetWaveQuiet();
+  }
+
+  function bindAudioContextGestureUnlock() {
+    var onGesture = function () {
+      waveEngine.userGestureSeen = true;
+      var ctx = ensureAudioContext();
+      if (!ctx) return;
+      if (ctx.state === "suspended") {
+        resumeAudioContext().then(function (running) {
+          if (!running) return;
+          if (waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended) {
+            startTtsWaveForAudio(waveEngine.activeAudioEl);
+          } else if (
+            state.orbState === "listening" &&
+            waveEngine.sourceMode === "listening-fallback" &&
+            !waveEngine.micStream &&
+            !waveEngine.micPending &&
+            !waveEngine.micPermissionDenied
+          ) {
+            startMicAnalyser(false);
+          }
+        });
+      }
+    };
+    ["pointerdown", "touchstart", "click", "keydown"].forEach(function (evtName) {
+      window.addEventListener(evtName, onGesture, { passive: true });
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        stopMicAnalyser();
+        if (!(waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended)) {
+          resetWaveQuiet();
+        }
+      }
+    });
+  }
+
+  bindAudioContextGestureUnlock();
+
+  window.Lx04OrbWave = {
+    getStatus: function () {
+      return {
+        source: waveEngine.sourceMode,
+        active: waveEngine.sourceMode !== "none",
+        audioCtxState: waveEngine.audioCtx ? waveEngine.audioCtx.state : "uninitialized",
+        hasMicStream: !!waveEngine.micStream,
+        hasActiveTtsAudio: !!(waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended),
+      };
+    },
+    setExternalLevel: function (level) {
+      if (state.orbState !== "listening" && state.orbState !== "speaking") return;
+      if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "mic") return;
+      waveEngine.externalLevel = Math.max(0, Math.min(1, Number(level) || 0));
+      waveEngine.externalUpdatedAt = Date.now();
+      waveEngine.sourceMode = "external";
+      if (waveEngine.rafId === null) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
+    },
+    resumeAudio: resumeAudioContext,
+    resetQuiet: resetWaveQuiet,
+  };
+
+  function clearMonoCaptionTimers() {
+    clearTimeout(state.monoCaptionFadeTimer);
+    clearTimeout(state.monoCaptionHideTimer);
+    state.monoCaptionFadeTimer = null;
+    state.monoCaptionHideTimer = null;
+  }
+
+  function hideMonoCaption(monoCaptionEl, monoStatusEl, stateName) {
+    clearMonoCaptionTimers();
+    if (monoCaptionEl) {
+      monoCaptionEl.classList.remove(
+        "state-idle",
+        "state-listening",
+        "state-thinking",
+        "state-speaking",
+        "state-error",
+        "is-fading"
+      );
+      monoCaptionEl.classList.add("state-" + (stateName || "idle"), "hidden");
+      monoCaptionEl.setAttribute("hidden", "");
+      monoCaptionEl.setAttribute("aria-hidden", "true");
+    }
+    if (monoStatusEl) {
+      monoStatusEl.textContent = "";
+    }
+  }
+
+  function updateMonoCaption(normalizedState, disp, opts) {
+    opts = opts || {};
+    var monoCaptionEl = $("orbMonoCaption");
+    var monoStatusEl = $("orbMonoStatus");
+    if (!monoCaptionEl || !monoStatusEl) return;
+
+    if (opts.hide || normalizedState === "idle") {
+      hideMonoCaption(monoCaptionEl, monoStatusEl, normalizedState);
+      return;
+    }
+
+    if (normalizedState === "listening") {
+      // Show brief wake acknowledgement "我在" when newly awakened; avoid re-flashing on redundant renders
+      if (!opts.enteredNew && monoCaptionEl.classList.contains("state-listening")) {
+        return;
+      }
+      clearMonoCaptionTimers();
+      monoCaptionEl.classList.remove(
+        "state-idle",
+        "state-listening",
+        "state-thinking",
+        "state-speaking",
+        "state-error",
+        "is-fading",
+        "hidden"
+      );
+      monoCaptionEl.classList.add("state-listening");
+      monoCaptionEl.removeAttribute("hidden");
+      monoCaptionEl.setAttribute("aria-hidden", "false");
+      monoStatusEl.textContent = "我在";
+
+      state.monoCaptionFadeTimer = setTimeout(function () {
+        if (state.orbState === "listening") {
+          monoCaptionEl.classList.add("is-fading");
+        }
+      }, 2800);
+      state.monoCaptionHideTimer = setTimeout(function () {
+        if (state.orbState === "listening") {
+          hideMonoCaption(monoCaptionEl, monoStatusEl, "listening");
+        }
+      }, 3200);
+      return;
+    }
+
+    // thinking / speaking / error: show concise active response status until returning to idle
+    clearMonoCaptionTimers();
+    var activeLabels = {
+      thinking: (disp && disp.thinking_label) || "思考中…",
+      speaking: (disp && disp.speaking_label) || "播报中",
+      error: "连接异常",
+    };
+    var text = activeLabels[normalizedState] || "";
+    if (!text) {
+      hideMonoCaption(monoCaptionEl, monoStatusEl, normalizedState);
+      return;
+    }
+    monoCaptionEl.classList.remove(
+      "state-idle",
+      "state-listening",
+      "state-thinking",
+      "state-speaking",
+      "state-error",
+      "is-fading",
+      "hidden"
+    );
+    monoCaptionEl.classList.add("state-" + normalizedState);
+    monoCaptionEl.removeAttribute("hidden");
+    monoCaptionEl.setAttribute("aria-hidden", "false");
+    monoStatusEl.textContent = text;
+  }
+
   function renderOrbView(orbStateName, subtitleText, { triggerBounce = false } = {}) {
     const prevState = state.orbState;
     const normalizedState = AORA_STATE_CONFIG[orbStateName] ? orbStateName : "idle";
+    const enteredNew = prevState !== normalizedState || triggerBounce;
     state.orbState = normalizedState;
 
     const s = state.settingsPayload ? state.settingsPayload.settings : null;
@@ -433,23 +1103,10 @@
     $("orbVisualWrap").classList.toggle("hidden", showClock || showOff);
     $("aoraStateHint").classList.toggle("hidden", showClock || showOff);
 
-    var monoCaptionEl = $("orbMonoCaption");
-    if (monoCaptionEl) {
-      monoCaptionEl.classList.toggle("hidden", showClock || showOff);
-      monoCaptionEl.classList.remove("state-idle", "state-listening", "state-thinking", "state-speaking", "state-error");
-      monoCaptionEl.classList.add("state-" + normalizedState);
-    }
-    var monoStatusEl = $("orbMonoStatus");
-    if (monoStatusEl) {
-      var monoLabels = {
-        idle: disp.idle_label && disp.idle_label !== "待机中" ? disp.idle_label : "我在",
-        listening: disp.listening_label || "聆听中…",
-        thinking: disp.thinking_label || "思考中…",
-        speaking: disp.speaking_label || "播报中",
-        error: "连接异常",
-      };
-      monoStatusEl.textContent = monoLabels[normalizedState] || "我在";
-    }
+    updateMonoCaption(normalizedState, disp, {
+      hide: showClock || showOff,
+      enteredNew: enteredNew,
+    });
 
     const subEl = $("orbSubtitle");
     if (typeof subtitleText === "string") {
@@ -478,6 +1135,8 @@
       $("aoraStateHintText").textContent = `Aora 状态：${cfg.hint}`;
     }
 
+    syncWaveForOrbState(normalizedState, enteredNew);
+
     const avatar = $("aoraAvatar");
     if (avatar && !usingMainMonoOrb()) {
       applyAoraAttributes(avatar, charOpts);
@@ -492,7 +1151,6 @@
         }
       });
 
-      const enteredNew = prevState !== normalizedState || triggerBounce;
       if (enteredNew && (normalizedState === "listening" || normalizedState === "speaking")) {
         whenAoraReady(() => {
           if (typeof avatar.bounce === "function") {
@@ -709,26 +1367,40 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  // Tie <audio> playback directly to speaking animation so replaying also animates Aora Bot
+  // Tie <audio> playback directly to speaking animation & real Web Audio AnalyserNode waveform
   const turnAudioEl = $("turnAudioPlayer");
   if (turnAudioEl) {
+    attachAudioWave(turnAudioEl);
     turnAudioEl.addEventListener("play", () => {
       clearTimeout(state.speakingIdleTimer);
+      startTtsWaveForAudio(turnAudioEl);
       const replyText = ($("lastTurnReply") && $("lastTurnReply").textContent) || undefined;
       renderOrbView("speaking", replyText);
     });
     turnAudioEl.addEventListener("ended", () => {
+      stopTtsWaveForAudio(turnAudioEl);
       const replyText = ($("lastTurnReply") && $("lastTurnReply").textContent) || undefined;
       renderOrbView("idle", replyText);
       scheduleOrbIdleFocus();
     });
     turnAudioEl.addEventListener("pause", () => {
+      stopTtsWaveForAudio(turnAudioEl);
       if (!turnAudioEl.ended && state.orbState === "speaking") {
         renderOrbView("idle");
         scheduleOrbIdleFocus();
       }
     });
   }
+
+  const settingsAudioEl = $("settingsAudioPlayer");
+  if (settingsAudioEl) {
+    attachAudioWave(settingsAudioEl);
+  }
+
+  window.Lx04WebApp = window.Lx04WebApp || {};
+  window.Lx04WebApp.setOrbState = function (orbStateName, subtitleText, opts) {
+    renderOrbView(orbStateName, subtitleText, opts || {});
+  };
 
   async function submitChat(text, simulateLost = false) {
     const cleaned = (text || "").trim();
@@ -2139,6 +2811,7 @@
     }
 
     syncMainOrbRenderer();
+    resetWaveQuiet();
     refreshIcons();
     var initialAppearance =
       window.LX04Compat && typeof window.LX04Compat.getAppearancePreset === "function"
@@ -2231,6 +2904,154 @@
     var monoName = document.getElementById('orbMonoName');
     if (monoName) monoName.textContent = finalName;
   }
+  var DEFAULT_PHONEBOX_PACKAGE = 'net.oxog.phonebox.deskpanel';
+  var DEFAULT_PHONEBOX_ACTIVITY = '';
+
+  function isWebViewReadyForPhoneBox() {
+    try {
+      if (window.LX04Compat && window.LX04Compat.features) {
+        var f = window.LX04Compat.features;
+        return !!(f.privateFields && f.optionalChaining && f.nullishCoalescing);
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  function readPhoneBoxConfig() {
+    var b = shellBridge();
+    var inShell = false;
+    var enabled = true;
+    var pkg = DEFAULT_PHONEBOX_PACKAGE;
+    var act = DEFAULT_PHONEBOX_ACTIVITY;
+    var installed = false;
+
+    try {
+      if (b && typeof b.isKioskShell === 'function' && b.isKioskShell()) {
+        inShell = true;
+      }
+    } catch (eShell) {}
+
+    var readFromShellJson = false;
+    if (b && typeof b.getPhoneBoxConfigJson === 'function') {
+      try {
+        var parsed = JSON.parse(b.getPhoneBoxConfigJson() || '{}');
+        if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.enabled === 'boolean') enabled = parsed.enabled;
+          if (typeof parsed.package === 'string' && parsed.package.trim()) pkg = parsed.package.trim();
+          if (typeof parsed.activity === 'string') act = parsed.activity.trim();
+          if (typeof parsed.installed === 'boolean') installed = parsed.installed;
+          readFromShellJson = true;
+        }
+      } catch (eJson) {}
+    }
+
+    if (!readFromShellJson) {
+      try {
+        if (b && typeof b.isPhoneBoxEnabled === 'function') enabled = !!b.isPhoneBoxEnabled();
+        else if (window.localStorage && localStorage.getItem('laoai.phoneboxEnabled') !== null) {
+          enabled = localStorage.getItem('laoai.phoneboxEnabled') !== '0';
+        }
+      } catch (eEn) {}
+      try {
+        if (b && typeof b.getPhoneBoxPackage === 'function') pkg = b.getPhoneBoxPackage() || pkg;
+        else if (window.localStorage) pkg = localStorage.getItem('laoai.phoneboxPackage') || pkg;
+      } catch (ePkg) {}
+      try {
+        if (b && typeof b.getPhoneBoxActivity === 'function') act = b.getPhoneBoxActivity() || '';
+        else if (window.localStorage) act = localStorage.getItem('laoai.phoneboxActivity') || '';
+      } catch (eAct) {}
+      try {
+        if (b && typeof b.isPhoneBoxInstalled === 'function') installed = !!b.isPhoneBoxInstalled();
+      } catch (eInst) {}
+    }
+
+    return {
+      enabled: enabled,
+      packageName: (pkg || DEFAULT_PHONEBOX_PACKAGE).trim() || DEFAULT_PHONEBOX_PACKAGE,
+      activityName: (act || '').trim(),
+      installed: installed,
+      inShell: inShell,
+      webViewReady: isWebViewReadyForPhoneBox()
+    };
+  }
+
+  function writePhoneBoxConfig(nextCfg) {
+    var cur = readPhoneBoxConfig();
+    var enabled = typeof nextCfg.enabled === 'boolean' ? nextCfg.enabled : cur.enabled;
+    var pkg = typeof nextCfg.packageName === 'string' ? nextCfg.packageName.trim() : cur.packageName;
+    if (!pkg) pkg = DEFAULT_PHONEBOX_PACKAGE;
+    var act = typeof nextCfg.activityName === 'string' ? nextCfg.activityName.trim() : cur.activityName;
+    var b = shellBridge();
+    var savedOk = true;
+
+    try {
+      if (b && typeof b.setPhoneBoxConfig === 'function') {
+        savedOk = !!b.setPhoneBoxConfig(pkg, act, enabled);
+      } else if (b) {
+        if (typeof b.setPhoneBoxPackage === 'function') savedOk = !!b.setPhoneBoxPackage(pkg) && savedOk;
+        if (typeof b.setPhoneBoxActivity === 'function') savedOk = !!b.setPhoneBoxActivity(act) && savedOk;
+        if (typeof b.setPhoneBoxEnabled === 'function') b.setPhoneBoxEnabled(enabled);
+      }
+    } catch (eBridge) {
+      savedOk = false;
+    }
+
+    if (savedOk) {
+      try {
+        if (window.localStorage) {
+          localStorage.setItem('laoai.phoneboxEnabled', enabled ? '1' : '0');
+          localStorage.setItem('laoai.phoneboxPackage', pkg);
+          localStorage.setItem('laoai.phoneboxActivity', act);
+        }
+      } catch (eLs) {}
+    }
+
+    var latest = readPhoneBoxConfig();
+    latest.ok = savedOk;
+    refreshPhoneBoxStatusUi(latest);
+    return latest;
+  }
+
+  function refreshPhoneBoxStatusUi(cfg, overrideMessage) {
+    cfg = cfg || readPhoneBoxConfig();
+    var statusEl = document.getElementById('phoneBoxStatusText');
+    var targetTitle = document.getElementById('standbyTargetTitle');
+    var targetDesc = document.getElementById('standbyTargetDesc');
+    var pkgLabel = cfg.packageName + (cfg.activityName ? ' / ' + cfg.activityName : '');
+
+    var statusMsg = '';
+    if (overrideMessage) {
+      statusMsg = overrideMessage;
+    } else if (!cfg.inShell) {
+      statusMsg = '浏览器预览模式：目标包名 ' + pkgLabel + ' 已保存在本地，装入老爱桌面 Android 壳后由 Intent 切换官方 PhoneBox；最终额度卡走 PhoneBox。';
+    } else if (!cfg.enabled) {
+      statusMsg = '已关闭官方 PhoneBox 待机切换：当前使用本机卡片待机（随时可重新开启）。';
+    } else if (!cfg.installed) {
+      statusMsg = '未检测到官方 PhoneBox APK（' + pkgLabel + '）：待机已自动降级为本机卡片桌面；默认实机包名 net.oxog.phonebox.deskpanel（部分构建可能为 com.ersinkoc.phonebox）。';
+    } else if (!cfg.webViewReady) {
+      statusMsg = '已检测到 ' + pkgLabel + '，但当前 WebView 未达标：自动降级为本机卡片待机（升级至 WebView 138 后默认直达 PhoneBox）。';
+    } else {
+      statusMsg = '已就绪（WebView 达标 + 已安装 ' + pkgLabel + '）：待机态 Intent 拉起官方 PhoneBox，唤醒切回表情球。';
+    }
+
+    if (statusEl) statusEl.textContent = statusMsg;
+    if (targetTitle && targetDesc) {
+      if (cfg.inShell && cfg.enabled && cfg.installed && cfg.webViewReady) {
+        targetTitle.textContent = '官方 PhoneBox 就绪';
+        targetDesc.textContent = '目标 ' + cfg.packageName + '：待机默认拉起官方 PhoneBox 卡片（额度卡走 PhoneBox），唤醒切回表情球。';
+      } else if (cfg.inShell && cfg.enabled && !cfg.installed) {
+        targetTitle.textContent = '降级卡片待机';
+        targetDesc.textContent = '未检测到官方 PhoneBox（' + cfg.packageName + '），已自动降级为本机卡片待机；装好 APK 后生效。';
+      } else if (cfg.inShell && !cfg.webViewReady) {
+        targetTitle.textContent = '降级卡片待机（WV 未达标）';
+        targetDesc.textContent = 'WebView 未达标时自动使用本机卡片待机；升级 WebView 138 并装好 PhoneBox 后切换。';
+      } else {
+        targetTitle.textContent = '降级卡片待机';
+        targetDesc.textContent = '可在设置配置 PhoneBox 包名/Activity；未装或关闭时保留本页待机，最终额度卡走 PhoneBox。';
+      }
+    }
+  }
+
   function loadGeneralSettings() {
     var b = shellBridge();
     var name = '老爱桌面';
@@ -2248,6 +3069,16 @@
     if (nameInput) nameInput.value = name;
     if (urlInput) urlInput.value = url;
     setBrandTitle(name);
+
+    var pbCfg = readPhoneBoxConfig();
+    var pbEnabledEl = document.getElementById('phoneBoxEnabledInput');
+    var pbPkgEl = document.getElementById('phoneBoxPackageInput');
+    var pbActEl = document.getElementById('phoneBoxActivityInput');
+    if (pbEnabledEl) pbEnabledEl.checked = !!pbCfg.enabled;
+    if (pbPkgEl) pbPkgEl.value = pbCfg.packageName;
+    if (pbActEl) pbActEl.value = pbCfg.activityName;
+    refreshPhoneBoxStatusUi(pbCfg);
+
     try {
       var c1 = document.getElementById('takeoverIntentEnabled');
       var c2 = document.getElementById('takeoverMuteOemOverlay');
@@ -2255,22 +3086,48 @@
       if (c2) c2.checked = localStorage.getItem('laoai.takeoverMuteOem') === '1';
     } catch (e3) {}
   }
+
+  function savePhoneBoxFromForm() {
+    var pbEnabledEl = document.getElementById('phoneBoxEnabledInput');
+    var pbPkgEl = document.getElementById('phoneBoxPackageInput');
+    var pbActEl = document.getElementById('phoneBoxActivityInput');
+    var pbSaved = writePhoneBoxConfig({
+      enabled: pbEnabledEl ? !!pbEnabledEl.checked : true,
+      packageName: pbPkgEl ? pbPkgEl.value : DEFAULT_PHONEBOX_PACKAGE,
+      activityName: pbActEl ? pbActEl.value : DEFAULT_PHONEBOX_ACTIVITY
+    });
+    if (!pbSaved.ok) {
+      refreshPhoneBoxStatusUi(pbSaved, 'PhoneBox 包名或 Activity 格式无效，请检查（例如 net.oxog.phonebox.deskpanel / .MainActivity）。');
+    }
+    return pbSaved;
+  }
+
   function saveGeneralSettings() {
     var nameInput = document.getElementById('displayNameInput');
     var urlInput = document.getElementById('serviceUrlInput');
     var name = (nameInput && nameInput.value.trim()) || '老爱桌面';
     var url = urlInput ? urlInput.value.trim() : '';
     var b = shellBridge();
+    var prevUrl = '';
+    try {
+      if (b && typeof b.getServiceUrl === 'function') prevUrl = b.getServiceUrl() || '';
+    } catch (ePrev) {}
     try {
       if (b && typeof b.setDisplayName === 'function') b.setDisplayName(name);
       if (window.localStorage) localStorage.setItem('laoai.displayName', name);
     } catch (e) {}
     try {
       if (url) {
-        if (b && typeof b.setServiceUrl === 'function') b.setServiceUrl(url, true);
+        if (b && typeof b.setServiceUrl === 'function') {
+          var urlChanged = prevUrl !== url;
+          b.setServiceUrl(url, urlChanged);
+        }
         if (window.localStorage) localStorage.setItem('laoai.serviceUrl', url);
       }
     } catch (e2) {}
+
+    var pbSaved = savePhoneBoxFromForm();
+
     try {
       var c1 = document.getElementById('takeoverIntentEnabled');
       var c2 = document.getElementById('takeoverMuteOemOverlay');
@@ -2280,7 +3137,16 @@
       }
     } catch (e3) {}
     setBrandTitle(name);
+    return pbSaved;
   }
+
+  window.__laoAiPhoneBox = {
+    readConfig: readPhoneBoxConfig,
+    writeConfig: writePhoneBoxConfig,
+    refreshStatusUi: refreshPhoneBoxStatusUi,
+    saveFromForm: savePhoneBoxFromForm,
+    saveGeneral: saveGeneralSettings
+  };
   function selectedConversationMode() {
     var nodes = document.querySelectorAll('input[name="conversation_mode"]');
     for (var i = 0; i < nodes.length; i++) if (nodes[i].checked) return nodes[i].value;
@@ -2407,17 +3273,51 @@
     host.setAttribute('data-filled', '1');
   }
 
+  function getPhoneBoxApi() {
+    return window.__laoAiPhoneBox || null;
+  }
+
+  function getPhoneBoxConfig() {
+    var api = getPhoneBoxApi();
+    if (api && typeof api.readConfig === 'function') {
+      return api.readConfig();
+    }
+    return {
+      enabled: true,
+      packageName: 'net.oxog.phonebox.deskpanel',
+      activityName: '',
+      installed: false,
+      inShell: false,
+      webViewReady: true
+    };
+  }
+
+  function setPhoneBoxConfig(nextCfg) {
+    var api = getPhoneBoxApi();
+    if (api && typeof api.writeConfig === 'function') {
+      return api.writeConfig(nextCfg || {});
+    }
+    return getPhoneBoxConfig();
+  }
+
   function setStage(stage) {
     if (!document.body) return;
     document.body.classList.remove('standby-cards', 'standby-orb', 'standby-settings');
     if (stage === 'orb') {
       document.body.classList.add('standby-orb');
+      var homeHide = document.getElementById('standbyHome');
+      if (homeHide) homeHide.style.display = 'none';
       var orb = document.getElementById('tab-orb');
       var settings = document.getElementById('tab-settings');
       var status = document.getElementById('tab-status');
       if (orb) { orb.classList.add('active'); }
       if (settings) settings.classList.remove('active');
       if (status) status.classList.remove('active');
+      try {
+        if (window.location.pathname === '/settings' && window.history && window.history.replaceState) {
+          window.history.replaceState({}, '', '/orb' + (window.location.search || ''));
+        }
+      } catch (eHistOrb) {}
     } else if (stage === 'settings') {
       document.body.classList.add('standby-settings');
       document.body.classList.remove('device-shell'); // allow settings chrome; re-add below
@@ -2433,39 +3333,178 @@
         if (o) o.classList.remove('active');
         if (s) s.classList.add('active');
       }
+      var apiSet = getPhoneBoxApi();
+      if (apiSet && typeof apiSet.refreshStatusUi === 'function') {
+        apiSet.refreshStatusUi();
+      }
     } else {
       document.body.classList.add('standby-cards');
       var homeEl = document.getElementById('standbyHome');
       if (homeEl) homeEl.style.display = '';
       fillQuotaCard();
       tickStandbyClock();
+      try {
+        if (window.location.pathname === '/settings' && window.history && window.history.replaceState) {
+          window.history.replaceState({}, '', '/orb' + (window.location.search || ''));
+        }
+      } catch (eHistCards) {}
+      var apiCards = getPhoneBoxApi();
+      if (apiCards && typeof apiCards.refreshStatusUi === 'function') {
+        apiCards.refreshStatusUi();
+      }
     }
+  }
+
+  /**
+   * Enter standby: on WebView >= 138 inside the Android shell with official PhoneBox APK
+   * installed and enabled, launches PhoneBox via user-space Intent. Otherwise degrades
+   * cleanly to the built-in card standby page (and keeps cards ready underneath).
+   */
+  function startPhoneBoxStandby(opts) {
+    opts = opts || {};
+    var isAuto = !!opts.auto;
+    var cfg = getPhoneBoxConfig();
+    var api = getPhoneBoxApi();
+
+    if (isDeviceShell()) {
+      setStage('cards');
+    }
+
+    if (!cfg.enabled) {
+      if (api && typeof api.refreshStatusUi === 'function') {
+        api.refreshStatusUi(cfg);
+      }
+      return false;
+    }
+
+    if (isAuto && !cfg.webViewReady) {
+      if (api && typeof api.refreshStatusUi === 'function') {
+        api.refreshStatusUi(cfg);
+      }
+      return false;
+    }
+
+    var b = shellBridge();
+    if (b && typeof b.startPhoneBoxStandby === 'function') {
+      var launched = false;
+      try {
+        launched = !!b.startPhoneBoxStandby();
+      } catch (eLaunch) {
+        launched = false;
+      }
+      if (api && typeof api.refreshStatusUi === 'function') {
+        var latest = getPhoneBoxConfig();
+        if (!launched && !isAuto) {
+          api.refreshStatusUi(latest, '未检测到官方 PhoneBox APK（' + latest.packageName + '），已自动降级为本机卡片待机。');
+        } else {
+          api.refreshStatusUi(latest);
+        }
+      }
+      return launched;
+    }
+
+    if (api && typeof api.refreshStatusUi === 'function') {
+      if (!isAuto) {
+        api.refreshStatusUi(cfg, '当前为浏览器环境（无 Android 壳），待机已保留本机降级卡片；装入老爱桌面 APK 后可 Intent 拉起 ' + cfg.packageName + '。');
+      } else {
+        api.refreshStatusUi(cfg);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Switch to the Aora / monochrome Orb stage (e.g. on voice wake or returning from PhoneBox).
+   */
+  function returnToOrb(fromNative) {
+    if (isDeviceShell()) {
+      setStage('orb');
+    } else {
+      var orbTabBtn = document.querySelector('.nav-btn[data-tab="orb"]');
+      if (orbTabBtn) orbTabBtn.click();
+    }
+    if (!fromNative) {
+      var b = shellBridge();
+      try {
+        if (b && typeof b.returnToOrb === 'function') {
+          b.returnToOrb();
+        }
+      } catch (eOrb) {}
+    }
+    return true;
   }
 
   window.LaoAiStage = {
     showCards: function () { setStage('cards'); },
     showOrb: function () { setStage('orb'); },
     showSettings: function () { setStage('settings'); },
+    startPhoneBoxStandby: startPhoneBoxStandby,
+    returnToOrb: returnToOrb,
+    getPhoneBoxConfig: getPhoneBoxConfig,
+    setPhoneBoxConfig: setPhoneBoxConfig,
     isDevice: isDeviceShell
   };
 
+  window.Lx04WebApp = window.Lx04WebApp || {};
+  window.Lx04WebApp.toggleSettings = function () {
+    if (!isDeviceShell()) {
+      var onSettings = document.getElementById('tab-settings') && document.getElementById('tab-settings').classList.contains('active');
+      var targetBtn = document.querySelector('.nav-btn[data-tab="' + (onSettings ? 'orb' : 'settings') + '"]');
+      if (targetBtn) targetBtn.click();
+      return;
+    }
+    if (document.body && document.body.classList.contains('standby-settings')) {
+      startPhoneBoxStandby({ auto: true });
+    } else {
+      setStage('settings');
+    }
+  };
+
+  function wirePhoneBoxSettingsButtons() {
+    var testBtn = document.getElementById('testPhoneBoxStandbyBtn');
+    if (testBtn) {
+      testBtn.onclick = function () {
+        var api = getPhoneBoxApi();
+        if (api && typeof api.saveFromForm === 'function') {
+          var saved = api.saveFromForm();
+          if (saved && saved.ok === false) return;
+        }
+        startPhoneBoxStandby({ auto: false });
+      };
+    }
+    var toOrbBtn = document.getElementById('returnToOrbFromSettingsBtn');
+    if (toOrbBtn) {
+      toOrbBtn.onclick = function () { returnToOrb(false); };
+    }
+  }
+
   function wireStandby() {
+    wirePhoneBoxSettingsButtons();
     if (!isDeviceShell()) return;
     document.body.classList.add('device-shell');
     var wakeBtn = document.getElementById('standbyWakeBtn');
+    var pbBtn = document.getElementById('standbyPhoneBoxBtn');
     var settingsBtn = document.getElementById('standbySettingsBtn');
     var backBtn = document.getElementById('orbBackToCardsBtn');
-    if (wakeBtn) wakeBtn.onclick = function () { setStage('orb'); };
+    if (wakeBtn) wakeBtn.onclick = function () { returnToOrb(false); };
+    if (pbBtn) pbBtn.onclick = function () { startPhoneBoxStandby({ auto: false }); };
     if (settingsBtn) settingsBtn.onclick = function () { setStage('settings'); };
-    if (backBtn) backBtn.onclick = function () { setStage('cards'); };
+    if (backBtn) backBtn.onclick = function () { startPhoneBoxStandby({ auto: true }); };
     var settingsBack = document.getElementById('standbyBackFromSettingsBtn');
-    if (settingsBack) settingsBack.onclick = function () { setStage('cards'); };
-    // Default idle = cards (not orb board)
+    if (settingsBack) settingsBack.onclick = function () { startPhoneBoxStandby({ auto: true }); };
+
+    // Default standby: official PhoneBox APK on WebView >= 138 (auto-degrades to built-in cards if absent).
     var path = '';
     try { path = window.location.pathname || ''; } catch (ePath) { path = ''; }
-    if (qs('wake') === '1' || qs('stage') === 'orb') setStage('orb');
-    else if (qs('stage') === 'settings' || /\/settings\/?$/.test(path)) setStage('settings');
-    else setStage('cards');
+    if (qs('wake') === '1' || qs('stage') === 'orb') {
+      returnToOrb(true);
+    } else if (qs('stage') === 'settings' || /\/settings\/?$/.test(path)) {
+      setStage('settings');
+    } else if (qs('stage') === 'cards') {
+      setStage('cards');
+    } else {
+      startPhoneBoxStandby({ auto: true });
+    }
     setInterval(tickStandbyClock, 15000);
   }
 

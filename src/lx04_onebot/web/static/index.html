@@ -69,7 +69,7 @@
           </div>
 
           <div id="orbStage" class="orb-stage state-idle" style="position:relative;">
-            <button type="button" id="orbBackToCardsBtn" class="btn btn-ghost btn-xs orb-back-to-cards">返回卡片桌面</button>
+            <button type="button" id="orbBackToCardsBtn" class="btn btn-ghost btn-xs orb-back-to-cards">返回待机卡片</button>
             <!-- Clock idle overlay -->
             <div id="idleClockView" class="idle-clock hidden">
               <div id="clockTime" class="clock-time">00:00</div>
@@ -99,7 +99,7 @@
                 title="点击与角色互动"
               ></aora-bot>
               <div id="aoraFallbackMain" class="aora-fallback hidden state-idle" hidden aria-hidden="true">
-                <div class="fallback-wave" aria-hidden="true">
+                <div id="orbFallbackWave" class="fallback-wave is-quiet" data-wave-active="false" data-wave-source="none" aria-hidden="true">
                   <span class="fallback-wave-bar bar-1"></span>
                   <span class="fallback-wave-bar bar-2"></span>
                   <span class="fallback-wave-bar bar-3"></span>
@@ -116,10 +116,10 @@
               </div>
             </div>
 
-            <div id="orbMonoCaption" class="orb-mono-caption state-idle" aria-live="polite">
-              <span id="orbMonoName" class="orb-mono-name" data-brand-title>老爱桌面</span>
-              <span class="orb-mono-sep" aria-hidden="true">·</span>
-              <span id="orbMonoStatus" class="orb-mono-status">我在</span>
+            <div id="orbMonoCaption" class="orb-mono-caption state-idle hidden" hidden aria-hidden="true" aria-live="polite">
+              <span id="orbMonoName" class="orb-mono-name hidden" hidden data-brand-title>老爱桌面</span>
+              <span class="orb-mono-sep hidden" hidden aria-hidden="true">·</span>
+              <span id="orbMonoStatus" class="orb-mono-status"></span>
             </div>
 
             <div class="orb-state-telemetry" id="aoraStateHint">
@@ -243,10 +243,23 @@
 
       <form id="settingsForm" class="settings-grid">
       <div class="card card-full" id="settingsGeneralCard">
-        <div class="panel-section-head"><div class="panel-section-title-wrap"><span class="section-kicker">通用</span><h3>显示与服务</h3></div></div>
+        <div class="panel-section-head"><div class="panel-section-title-wrap"><span class="section-kicker">通用</span><h3>显示、服务与官方 PhoneBox 待机</h3></div></div>
         <label class="field"><span>显示名</span><input id="displayNameInput" type="text" maxlength="32" placeholder="老爱桌面" /></label>
         <label class="field"><span>电脑服务地址</span><input id="serviceUrlInput" type="url" placeholder="http://192.168.x.x:8765/orb" /></label>
-        <div class="btn-row"><button type="button" id="saveGeneralBtn" class="btn btn-primary">保存通用设置</button></div>
+        <div class="phonebox-settings-box">
+          <div class="subgroup-label">官方 PhoneBox 待机集成（WebView 138 推荐 · 用户态 APK）</div>
+          <label class="checkbox-inline"><input type="checkbox" id="phoneBoxEnabledInput" checked /><span>待机态优先 Intent 拉起官方 PhoneBox 卡片（未装或 WebView 未达标时自动降级本机卡片待机）</span></label>
+          <div class="form-row-2">
+            <label class="field"><span>PhoneBox 包名 (package)</span><input id="phoneBoxPackageInput" type="text" maxlength="128" placeholder="net.oxog.phonebox.deskpanel" /></label>
+            <label class="field"><span>PhoneBox Activity（可选，留空自动解析）</span><input id="phoneBoxActivityInput" type="text" maxlength="200" placeholder="留空自动解析主入口，如 .MainActivity" /></label>
+          </div>
+          <p id="phoneBoxStatusText" class="muted">默认实机包名 net.oxog.phonebox.deskpanel（部分构建可能为 com.ersinkoc.phonebox）；最终额度卡走官方 PhoneBox，不设默认 HOME、不装 Nabu、不改 app-op。</p>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="saveGeneralBtn" class="btn btn-primary">保存通用设置</button>
+          <button type="button" id="testPhoneBoxStandbyBtn" class="btn btn-secondary">进入 PhoneBox 待机</button>
+          <button type="button" id="returnToOrbFromSettingsBtn" class="btn btn-ghost">切回表情球</button>
+        </div>
       </div>
       <div class="settings-mode-switch" id="settingsModeSwitch" role="tablist" aria-label="对话模式切换">
         <button type="button" class="mode-tier" data-mode-tier="stock_xiaoai">模式 1 · 原厂唤醒</button>
@@ -966,7 +979,7 @@
 
   <script src="/static/app.js"></script>
 
-  <!-- 老爱桌面 · PhoneBox-style card standby (device-shell default idle) -->
+  <!-- 老爱桌面 · Built-in card standby fallback (when WebView < 138 or official PhoneBox APK is not installed) -->
   <div id="standbyHome" aria-label="待机卡片桌面">
     <div class="standby-grid">
       <div class="standby-row">
@@ -976,7 +989,7 @@
           <div id="standbyClockDate" class="standby-clock-date">----</div>
         </div>
         <div class="standby-card standby-card-narrow">
-          <div class="standby-kicker">额度</div>
+          <div class="standby-kicker">额度（降级预览 · 最终走 PhoneBox）</div>
           <h3>助手用量</h3>
           <div id="standbyQuotaList"></div>
         </div>
@@ -985,17 +998,20 @@
         <div class="standby-card standby-card-third standby-actions">
           <div class="standby-kicker">快捷</div>
           <button type="button" id="standbyWakeBtn" class="primary">语音唤醒</button>
-          <button type="button" id="standbySettingsBtn">打开设置</button>
+          <div class="standby-actions-sub">
+            <button type="button" id="standbyPhoneBoxBtn">PhoneBox</button>
+            <button type="button" id="standbySettingsBtn">打开设置</button>
+          </div>
         </div>
         <div class="standby-card standby-card-third">
           <div class="standby-kicker">模式</div>
           <h3 id="standbyModeTitle">模式 2 · OneBot</h3>
-          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球。可在设置里更换对话模式。</p>
+          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球；三种对话链路不变，可在设置里切换。</p>
         </div>
         <div class="standby-card standby-card-third">
-          <div class="standby-kicker">状态</div>
-          <h3>音箱就绪</h3>
-          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">设备已连接，等待唤醒。</p>
+          <div class="standby-kicker">待机目标</div>
+          <h3 id="standbyTargetTitle">降级卡片待机</h3>
+          <p id="standbyTargetDesc" style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">未装官方 PhoneBox 或 WebView 未达标时显示本页；装好后待机直达 PhoneBox 卡片。</p>
         </div>
       </div>
     </div>

@@ -8,7 +8,7 @@
 
 | Gradle 模块 | `applicationId` | 应用图标名称 | 职责 |
 | :--- | :--- | :--- | :--- |
-| `:app` | `io.github.gundamff.lx04onebot` | **老爱桌面**（`MAIN+LAUNCHER`）<br>（`.HomeLauncherAlias` 默认 `enabled="false"`，不抢默认桌面） | 800×480 横屏**全屏**薄 WebView 壳（隐藏常驻顶栏与地址栏，左下角微缩按钮点按进 `/settings`、长按展开临时服务地址/调试栏；通过 `window.Lx04KioskShell` 桥接支持在 Web `/settings` 中直接修改并持久化电脑服务地址与显示名到 `SharedPreferences`）；`stopWithTask=false` 前台保活通知；切后台或被小爱覆盖时定期校验窗口附着并自愈辅助悬浮入口 **「老爱桌面」**；向 `:reopen` 发送含 `focused` 状态的心跳。**不在 Java 内重做 OneBot / TTS / 唤醒 / ASR。** |
+| `:app` | `io.github.gundamff.lx04onebot` | **老爱桌面**（`MAIN+LAUNCHER`）<br>（`.HomeLauncherAlias` 默认 `enabled="false"`，不抢默认桌面） | 800×480 横屏**全屏**薄 WebView 壳（隐藏常驻顶栏与地址栏，左下角微缩按钮切换 `/settings`；通过 `window.Lx04KioskShell` 桥接支持在 Web `/settings` 中配置电脑服务地址、显示名以及官方 PhoneBox `package`/`activity` 与待机开关）；WebView 138 + 已装官方 PhoneBox APK 时，待机态经 `startPhoneBoxStandby` 以用户态 `Intent` 拉起 PhoneBox（未装或 WV 未达标自动降级自家卡片待机），语音唤醒/返回入口经 `returnToOrb`（或 `ACTION_RETURN_TO_ORB`）回 Aora/黑白表情球；`stopWithTask=false` 前台保活通知与辅助悬浮入口 **「老爱桌面」**；向 `:reopen` 发送含 `focused` 状态的心跳。**不设默认 HOME、不装 Nabu、不改 app-op，不在 Java 内重做 OneBot / TTS / 唤醒 / ASR。** |
 | `:reopen` | `io.github.gundamff.lx04onebot.reopen` | **老爱桌面·看护**（`MAIN+LAUNCHER`） | **独立 UID 看护与稳定返回入口**：开机自启（`BOOT_COMPLETED`）+ 周期检测主包 `ApplicationInfo.FLAG_STOPPED`、心跳超时与前后台焦点状态；主包切回 MicoLauncher 或被遮挡时持续保留并每 4 秒校验重绘跨 UID 悬浮胶囊 **「打开老爱桌面」**（仅在主包前台获焦时隐藏）；主包被强停时按冷却间隔尝试拉起主包 `MainActivity`。 |
 
 > 关于 MicoLauncher 第二页精选网格白名单风险、SP5.5 第三方应用落位（英语绘本 / 开发工具→第三方应用）以及 X1 ADB 排查命令，请详见 **[MICOLAUNCHER-ENTRY.md](MICOLAUNCHER-ENTRY.md)**。
@@ -71,9 +71,12 @@ adb shell appops set io.github.gundamff.lx04onebot.reopen SYSTEM_ALERT_WINDOW al
 ```
 
 5. 首次打开 **「老爱桌面·看护」** 一次以激活看护服务（会自动拉起 **「老爱桌面」**），或直接打开 **「老爱桌面」**。
-   - 若首次连接失败，点击错误页 **「更改服务地址」**（或长按左下角微缩图标）填写电脑局域网地址（如 `http://<电脑局域网IP>:8765/orb`）；
-   - 连上后，可在页面右上角进入 **设置 (`/settings`)** 随时修改并保存 **电脑服务地址**（写入 APK `SharedPreferences`）与 **显示名**（默认 **老爱桌面**）。
-6. 老 WebView（Chromium 61）下表情角色与额度看板自动走 CSS-only 降级路径（见 `src/lx04_onebot/web/static/webview-compat.js` 与 `aora-fallback.css`），**不代表**唤醒旁路已在 SP5.5 跑通。
+   - 若首次连接失败，点击错误页 **「更改服务地址」**填写电脑局域网地址（如 `http://<电脑局域网IP>:8765/orb`）；
+   - 连上后，可在 **设置 (`/settings`)** 中修改并保存 **电脑服务地址**、**显示名**（默认 **老爱桌面**）以及 **官方 PhoneBox 包名/Activity 与待机开关**（默认实机包名 `net.oxog.phonebox.deskpanel`，支持改为 `com.ersinkoc.phonebox` 等其他构建包名，写入 APK `SharedPreferences`）。
+6. 待机与降级路径（阶段 A WebView 138 → 阶段 B 用户态装官方 PhoneBox APK → 阶段 C 壳切换）：
+   - **WebView 138 + 已装官方 PhoneBox APK**：待机态通过 `startPhoneBoxStandby` 以用户态 `Intent` 拉起官方 PhoneBox 卡片（**最终额度卡走 PhoneBox**），语音唤醒或点按悬浮入口通过 `returnToOrb`（`ACTION_RETURN_TO_ORB`）回到 Aora / 黑白表情球；
+   - **WebView 未达标（如 Chromium 61）或未装 PhoneBox APK**：自动降级为本机卡片待机（`#standbyHome`）与 CSS 降级表情球，**不代表**唤醒旁路已在 SP5.5 跑通。
+   - 严守红线：**不设默认 HOME**、**不装 Nabu**、**不改 app-op**、**不整仓合并 PhoneBox 源码或提交 APK**。
 
 ## 诚实边界
 

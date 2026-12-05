@@ -2,9 +2,11 @@ package io.github.gundamff.lx04onebot;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Bitmap;
@@ -15,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -32,29 +35,44 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.util.List;
 import java.util.Locale;
 
 /**
  * Fullscreen landscape WebView shell for 老爱桌面 on 800x480 LX04 panels.
  *
- * - Default-loads the LAN web standby UI at /orb?device=1 with zero permanent native chrome.
+ * - On WebView >= 138 with official PhoneBox APK installed in user-space (configurable package/activity,
+ *   default net.oxog.phonebox.deskpanel), standby launches PhoneBox via user-space Intent
+ *   (startPhoneBoxStandby); voice wake / return brings 老爱桌面 back to the Aora / monochrome Orb
+ *   (returnToOrb). If PhoneBox is not installed or WebView is not upgraded, degrades cleanly to
+ *   the built-in card standby page.
  * - Exposes window.Lx04KioskShell JS bridge so Web /settings can read & persist the service URL,
- *   display name, and Mode-1 wake preference toggles directly into Android SharedPreferences
- *   (prefs only; never executes appops / setprop / force-stop).
+ *   display name, PhoneBox package/activity/toggle, and Mode-1 wake preference toggles directly
+ *   into Android SharedPreferences (prefs only; never executes appops / setprop / force-stop).
  * - A discreet bottom-left corner gear switches cleanly to Web /settings (and back to /orb).
  *   The native service-address panel is hidden by default and only reachable from the load-error
  *   recovery overlay or explicitly from Web Settings -> 高级 / 排障.
  * - Keeps MAIN+LAUNCHER as the entry; HomeLauncherAlias stays disabled so MicoLauncher remains
- *   the system HOME (preserving OEM arbitration/audio).
+ *   the system HOME (preserving OEM arbitration/audio). Never installs Nabu or modifies app-ops.
  */
 public class MainActivity extends Activity {
     public static final String EXTRA_START_URL = "start_url";
+    public static final String EXTRA_STAGE = "stage";
+    public static final String EXTRA_PHONEBOX_PACKAGE = "phonebox_package";
+    public static final String EXTRA_PHONEBOX_ACTIVITY = "phonebox_activity";
+    public static final String EXTRA_PHONEBOX_ENABLED = "phonebox_enabled";
+    public static final String ACTION_START_PHONEBOX_STANDBY = "io.github.gundamff.lx04onebot.ACTION_START_PHONEBOX_STANDBY";
+    public static final String ACTION_RETURN_TO_ORB = "io.github.gundamff.lx04onebot.ACTION_RETURN_TO_ORB";
 
     private static final String PREFS = "lx04_kiosk";
     private static final String KEY_URL = "ui_url";
     private static final String KEY_DISPLAY_NAME = "display_name";
     private static final String KEY_WAKE_PREFS = "wake_takeover_prefs";
+    private static final String KEY_PHONEBOX_ENABLED = "phonebox_standby_enabled";
+    private static final String KEY_PHONEBOX_PACKAGE = "phonebox_package";
+    private static final String KEY_PHONEBOX_ACTIVITY = "phonebox_activity";
     private static final String KEY_PIN_SHORTCUT_REQUESTED = "pin_shortcut_requested";
     private static final String SHORTCUT_ID_MAIN = "laoaizhuomian_main";
     private static final String KIOSK_UA_TOKEN = "Lx04Kiosk/1";
@@ -71,8 +89,11 @@ public class MainActivity extends Activity {
 
     private String savedServiceUrl;
     private boolean mainFrameLoadError = false;
-    private boolean activityResumed = false;
-    private boolean windowFocused = false;
+    private volatile boolean activityResumed = false;
+    private volatile boolean windowFocused = false;
+    private volatile boolean inPhoneBoxStandby = false;
+    private volatile long phoneBoxLaunchedAtMs = 0L;
+    private static final long PHONEBOX_LAUNCH_GRACE_MS = 1200L;
 
     private final Runnable focusVerifyTask = new Runnable() {
         @Override
@@ -105,7 +126,9 @@ public class MainActivity extends Activity {
 
         configureWebView();
 
-        savedServiceUrl = resolveStartUrl(getIntent());
+        Intent launchIntent = getIntent();
+        applyPhoneBoxExtras(launchIntent);
+        savedServiceUrl = resolveStartUrl(launchIntent);
         if (urlInput != null) {
             urlInput.setText(savedServiceUrl);
         }
@@ -143,7 +166,30 @@ public class MainActivity extends Activity {
         acquireWakeLock();
         requestPinLauncherShortcutOnce();
         notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-        loadUrlIntoWebView(withDeviceQuery(savedServiceUrl));
+
+        String initialAction = launchIntent != null ? launchIntent.getAction() : null;
+        String initialStage = launchIntent != null ? launchIntent.getStringExtra(EXTRA_STAGE) : null;
+        String initialLoadUrl = withDeviceQuery(savedServiceUrl);
+        boolean launchPhoneBoxNow = ACTION_START_PHONEBOX_STANDBY.equals(initialAction)
+                || "phonebox".equalsIgnoreCase(initialStage);
+        if (ACTION_RETURN_TO_ORB.equals(initialAction) || "orb".equalsIgnoreCase(initialStage)) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            initialLoadUrl = withStageQuery(initialLoadUrl, "orb");
+        } else if ("settings".equalsIgnoreCase(initialStage)) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            initialLoadUrl = withStageQuery(initialLoadUrl, "settings");
+        } else if ("cards".equalsIgnoreCase(initialStage) || launchPhoneBoxNow) {
+            initialLoadUrl = withStageQuery(initialLoadUrl, "cards");
+        }
+
+        loadUrlIntoWebView(initialLoadUrl);
+        if (launchPhoneBoxNow) {
+            if (!startPhoneBoxStandby()) {
+                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -169,6 +215,9 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        applyPhoneBoxExtras(intent);
+
+        boolean loadedCustomUrl = false;
         if (intent != null) {
             String extraUrl = intent.getStringExtra(EXTRA_START_URL);
             String normalized = normalizeServiceUrl(extraUrl);
@@ -178,7 +227,43 @@ public class MainActivity extends Activity {
                     urlInput.setText(normalized);
                 }
                 loadUrlIntoWebView(withDeviceQuery(normalized));
+                loadedCustomUrl = true;
             }
+        }
+
+        String action = intent != null ? intent.getAction() : null;
+        String stage = intent != null ? intent.getStringExtra(EXTRA_STAGE) : null;
+        if (ACTION_START_PHONEBOX_STANDBY.equals(action) || "phonebox".equalsIgnoreCase(stage)) {
+            showFallbackCardsInWebView();
+            if (!startPhoneBoxStandby()) {
+                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (ACTION_RETURN_TO_ORB.equals(action) || "orb".equalsIgnoreCase(stage)) {
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+            returnToOrb();
+            return;
+        }
+        if ("settings".equalsIgnoreCase(stage)) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+            navigateToRoute("/settings");
+            return;
+        }
+        if ("cards".equalsIgnoreCase(stage)) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+            showFallbackCardsInWebView();
+            return;
+        }
+        if (!loadedCustomUrl && inPhoneBoxStandby) {
+            // Returning from PhoneBox standby via return pill / notification / launcher tap -> Orb.
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+            returnToOrb();
+            return;
         }
         notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
     }
@@ -187,6 +272,10 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        if (inPhoneBoxStandby && (SystemClock.elapsedRealtime() - phoneBoxLaunchedAtMs) > PHONEBOX_LAUNCH_GRACE_MS) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+        }
         enterImmersiveFullscreen();
         if (webView != null) {
             webView.onResume();
@@ -371,6 +460,347 @@ public class MainActivity extends Activity {
                 .putString(KEY_WAKE_PREFS, cleaned)
                 .commit();
         return true;
+    }
+
+    private void applyPhoneBoxExtras(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        if (intent.hasExtra(EXTRA_PHONEBOX_PACKAGE)) {
+            persistPhoneBoxPackage(intent.getStringExtra(EXTRA_PHONEBOX_PACKAGE));
+        }
+        if (intent.hasExtra(EXTRA_PHONEBOX_ACTIVITY)) {
+            persistPhoneBoxActivity(intent.getStringExtra(EXTRA_PHONEBOX_ACTIVITY));
+        }
+        if (intent.hasExtra(EXTRA_PHONEBOX_ENABLED)) {
+            persistPhoneBoxEnabled(intent.getBooleanExtra(EXTRA_PHONEBOX_ENABLED, true));
+        }
+    }
+
+    static String sanitizePackageName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() == 0) {
+            return "";
+        }
+        if (trimmed.length() > 128 || trimmed.startsWith(".") || trimmed.endsWith(".") || trimmed.contains("..")) {
+            return null;
+        }
+        int dotCount = 0;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            boolean ok = (ch >= 'a' && ch <= 'z')
+                    || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '_'
+                    || ch == '.';
+            if (!ok) {
+                return null;
+            }
+            if (ch == '.') {
+                dotCount++;
+            }
+        }
+        return dotCount >= 1 ? trimmed : null;
+    }
+
+    static String sanitizeActivityName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() == 0) {
+            return "";
+        }
+        if (trimmed.length() > 200 || trimmed.contains("..")) {
+            return null;
+        }
+        int slashCount = 0;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            boolean ok = (ch >= 'a' && ch <= 'z')
+                    || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '_'
+                    || ch == '.'
+                    || ch == '$'
+                    || ch == '/';
+            if (!ok) {
+                return null;
+            }
+            if (ch == '/') {
+                slashCount++;
+                if (slashCount > 1) {
+                    return null;
+                }
+            }
+        }
+        return trimmed;
+    }
+
+    static ComponentName resolvePhoneBoxComponent(String pkg, String activity) {
+        if (activity == null || activity.length() == 0) {
+            return null;
+        }
+        if (activity.indexOf('/') >= 0) {
+            return ComponentName.unflattenFromString(activity);
+        }
+        if (pkg == null || pkg.length() == 0) {
+            return null;
+        }
+        if (activity.startsWith(".")) {
+            return new ComponentName(pkg, pkg + activity);
+        }
+        if (activity.indexOf('.') < 0) {
+            return new ComponentName(pkg, pkg + "." + activity);
+        }
+        return new ComponentName(pkg, activity);
+    }
+
+    private boolean readPhoneBoxEnabled() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_PHONEBOX_ENABLED, true);
+    }
+
+    private boolean persistPhoneBoxEnabled(boolean enabled) {
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PHONEBOX_ENABLED, enabled)
+                .commit();
+        return enabled;
+    }
+
+    private String readPhoneBoxPackage() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = sanitizePackageName(prefs.getString(KEY_PHONEBOX_PACKAGE, null));
+        if (stored != null && stored.length() > 0) {
+            return stored;
+        }
+        return BuildConfig.DEFAULT_PHONEBOX_PACKAGE;
+    }
+
+    private boolean persistPhoneBoxPackage(String rawPkg) {
+        String cleaned = sanitizePackageName(rawPkg);
+        if (cleaned == null) {
+            return false;
+        }
+        String toStore = cleaned.length() == 0 ? BuildConfig.DEFAULT_PHONEBOX_PACKAGE : cleaned;
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PHONEBOX_PACKAGE, toStore)
+                .commit();
+        return true;
+    }
+
+    private String readPhoneBoxActivity() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = sanitizeActivityName(prefs.getString(KEY_PHONEBOX_ACTIVITY, null));
+        if (stored != null) {
+            return stored;
+        }
+        return BuildConfig.DEFAULT_PHONEBOX_ACTIVITY;
+    }
+
+    private boolean persistPhoneBoxActivity(String rawActivity) {
+        String cleaned = sanitizeActivityName(rawActivity);
+        if (cleaned == null) {
+            return false;
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PHONEBOX_ACTIVITY, cleaned)
+                .commit();
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private Intent buildPhoneBoxStandbyIntent() {
+        String pkg = readPhoneBoxPackage();
+        String activity = readPhoneBoxActivity();
+        if (pkg == null || pkg.length() == 0) {
+            return null;
+        }
+        PackageManager pm = getPackageManager();
+        if (pm == null) {
+            return null;
+        }
+        if (activity != null && activity.length() > 0) {
+            ComponentName cn = resolvePhoneBoxComponent(pkg, activity);
+            if (cn != null) {
+                Intent explicit = new Intent(Intent.ACTION_MAIN);
+                explicit.setComponent(cn);
+                explicit.addCategory(Intent.CATEGORY_LAUNCHER);
+                if (pm.resolveActivity(explicit, 0) != null) {
+                    explicit.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    );
+                    return explicit;
+                }
+                Intent explicitDirect = new Intent();
+                explicitDirect.setComponent(cn);
+                if (pm.resolveActivity(explicitDirect, 0) != null) {
+                    explicitDirect.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    );
+                    return explicitDirect;
+                }
+            }
+        }
+        Intent launch = pm.getLaunchIntentForPackage(pkg);
+        if (launch != null) {
+            launch.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            );
+            return launch;
+        }
+        return null;
+    }
+
+    public boolean isPhoneBoxInstalled() {
+        try {
+            return buildPhoneBoxStandbyIntent() != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Launch the configured official PhoneBox APK in user-space for standby.
+     * Returns true when PhoneBox was launched; returns false (so caller degrades to the
+     * built-in card standby) when disabled, uninstalled, or unresolvable.
+     * Never sets default HOME, never installs Nabu, and never modifies app-ops.
+     */
+    public boolean startPhoneBoxStandby() {
+        if (!readPhoneBoxEnabled()) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            return false;
+        }
+        Intent launch = buildPhoneBoxStandbyIntent();
+        if (launch == null) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            return false;
+        }
+        try {
+            getApplicationContext().startActivity(launch);
+            inPhoneBoxStandby = true;
+            phoneBoxLaunchedAtMs = SystemClock.elapsedRealtime();
+            return true;
+        } catch (Throwable ignored) {
+            inPhoneBoxStandby = false;
+            phoneBoxLaunchedAtMs = 0L;
+            return false;
+        }
+    }
+
+    private Intent buildReturnToOrbIntent() {
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.setAction(ACTION_RETURN_TO_ORB);
+        intent.putExtra(EXTRA_STAGE, "orb");
+        intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        );
+        return intent;
+    }
+
+    /**
+     * Bring 老爱桌面 to foreground and switch to the Aora / monochrome Orb stage.
+     * Used on voice wake handoff or when returning from official PhoneBox standby.
+     */
+    public boolean returnToOrb() {
+        return returnToOrbInternal(false);
+    }
+
+    private boolean returnToOrbInternal(final boolean fromJs) {
+        inPhoneBoxStandby = false;
+        phoneBoxLaunchedAtMs = 0L;
+        if (!activityResumed || !windowFocused) {
+            try {
+                getApplicationContext().startActivity(buildReturnToOrbIntent());
+            } catch (Throwable ignored) {
+                // Best-effort foreground return.
+            }
+        }
+        uiHandler.post(() -> {
+            setUrlOverlayVisible(false);
+            enterImmersiveFullscreen();
+            if (fromJs) {
+                return;
+            }
+            if (webView != null && !mainFrameLoadError) {
+                webView.evaluateJavascript(
+                        "(function(){if(window.LaoAiStage&&typeof window.LaoAiStage.returnToOrb==='function'){window.LaoAiStage.returnToOrb(true);return 'ok';}if(window.LaoAiStage&&typeof window.LaoAiStage.showOrb==='function'){window.LaoAiStage.showOrb();return 'ok';}return 'fallback';})()",
+                        value -> {
+                            if (value == null || !value.contains("ok")) {
+                                navigateToRoute("/orb?device=1&stage=orb");
+                            }
+                        }
+                );
+            } else {
+                navigateToRoute("/orb?device=1&stage=orb");
+            }
+        });
+        return true;
+    }
+
+    private void showFallbackCardsInWebView() {
+        uiHandler.post(() -> {
+            if (webView != null && !mainFrameLoadError) {
+                webView.evaluateJavascript(
+                        "(function(){if(window.LaoAiStage&&typeof window.LaoAiStage.showCards==='function'){window.LaoAiStage.showCards();return 'ok';}return 'fallback';})()",
+                        value -> {
+                            if (value == null || !value.contains("ok")) {
+                                navigateToRoute("/orb?device=1&stage=cards");
+                            }
+                        }
+                );
+            } else {
+                navigateToRoute("/orb?device=1&stage=cards");
+            }
+        });
+    }
+
+    private String buildPhoneBoxConfigJson() {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("enabled", readPhoneBoxEnabled());
+            obj.put("package", readPhoneBoxPackage());
+            obj.put("activity", readPhoneBoxActivity());
+            obj.put("installed", isPhoneBoxInstalled());
+            obj.put("inStandby", inPhoneBoxStandby);
+        } catch (Throwable ignored) {
+            return "{\"enabled\":true,\"package\":\"net.oxog.phonebox.deskpanel\",\"activity\":\"\",\"installed\":false,\"inStandby\":false}";
+        }
+        return obj.toString();
+    }
+
+    static String withStageQuery(String url, String stage) {
+        if (url == null || stage == null || stage.length() == 0) {
+            return url;
+        }
+        String fragment = "";
+        int hashIdx = url.indexOf('#');
+        if (hashIdx >= 0) {
+            fragment = url.substring(hashIdx);
+            url = url.substring(0, hashIdx);
+        }
+        String lower = url.toLowerCase(Locale.US);
+        if (!lower.contains("stage=")) {
+            url = url + (url.contains("?") ? "&stage=" + stage : "?stage=" + stage);
+        }
+        return url + fragment;
     }
 
     static String normalizeServiceUrl(String raw) {
@@ -711,6 +1141,67 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean setWakePrefsJson(final String rawJson) {
             return persistWakePrefsJson(rawJson);
+        }
+
+        @JavascriptInterface
+        public boolean isPhoneBoxEnabled() {
+            return readPhoneBoxEnabled();
+        }
+
+        @JavascriptInterface
+        public boolean setPhoneBoxEnabled(final boolean enabled) {
+            return persistPhoneBoxEnabled(enabled);
+        }
+
+        @JavascriptInterface
+        public String getPhoneBoxPackage() {
+            return readPhoneBoxPackage();
+        }
+
+        @JavascriptInterface
+        public boolean setPhoneBoxPackage(final String rawPackage) {
+            return persistPhoneBoxPackage(rawPackage);
+        }
+
+        @JavascriptInterface
+        public String getPhoneBoxActivity() {
+            return readPhoneBoxActivity();
+        }
+
+        @JavascriptInterface
+        public boolean setPhoneBoxActivity(final String rawActivity) {
+            return persistPhoneBoxActivity(rawActivity);
+        }
+
+        @JavascriptInterface
+        public boolean setPhoneBoxConfig(final String rawPackage, final String rawActivity, final boolean enabled) {
+            boolean pkgOk = persistPhoneBoxPackage(rawPackage);
+            boolean actOk = persistPhoneBoxActivity(rawActivity);
+            if (!pkgOk || !actOk) {
+                return false;
+            }
+            persistPhoneBoxEnabled(enabled);
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getPhoneBoxConfigJson() {
+            return buildPhoneBoxConfigJson();
+        }
+
+        @JavascriptInterface
+        public boolean isPhoneBoxInstalled() {
+            return MainActivity.this.isPhoneBoxInstalled();
+        }
+
+        @JavascriptInterface
+        public boolean startPhoneBoxStandby() {
+            return MainActivity.this.startPhoneBoxStandby();
+        }
+
+        @JavascriptInterface
+        public boolean returnToOrb() {
+            return MainActivity.this.returnToOrbInternal(true);
         }
 
         @JavascriptInterface

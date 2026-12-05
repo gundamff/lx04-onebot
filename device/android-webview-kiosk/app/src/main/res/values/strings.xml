@@ -29,4 +29,7 @@
     <string name="load_error_body">请确认电脑端老爱桌面服务已启动，或点按下方「更改服务地址」填写电脑局域网地址。</string>
     <string name="btn_retry">重试连接</string>
     <string name="btn_open_shell_url_bar">更改服务地址</string>
+
+    <!-- Official PhoneBox standby integration -->
+    <string name="phonebox_fallback_toast">未检测到官方 PhoneBox，已降级为本机卡片待机</string>
 </resources>

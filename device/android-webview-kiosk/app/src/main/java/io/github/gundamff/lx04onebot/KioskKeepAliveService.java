@@ -45,6 +45,7 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_ACTIVITY_FOREGROUND = "io.github.gundamff.lx04onebot.ACTION_ACTIVITY_FOREGROUND";
     public static final String ACTION_ACTIVITY_BACKGROUND = "io.github.gundamff.lx04onebot.ACTION_ACTIVITY_BACKGROUND";
     public static final String ACTION_HEARTBEAT = "io.github.gundamff.lx04onebot.ACTION_HEARTBEAT";
+    public static final String ACTION_RETURN_TO_ORB = MainActivity.ACTION_RETURN_TO_ORB;
 
     private static final String REOPEN_PACKAGE = "io.github.gundamff.lx04onebot.reopen";
     private static final String REOPEN_RECEIVER = "io.github.gundamff.lx04onebot.reopen.WatchdogReceiver";
@@ -141,6 +142,13 @@ public class KioskKeepAliveService extends Service {
         return launch;
     }
 
+    private Intent buildReturnToOrbIntent() {
+        Intent launch = buildMainLaunchIntent();
+        launch.setAction(MainActivity.ACTION_RETURN_TO_ORB);
+        launch.putExtra(MainActivity.EXTRA_STAGE, "orb");
+        return launch;
+    }
+
     private void ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return;
@@ -168,7 +176,15 @@ public class KioskKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
-        if (ACTION_ACTIVITY_FOREGROUND.equals(action)) {
+        if (ACTION_RETURN_TO_ORB.equals(action)) {
+            stopOverlayAssertLoop();
+            hideReopenBubble();
+            try {
+                startActivity(buildReturnToOrbIntent());
+            } catch (Exception ignored) {
+                // Best-effort foreground return on voice wake.
+            }
+        } else if (ACTION_ACTIVITY_FOREGROUND.equals(action)) {
             mainFocused = true;
             stopOverlayAssertLoop();
             hideReopenBubble();

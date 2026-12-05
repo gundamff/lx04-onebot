@@ -1,6 +1,9 @@
-# 可选伴随屏的融合口径
+# 官方 PhoneBox 集成与伴随屏口径（老爱桌面）
 
-> **状态**：这是口径记录，**尚未在 LX04 实机验证 PhoneBox 或 DroidDeck-LX04**。本次只记录方案，不实装脚本、不升级 WebView、不安装 App、不改业务代码，也不在现阶段实现完整伴随屏。
+> **最新口径（WebView 138 升级后）**：
+> - 产品名 **「老爱桌面」**；**WebView 升至 138 后，默认待机目标 = 官方 PhoneBox 卡片（最终额度卡走 PhoneBox）**，**语音唤醒 = Aora / 黑白表情球**，**三种对话链路不变**。
+> - **可维护集成方式**：**不整仓合并 PhoneBox 源码、不提交 APK**；按 **阶段 A（WebView → 138）→ 阶段 B（用户态安装官方 PhoneBox APK，默认实机包名 `net.oxog.phonebox.deskpanel`，亦支持配置为 `com.ersinkoc.phonebox` 等其他构建包名）→ 阶段 C（老爱桌面壳待机态 `startPhoneBoxStandby` Intent 拉起 PhoneBox，唤醒态 `returnToOrb` 切回表情球）** 协同工作。
+> - **降级与红线**：WebView 未达标或未装 PhoneBox 时自动降级为本仓自带卡片待机（`#standbyHome`）；全程**不设默认 HOME、不装 Nabu、不改 app-op**。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md) 与 [`device/README.md`](../device/README.md)。
 
 要把社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT；最近一次调研时最新版本为 **v0.10.11**）和 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）都吸收进来：前者界面、版式和交互完成度更好，后者对这台机器的功能更全面。落地**不是把两个 App 缝成一个，也不整仓合并任何一方**，而是做成我们自己的伴随屏。
 
@@ -24,13 +27,15 @@
 - **WebView**：刷完先查实际版本。够 Chromium 83 就先不动系统；不够再升级，并作为 `lx04-flash` 的可选准备步骤，**不要写进 App**。改系统分区前先备份原包。
 - 社区流传的「改包名、用 testkey 重签、再补一个系统缺的类」等做法：**已有升级成功经验可参考**（常见是从 WebView 61 升到 138；官方下限仍是 83+，不必教条非 138）。已在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 增加**可选准备**文档/脚本 `docs/06-webview-upgrade-prep.md` + `scripts/06-webview-upgrade-prep.ps1`（默认只探测+备份，**不自动改分区**）。公开材料里最接近的是「小爱老师」文档（[docs.midrai.cn](https://docs.midrai.cn/)），但设备不同，**不要直接套用当保证成功**；必须先备份原包，只在底标为 LX04 的机器上由实机操作验证。PhoneBox 官方并不要求必须升到 WebView 138。
 
-### 2. 应用并存
+### 2. 应用并存与壳内切换（老爱桌面 × 官方 PhoneBox）
 
-- `lx04-onebot` 继续当 AI 交互终端（薄 WebView Kiosk 壳）。
-- 我们自己的伴随屏吸收两头的长处：观感学 PhoneBox，能力对齐 DroidDeck-LX04 里对这台机器更实用的部分。这些能力不塞进基础终端，继续用插件实现。
-- **短期**：刷完机后，PhoneBox 与 DroidDeck-LX04 都可作可选第三方 App 装着当参考。
-- 代码仓库保持独立，不把任何一方整仓合并进 `lx04-onebot`。
-- 小爱和米家是否保留，取决于刷机包，不是这两个第三方 App 或本仓库 App 能够保证的。
+- **老爱桌面（`lx04-onebot`）** 继续作为 AI 语音交互终端与薄 WebView 壳：
+  - **默认待机（WebView ≥ 138 且已装官方 PhoneBox APK）**：调用 `startPhoneBoxStandby()` 通过用户态 `Intent` 拉起官方 PhoneBox 卡片（**最终额度卡走 PhoneBox**）；
+  - **语音唤醒 / 返回入口**：调用 `returnToOrb()`（或 `ACTION_RETURN_TO_ORB`）切回 **老爱桌面** 的 Aora / 黑白表情球，三种对话链路不变；
+  - **降级兜底**：WebView 未达标或尚未安装 PhoneBox APK 时，自动降级为本仓自带卡片待机（`#standbyHome`）。
+- **包名可配置**：官方 PhoneBox APK 用户态安装后默认实机包名为 `net.oxog.phonebox.deskpanel`（部分构建可能为 `com.ersinkoc.phonebox`），均可在老爱桌面设置页或壳 Intent Extra 中配置 `phonebox_package` / `phonebox_activity`。
+- 代码仓库保持独立，**绝不把 PhoneBox 或 DroidDeck-LX04 整仓合并进 `lx04-onebot`，也不提交任何 APK**；DroidDeck-LX04 仍可作为按需参考。
+- **不设默认 HOME、不装 Nabu、不改 app-op**；小爱和米家是否保留取决于刷机包与系统基线。
 
 ### 3. 操作融合（工具链预留，尚未实现）
 

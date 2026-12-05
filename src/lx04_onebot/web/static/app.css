@@ -3661,6 +3661,27 @@ body.device-shell.standby-orb #tab-orb.tab-panel {
   background: #1d4ed8;
   border-color: #60a5fa;
 }
+.standby-actions-sub {
+  overflow: hidden;
+  width: 100%;
+}
+.standby-actions-sub button {
+  float: left;
+  width: 48%;
+  margin: 0 4% 0 0;
+  padding: 8px 6px;
+  font-size: 12px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.standby-actions-sub button:last-child {
+  margin-right: 0;
+}
+.phonebox-settings-box {
+  margin: 10px 0 12px 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
 .standby-hint {
   position: absolute;
   left: 16px;

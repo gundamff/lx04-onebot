@@ -21,6 +21,12 @@
 
     <queries>
         <package android:name="io.github.gundamff.lx04onebot.reopen" />
+        <package android:name="net.oxog.phonebox.deskpanel" />
+        <package android:name="com.ersinkoc.phonebox" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
