@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import platform
+import random
 import shutil
 import struct
 import subprocess
@@ -23,7 +24,12 @@ import pytest
 from lx04_onebot.asr.host_stt import (
     HostSttResult,
     apply_high_pass_pcm16_wav,
+    filter_zh_stt_text,
     inspect_wav_bytes,
+    is_high_zcr_noise_wav,
+    is_mostly_ascii_latin,
+    is_short_en_whitelist,
+    is_speech_like_wav,
     prepare_wav_for_stt,
     transcribe_wav_bytes,
 )
@@ -304,6 +310,14 @@ def test_android_wake_speech_helper_t18_fixes() -> None:
     assert "else{a.textContent='';a.setAttribute('hidden','');}" in src
     assert "postOrbStateAsync(" in src
 
+    # 4. High-ZCR noise rejected (zcrMean > 0.35 -> likelySpeech=false), never uploaded despite low VAD
+    assert "QUALITY_MAX_ZCR_MEAN = 0.35" in src
+    assert "activeZcr" in src
+    assert "rejectLowVadNoise" in src
+    assert "rejectLowPeakNonSpeech" in src
+    assert '"high_zcr_noise"' in src
+    assert 'postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", true, "stt_empty")' in src
+
 
 def test_host_stt_wav_validation_resampling_and_high_pass() -> None:
     """Validate WAV header checks, 48kHz->16kHz resampling, and 120Hz high-pass attenuation of 50Hz hum."""
@@ -345,7 +359,7 @@ def test_host_stt_wav_validation_resampling_and_high_pass() -> None:
 
 @pytest.mark.skipif(platform.system().lower() != "windows", reason="Windows SAPI STT matrix test")
 def test_windows_sapi_attenuated_stt_matrix(tmp_path: Path) -> None:
-    """Attenuated TTS matrix: 今天天气怎么样 / 现在几点了 / hi / 你好 all transcribe; silence stays empty."""
+    """Attenuated TTS matrix: 今天天气怎么样 / 现在几点了 / 你好 / ok transcribe; silence & high-ZCR noise stay empty."""
     from lx04_onebot.config import TTSConfig
     from lx04_onebot.tts.system_tts import SystemTTSProvider
 
@@ -369,7 +383,7 @@ def test_windows_sapi_attenuated_stt_matrix(tmp_path: Path) -> None:
             wf.writeframes(struct.pack(f"<{len(quiet)}h", *quiet))
         return buf.getvalue()
 
-    for phrase in ("今天天气怎么样", "现在几点了", "hi", "你好"):
+    for phrase in ("今天天气怎么样", "现在几点了", "你好", "ok"):
         attenuated_wav = asyncio.run(_synth(phrase))
         res = transcribe_wav_bytes(attenuated_wav)
         assert res.provider == "windows_sapi"
@@ -379,3 +393,169 @@ def test_windows_sapi_attenuated_stt_matrix(tmp_path: Path) -> None:
     sil = _make_pcm16_wav([0] * 16000, sample_rate=16000)
     sil_res = transcribe_wav_bytes(sil)
     assert sil_res.text.strip() == ""
+
+    # Quiet-room high-ZCR white noise (zcrMean~0.49, peak~110-140) must NEVER produce en-US hallucinations
+    rng = random.Random(20261205)
+    noise_samples = [max(-140, min(140, int(rng.gauss(0, 26)))) for _ in range(16000 * 3)]
+    noise_wav = _make_pcm16_wav(noise_samples, sample_rate=16000)
+    noise_res = transcribe_wav_bytes(noise_wav)
+    assert noise_res.text.strip() == ""
+    assert "high_zcr_noise_skip" in noise_res.detail
+
+
+def test_host_stt_rejects_high_zcr_noise_and_gates_en_us_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """High-ZCR noise skips boost/STT; en-US fallback only accepts short whitelist on speech-like audio."""
+    # 1. Text filter helpers
+    assert is_mostly_ascii_latin("And who should have more") is True
+    assert is_mostly_ascii_latin("And myaunt") is True
+    assert is_mostly_ascii_latin("今天天气怎么样") is False
+    assert is_mostly_ascii_latin("打开 DSH 酒馆") is False
+
+    assert is_short_en_whitelist("hi") is True
+    assert is_short_en_whitelist("Hello!") is True
+    assert is_short_en_whitelist("OK.") is True
+    assert is_short_en_whitelist("bye") is True
+    assert is_short_en_whitelist("And who should have more") is False
+    assert is_short_en_whitelist("And myaunt") is False
+
+    assert filter_zh_stt_text("And who should have more", culture="zh-CN") == ""
+    assert filter_zh_stt_text("And myaunt", culture="zh-CN") == ""
+    assert filter_zh_stt_text("hi", culture="zh-CN") == "hi"
+    assert filter_zh_stt_text("hello", culture="zh-CN") == "hello"
+    assert filter_zh_stt_text("OK", culture="zh-CN") == "OK"
+    assert filter_zh_stt_text("bye", culture="zh-CN") == "bye"
+    assert filter_zh_stt_text("今天天气怎么样", culture="zh-CN") == "今天天气怎么样"
+    assert filter_zh_stt_text("打开 DSH 酒馆", culture="zh-CN") == "打开 DSH 酒馆"
+
+    # 2. High-ZCR quiet-room noise clip (zcrMean ~0.49, peak ~120) must NOT be 80x boosted or sent to SAPI
+    rng = random.Random(7)
+    noise_samples = [max(-140, min(140, int(rng.gauss(0, 26)))) for _ in range(16000 * 2)]
+    noise_wav = _make_pcm16_wav(noise_samples, sample_rate=16000)
+    noise_info = inspect_wav_bytes(noise_wav, strict=True)
+    assert noise_info.zcr_mean > 0.35
+    assert is_high_zcr_noise_wav(noise_info) is True
+    assert is_speech_like_wav(noise_info) is False
+
+    _, _, noise_gain = prepare_wav_for_stt(noise_wav, pad_silence=False)
+    assert noise_gain == 1.0
+
+    # 3. Speech-like low-ZCR WAV: mocked SAPI en-US hallucination must be rejected, short whitelist accepted
+    speech_like_samples = (
+        [0] * 4000
+        + [int(300 * math.sin(2.0 * math.pi * 300.0 * i / 16000.0)) for i in range(8000)]
+        + [0] * 4000
+    )
+    speech_like_wav = _make_pcm16_wav(speech_like_samples, sample_rate=16000)
+    speech_info = inspect_wav_bytes(speech_like_wav, strict=True)
+    assert speech_info.zcr_mean < 0.35
+    assert is_speech_like_wav(speech_info) is True
+
+    monkeypatch.setattr("lx04_onebot.asr.host_stt.platform.system", lambda: "Windows")
+    monkeypatch.setenv("LX04_STT_PROVIDER", "windows_sapi")
+    monkeypatch.setenv("LX04_STT_CULTURE", "zh-CN")
+    monkeypatch.setenv("LX04_STT_FALLBACK_EN", "1")
+
+    # 3a. Noise clip never invokes _transcribe_windows_sapi at all
+    sapi_calls: list[str] = []
+
+    def _sapi_should_not_run(wav_path: Path, *, culture: str | None = None, fallback_en: bool = False, timeout: float = 20.0) -> HostSttResult:
+        sapi_calls.append(culture or "default")
+        return HostSttResult(text="And who should have more", provider="windows_sapi", elapsed_ms=5, detail=culture or "zh-CN")
+
+    monkeypatch.setattr("lx04_onebot.asr.host_stt._transcribe_windows_sapi", _sapi_should_not_run)
+    res_noise = transcribe_wav_bytes(noise_wav)
+    assert res_noise.text == ""
+    assert "high_zcr_noise_skip" in res_noise.detail
+    assert sapi_calls == []
+
+    # 3b. On speech-like WAV, zh-CN empty + en-US returns long hallucination -> rejected to empty!
+    sapi_calls.clear()
+
+    def _sapi_en_hallucination(wav_path: Path, *, culture: str | None = None, fallback_en: bool = False, timeout: float = 20.0) -> HostSttResult:
+        cult = culture or "zh-CN"
+        sapi_calls.append(cult)
+        if cult.lower().startswith("en"):
+            return HostSttResult(text="And who should have more", provider="windows_sapi", elapsed_ms=5, detail=cult)
+        return HostSttResult(text="", provider="windows_sapi", elapsed_ms=5, detail=cult)
+
+    monkeypatch.setattr("lx04_onebot.asr.host_stt._transcribe_windows_sapi", _sapi_en_hallucination)
+    res_halluc = transcribe_wav_bytes(speech_like_wav)
+    assert res_halluc.text == ""
+    assert "en_rejected" in res_halluc.detail
+    assert sapi_calls == ["zh-CN", "zh-CN", "en-US"]
+
+    # 3c. On speech-like WAV, zh-CN empty + en-US returns short whitelist "hi" -> accepted!
+    sapi_calls.clear()
+
+    def _sapi_en_hi(wav_path: Path, *, culture: str | None = None, fallback_en: bool = False, timeout: float = 20.0) -> HostSttResult:
+        cult = culture or "zh-CN"
+        sapi_calls.append(cult)
+        if cult.lower().startswith("en"):
+            return HostSttResult(text="hi", provider="windows_sapi", elapsed_ms=5, detail=cult)
+        return HostSttResult(text="", provider="windows_sapi", elapsed_ms=5, detail=cult)
+
+    monkeypatch.setattr("lx04_onebot.asr.host_stt._transcribe_windows_sapi", _sapi_en_hi)
+    res_hi = transcribe_wav_bytes(speech_like_wav)
+    assert res_hi.text == "hi"
+    assert "en_whitelist" in res_hi.detail
+
+    # 3d. On stationary non-speech hum (low ZCR but flat dynamics), en-US fallback must NOT even run
+    hum_samples = [int(300 * math.sin(2.0 * math.pi * 60.0 * i / 16000.0)) for i in range(16000)]
+    hum_wav = _make_pcm16_wav(hum_samples, sample_rate=16000)
+    assert is_speech_like_wav(inspect_wav_bytes(hum_wav, strict=True)) is False
+    sapi_calls.clear()
+    res_hum = transcribe_wav_bytes(hum_wav)
+    assert res_hum.text == ""
+    assert sapi_calls == ["zh-CN", "zh-CN"]
+
+
+def test_runtime_audio_turn_rejects_ascii_latin_hallucinations_but_allows_whitelist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """runtime.run_audio_turn treats non-whitelist mostly-ASCII Latin as stt_empty on zh-CN path without calling OneBot."""
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=tmp_path / "config.local.toml",
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+        asr_debug_dir=tmp_path / "asr_debug",
+    )
+    runtime.config = replace(
+        runtime.config,
+        onebot=replace(runtime.config.onebot, mode="mock"),
+        tts=replace(runtime.config.tts, provider="wav_fallback", output_dir=str(tmp_path / "audio"), play_audio=False),
+    )
+    monkeypatch.setenv("LX04_STT_CULTURE", "zh-CN")
+    wav = _make_pcm16_wav([0, 320, -320, 0] * 1000, sample_rate=16000)
+
+    try:
+        # Hallucinated English phrases must NOT reach OneBot and must clear captions / return stt_empty
+        for bad_text in ("And who should have more", "And myaunt", "What do you mean"):
+            monkeypatch.setattr(
+                "lx04_onebot.web.runtime.transcribe_wav_bytes",
+                lambda _wav, t=bad_text: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN+hp120"),
+            )
+            res = runtime.run_audio_turn(wav, play_on_host_speaker=False)
+            assert res["handled"] is False
+            assert res["reply_source"] == "stt_empty"
+            assert res["user_text"] == ""
+            assert res["reply_text"] == "没听清，请再说一次"
+            assert res["orb_state"] == "error"
+            snap = runtime.get_orb_snapshot()
+            assert snap["caption_user"] == ""
+            assert snap["caption_ai"] == "没听清，请再说一次"
+            assert snap["last_turn_source"] == "stt_empty"
+            assert snap["history"] == []
+
+        # Short English whitelist (hi/hello/ok/bye) and Chinese phrases still work normally
+        for good_text in ("hi", "hello", "ok", "bye", "今天天气怎么样"):
+            monkeypatch.setattr(
+                "lx04_onebot.web.runtime.transcribe_wav_bytes",
+                lambda _wav, t=good_text: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN"),
+            )
+            res = runtime.run_audio_turn(wav, play_on_host_speaker=False)
+            assert res["handled"] is True
+            assert res["user_text"] == good_text
+    finally:
+        runtime.close()

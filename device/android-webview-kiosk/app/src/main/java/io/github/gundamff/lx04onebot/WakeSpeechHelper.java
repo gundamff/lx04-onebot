@@ -70,6 +70,10 @@ public final class WakeSpeechHelper {
     private static final int VAD_INSTANT_PEAK_START = 180;
     private static final int FALLBACK_UPLOAD_MIN_PEAK = 80;
     private static final int FALLBACK_UPLOAD_SOFT_PEAK = 55;
+    static final double QUALITY_MAX_ZCR_MEAN = 0.35;
+    static final double QUALITY_MIN_ZCR_STD = 0.030;
+    static final double QUALITY_MIN_DYN_RANGE = 2.2;
+    private static final int NON_SPEECH_REJECT_PEAK_CEIL = 600;
     private static final long DUPLICATE_WAKE_DEBOUNCE_MS = 700L;
     private static final long SR_READY_TIMEOUT_MS = 1500L;
 
@@ -615,7 +619,7 @@ public final class WakeSpeechHelper {
                             + " avgRms=" + Math.round(avgRms)
                             + " pcmBytes=" + chosenPcm.length);
                     eval(webView, uiHandler, "error", "没听清，请再说一次", "");
-                    postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", false, "stt_empty");
+                    postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", true, "stt_empty");
                     return;
                 }
 
@@ -633,10 +637,33 @@ public final class WakeSpeechHelper {
                         + " peak=" + quality.peak
                         + " rms=" + Math.round(quality.rms)
                         + " zcrMean=" + String.format(Locale.US, "%.4f", quality.zcrMean)
+                        + " activeZcr=" + String.format(Locale.US, "%.4f", quality.activeZcr)
                         + " zcrStd=" + String.format(Locale.US, "%.4f", quality.zcrStd)
                         + " dynRange=" + String.format(Locale.US, "%.2f", quality.rmsDynamicRange));
 
-                // Avoid over-amplifying tonal hum or stationary noise; still upload for host debug capture.
+                boolean highZcrNoise = (quality.activeZcr > QUALITY_MAX_ZCR_MEAN)
+                        || (quality.zcrMean > QUALITY_MAX_ZCR_MEAN && !quality.likelySpeech);
+                boolean rejectLowVadNoise = !speechStarted && (!quality.likelySpeech || highZcrNoise);
+                boolean rejectLowPeakNonSpeech = !quality.likelySpeech && peakAbs < NON_SPEECH_REJECT_PEAK_CEIL;
+                if (rejectLowVadNoise || rejectLowPeakNonSpeech) {
+                    activeSession = false;
+                    String abortWhy = highZcrNoise ? "high_zcr_noise" : "non_speech_low_peak";
+                    Log.i(TAG, "AudioRecord abort no audible speech detected reason=" + abortWhy
+                            + " speechStarted=" + speechStarted
+                            + " likelySpeech=" + quality.likelySpeech
+                            + " zcrMean=" + String.format(Locale.US, "%.4f", quality.zcrMean)
+                            + " activeZcr=" + String.format(Locale.US, "%.4f", quality.activeZcr)
+                            + " minRms=" + Math.round(finalMinRms)
+                            + " threshold=" + Math.round(lastThreshold)
+                            + " peak=" + peakAbs
+                            + " avgRms=" + Math.round(avgRms)
+                            + " pcmBytes=" + chosenPcm.length);
+                    eval(webView, uiHandler, "error", "没听清，请再说一次", "");
+                    postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", true, "stt_empty");
+                    return;
+                }
+
+                // Avoid over-amplifying tonal hum or stationary noise.
                 double appliedGain = quality.likelySpeech
                         ? normalizeQuietPcm16InPlace(chosenPcm)
                         : normalizeQuietPcm16InPlace(chosenPcm, 6.0, 6000.0);
@@ -684,31 +711,34 @@ public final class WakeSpeechHelper {
         }, "lx04-wake-audio-" + mySession).start();
     }
 
-    private static final class SpeechQuality {
+    static final class SpeechQuality {
         final boolean likelySpeech;
         final int peak;
         final double rms;
         final double zcrMean;
+        final double activeZcr;
         final double zcrStd;
         final double rmsDynamicRange;
 
-        SpeechQuality(boolean likelySpeech, int peak, double rms, double zcrMean, double zcrStd, double rmsDynamicRange) {
+        SpeechQuality(boolean likelySpeech, int peak, double rms, double zcrMean, double activeZcr, double zcrStd, double rmsDynamicRange) {
             this.likelySpeech = likelySpeech;
             this.peak = peak;
             this.rms = rms;
             this.zcrMean = zcrMean;
+            this.activeZcr = activeZcr;
             this.zcrStd = zcrStd;
             this.rmsDynamicRange = rmsDynamicRange;
         }
     }
 
     /**
-     * Lightweight speech-vs-noise heuristic: real speech alternates voiced/unvoiced segments
-     * (higher ZCR variance and RMS dynamic range) unlike constant hum or stationary hiss.
+     * Lightweight speech-vs-noise heuristic: real speech has low voiced ZCR and alternates
+     * voiced/unvoiced segments (ZCR variance / RMS dynamic range), whereas quiet-room hiss/white noise
+     * exhibits high ZCR (zcrMean > 0.35) and flat dynamics.
      */
     static SpeechQuality analyzeSpeechQuality(byte[] pcm, int sampleRate) {
         if (pcm == null || pcm.length < 64) {
-            return new SpeechQuality(false, 0, 0.0, 0.0, 0.0, 1.0);
+            return new SpeechQuality(false, 0, 0.0, 0.0, 0.0, 0.0, 1.0);
         }
         int totalSamples = pcm.length / 2;
         long sum = 0L;
@@ -721,7 +751,7 @@ public final class WakeSpeechHelper {
         int subLen = Math.max(80, sampleRate / 50); // 20ms subframes
         int numSubs = totalSamples / subLen;
         if (numSubs < 2) {
-            return new SpeechQuality(true, 0, 0.0, 0.0, 0.0, 1.0);
+            return new SpeechQuality(false, 0, 0.0, 0.0, 0.0, 0.0, 1.0);
         }
 
         double[] subRms = new double[numSubs];
@@ -752,8 +782,17 @@ public final class WakeSpeechHelper {
 
         double rms = Math.sqrt((double) totalSq / totalSamples);
         double zcrMean = 0.0;
-        for (double z : subZcr) zcrMean += z;
+        double energySum = 0.0;
+        double weightedZcrSum = 0.0;
+        for (int f = 0; f < numSubs; f++) {
+            double z = subZcr[f];
+            double e = subRms[f] * subRms[f];
+            zcrMean += z;
+            energySum += e;
+            weightedZcrSum += e * z;
+        }
         zcrMean /= numSubs;
+        double activeZcr = energySum > 0.0 ? (weightedZcrSum / energySum) : zcrMean;
         double zcrVar = 0.0;
         for (double z : subZcr) {
             double d = z - zcrMean;
@@ -767,8 +806,12 @@ public final class WakeSpeechHelper {
         double p95 = sortedRms[Math.min(numSubs - 1, (int) (numSubs * 0.95))];
         double dynRange = p95 / Math.max(1.0, p20);
 
-        boolean likelySpeech = (zcrStd >= 0.015) || (dynRange >= 2.2);
-        return new SpeechQuality(likelySpeech, peak, rms, zcrMean, zcrStd, dynRange);
+        boolean highZcrNoise = (activeZcr > QUALITY_MAX_ZCR_MEAN)
+                || (zcrMean > QUALITY_MAX_ZCR_MEAN
+                && !(activeZcr <= 0.25 && dynRange >= 3.5 && peak >= 250));
+        boolean likelySpeech = !highZcrNoise
+                && ((zcrStd >= QUALITY_MIN_ZCR_STD) || (dynRange >= QUALITY_MIN_DYN_RANGE));
+        return new SpeechQuality(likelySpeech, peak, rms, zcrMean, activeZcr, zcrStd, dynRange);
     }
 
     static byte[] resamplePcm16Mono(byte[] pcm, int srcRate, int dstRate) {

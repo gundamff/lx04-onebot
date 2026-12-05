@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import platform
+import re
 import shlex
 import struct
 import subprocess
@@ -34,6 +35,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 TARGET_SAMPLE_RATE = 16000
+MAX_SPEECH_ZCR_MEAN = 0.35
+MIN_SPEECH_ZCR_STD = 0.030
+MIN_SPEECH_DYN_RANGE = 2.0
+SHORT_EN_WHITELIST: frozenset[str] = frozenset({"hi", "hello", "ok", "okay", "bye"})
+_PUNCT_EDGE_RE = re.compile(r"^[\s.,!?;:\"'`~()\[\]{}。，！？；：“”‘’、]+|[\s.,!?;:\"'`~()\[\]{}。，！？；：“”‘’、]+$")
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,65 @@ class WavInfo:
     peak: int
     rms: float
     dc_offset: int
+    zcr_mean: float = 0.0
+    active_zcr: float = 0.0
+    zcr_std: float = 0.0
+    rms_dynamic_range: float = 1.0
+
+
+def is_short_en_whitelist(text: str) -> bool:
+    """Return True only for exact short English greeting/ack tokens (hi/hello/ok/bye)."""
+    cleaned = _PUNCT_EDGE_RE.sub("", (text or "").strip()).lower()
+    return bool(cleaned) and cleaned in SHORT_EN_WHITELIST
+
+
+def is_mostly_ascii_latin(text: str) -> bool:
+    """Return True when transcript is predominantly ASCII Latin without meaningful CJK."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    cjk_count = sum(1 for ch in cleaned if "\u4e00" <= ch <= "\u9fff")
+    latin_count = sum(1 for ch in cleaned if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
+    if latin_count == 0:
+        return False
+    if cjk_count == 0:
+        return True
+    return (latin_count / float(latin_count + cjk_count)) > 0.85 and cjk_count <= 1 and latin_count >= 10
+
+
+def filter_zh_stt_text(text: str, *, culture: str = "zh-CN") -> str:
+    """Reject non-whitelisted mostly-ASCII Latin hallucinations on zh-* device paths."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    cult = (culture or "zh-CN").strip().lower()
+    if cult.startswith("zh") and is_mostly_ascii_latin(cleaned) and not is_short_en_whitelist(cleaned):
+        return ""
+    return cleaned
+
+
+def is_high_zcr_noise_wav(info: WavInfo) -> bool:
+    """Return True when WAV ZCR metrics indicate high-frequency/quiet-room white noise rather than speech."""
+    if info.active_zcr > MAX_SPEECH_ZCR_MEAN:
+        return True
+    if info.zcr_mean > MAX_SPEECH_ZCR_MEAN:
+        # Only exempt short voiced speech surrounded by noisy silence when active frames are clearly low-ZCR voiced.
+        voiced_in_silence = (
+            info.active_zcr <= 0.25
+            and info.rms_dynamic_range >= 3.5
+            and info.peak >= 250
+        )
+        return not voiced_in_silence
+    return False
+
+
+def is_speech_like_wav(info: WavInfo) -> bool:
+    """Return True when WAV amplitude and ZCR/dynamic-range metrics resemble speech (safe for STT/fallback)."""
+    if info.peak < 40:
+        return False
+    if is_high_zcr_noise_wav(info):
+        return False
+    return (info.zcr_std >= MIN_SPEECH_ZCR_STD) or (info.rms_dynamic_range >= MIN_SPEECH_DYN_RANGE)
 
 
 @dataclass(frozen=True)
@@ -94,17 +159,65 @@ def inspect_wav_bytes(wav_bytes: bytes, *, strict: bool = True) -> WavInfo:
     dc_offset = 0
     peak = 0
     rms = 0.0
+    zcr_mean = 0.0
+    active_zcr = 0.0
+    zcr_std = 0.0
+    rms_dynamic_range = 1.0
     if sample_count > 0 and sampwidth == 2:
         samples = struct.unpack(f"<{sample_count}h", raw_frames[: sample_count * 2])
         dc_offset = sum(samples) // sample_count
+        centered = [s - dc_offset for s in samples]
         sq_sum = 0
-        for s in samples:
-            c = s - dc_offset
+        for c in centered:
             a = -c if c < 0 else c
             if a > peak:
                 peak = a
             sq_sum += c * c
         rms = math.sqrt(sq_sum / float(sample_count))
+
+        sub_len = max(80, framerate // 50) if framerate > 0 else 320
+        num_subs = sample_count // sub_len
+        if num_subs >= 2:
+            sub_rms: list[float] = []
+            sub_zcr: list[float] = []
+            denom_zc = float(max(1, sub_len - 1))
+            for f in range(num_subs):
+                start = f * sub_len
+                end = start + sub_len
+                sub_sq = 0
+                zc = 0
+                prev = centered[start]
+                sub_sq += prev * prev
+                for j in range(start + 1, end):
+                    cur = centered[j]
+                    sub_sq += cur * cur
+                    if (cur >= 0 and prev < 0) or (cur < 0 and prev >= 0):
+                        zc += 1
+                    prev = cur
+                sub_rms.append(math.sqrt(sub_sq / float(sub_len)))
+                sub_zcr.append(zc / denom_zc)
+
+            zcr_mean = sum(sub_zcr) / float(num_subs)
+            zcr_var = sum((z - zcr_mean) ** 2 for z in sub_zcr) / float(num_subs)
+            zcr_std = math.sqrt(zcr_var)
+            energy_sum = sum(r * r for r in sub_rms)
+            if energy_sum > 0.0:
+                active_zcr = sum((r * r) * z for r, z in zip(sub_rms, sub_zcr)) / energy_sum
+            else:
+                active_zcr = zcr_mean
+            sorted_rms = sorted(sub_rms)
+            p20 = sorted_rms[min(num_subs - 1, int(num_subs * 0.20))]
+            p95 = sorted_rms[min(num_subs - 1, int(num_subs * 0.95))]
+            rms_dynamic_range = p95 / max(1.0, p20)
+        elif sample_count >= 2:
+            zc = 0
+            prev = centered[0]
+            for cur in centered[1:]:
+                if (cur >= 0 and prev < 0) or (cur < 0 and prev >= 0):
+                    zc += 1
+                prev = cur
+            zcr_mean = zc / float(sample_count - 1)
+            active_zcr = zcr_mean
 
     duration_ms = int(round((nframes * 1000.0) / framerate)) if framerate > 0 else 0
     info = WavInfo(
@@ -117,9 +230,13 @@ def inspect_wav_bytes(wav_bytes: bytes, *, strict: bool = True) -> WavInfo:
         peak=peak,
         rms=rms,
         dc_offset=dc_offset,
+        zcr_mean=zcr_mean,
+        active_zcr=active_zcr,
+        zcr_std=zcr_std,
+        rms_dynamic_range=rms_dynamic_range,
     )
     logger.info(
-        "WAV inspected: ch=%d sw=%d sr=%d frames=%d dur_ms=%d peak=%d rms=%.1f dc=%d",
+        "WAV inspected: ch=%d sw=%d sr=%d frames=%d dur_ms=%d peak=%d rms=%.1f dc=%d zcr=%.3f active_zcr=%.3f zcr_std=%.3f dyn=%.2f",
         info.nchannels,
         info.sampwidth,
         info.framerate,
@@ -128,6 +245,10 @@ def inspect_wav_bytes(wav_bytes: bytes, *, strict: bool = True) -> WavInfo:
         info.peak,
         info.rms,
         info.dc_offset,
+        info.zcr_mean,
+        info.active_zcr,
+        info.zcr_std,
+        info.rms_dynamic_range,
     )
     return info
 
@@ -304,7 +425,7 @@ def prepare_wav_for_stt(
             peak = a
 
     gain = 1.0
-    if 40 <= peak < 6000:
+    if 40 <= peak < 6000 and not is_high_zcr_noise_wav(info):
         candidate = min(80.0, 18000.0 / float(peak))
         if candidate > 1.05:
             gain = candidate
@@ -407,7 +528,6 @@ def _transcribe_windows_sapi(
     primary_culture = (culture or os.environ.get("LX04_STT_CULTURE", "zh-CN")).strip() or "zh-CN"
     wav_escaped = str(wav_path).replace("'", "''")
     culture_escaped = primary_culture.replace("'", "''")
-    try_en_flag = "$true" if fallback_en else "$false"
     ps_script = (
         "$ErrorActionPreference = 'Stop'; "
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -435,10 +555,6 @@ def _transcribe_windows_sapi(
         "$first = $recognizers | Where-Object { $_.Culture.Name -ieq $wanted } | Select-Object -First 1; "
         "if (-not $first) { $wanted = ($recognizers | Select-Object -First 1).Culture.Name; } "
         "$txt = Invoke-SapiPass $wanted $file; "
-        f"if (-not $txt -and {try_en_flag} -and ($wanted -notlike 'en-*')) {{ "
-        "  $enRec = $recognizers | Where-Object { $_.Culture.Name -like 'en-*' } | Select-Object -First 1; "
-        "  if ($enRec) { $txt = Invoke-SapiPass $enRec.Culture.Name $file; } "
-        "} "
         "Write-Output $txt;"
     )
     proc = subprocess.run(
@@ -452,12 +568,26 @@ def _transcribe_windows_sapi(
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
         raise RuntimeError(f"Windows SAPI STT failed: {err}")
+    text = proc.stdout.strip()
+    detail = primary_culture
+
+    # Strictly gated optional en-US fallback: only accept exact short English whitelist tokens.
+    if not text and fallback_en and not primary_culture.lower().startswith("en"):
+        en_res = _transcribe_windows_sapi(wav_path, culture="en-US", fallback_en=False, timeout=timeout)
+        candidate = en_res.text.strip()
+        if candidate and is_short_en_whitelist(candidate):
+            text = candidate
+            detail = f"{primary_culture}+en_whitelist"
+        elif candidate:
+            logger.info("Rejected non-whitelist en-US SAPI fallback candidate: %r", candidate)
+            detail = f"{primary_culture}+en_rejected"
+
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     return HostSttResult(
-        text=proc.stdout.strip(),
+        text=text,
         provider="windows_sapi",
         elapsed_ms=elapsed_ms,
-        detail=primary_culture,
+        detail=detail,
     )
 
 
@@ -548,7 +678,9 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
             )
 
         if provider in {"auto", "windows_sapi"} and platform.system().lower() == "windows":
-            # Avoid burning SAPI CPU on completely silent buffers.
+            primary_culture = os.environ.get("LX04_STT_CULTURE", "zh-CN").strip() or "zh-CN"
+
+            # Avoid burning SAPI CPU or hallucinating on silent or high-ZCR noise buffers.
             if info.peak < 20:
                 return HostSttResult(
                     text="",
@@ -558,11 +690,28 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                     wav_info=info,
                     gain=gain,
                 )
-
-            res1 = _transcribe_windows_sapi(tmp_path, fallback_en=False)
-            if res1.text.strip():
+            if is_high_zcr_noise_wav(info):
+                logger.info(
+                    "Skipping Windows SAPI on high-ZCR noise WAV: peak=%d zcr=%.3f active_zcr=%.3f dyn=%.2f",
+                    info.peak,
+                    info.zcr_mean,
+                    info.active_zcr,
+                    info.rms_dynamic_range,
+                )
                 return HostSttResult(
-                    text=res1.text.strip(),
+                    text="",
+                    provider="windows_sapi",
+                    elapsed_ms=0,
+                    detail=f"high_zcr_noise_skip:zcr={info.zcr_mean:.3f}",
+                    wav_info=info,
+                    gain=gain,
+                )
+
+            res1 = _transcribe_windows_sapi(tmp_path, culture=primary_culture, fallback_en=False)
+            text1 = filter_zh_stt_text(res1.text, culture=primary_culture)
+            if text1:
+                return HostSttResult(
+                    text=text1,
                     provider=res1.provider,
                     elapsed_ms=res1.elapsed_ms,
                     detail=res1.detail,
@@ -571,17 +720,64 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                     second_pass=False,
                 )
 
-            # Second pass: mild 120Hz high-pass filter (+ optional en-US fallback for short English words like "hi").
+            # Second pass: mild 120Hz high-pass filter in primary culture first (no blind en-US fallback).
             hp_wav = apply_high_pass_pcm16_wav(prepared_wav, cutoff_hz=120.0)
             with tempfile.NamedTemporaryFile(prefix="lx04_asr_hp_", suffix=".wav", delete=False) as tf2:
                 tf2.write(hp_wav)
                 hp_path = Path(tf2.name)
+            res2 = _transcribe_windows_sapi(hp_path, culture=primary_culture, fallback_en=False)
+            total_ms = res1.elapsed_ms + res2.elapsed_ms
+            text2 = filter_zh_stt_text(res2.text, culture=primary_culture)
+            if text2:
+                return HostSttResult(
+                    text=text2,
+                    provider=res2.provider,
+                    elapsed_ms=total_ms,
+                    detail=f"{res2.detail}+hp120",
+                    wav_info=info,
+                    gain=gain,
+                    second_pass=True,
+                )
+
+            # Strictly gated en-US fallback: ONLY when zh-CN returned empty, audio metrics look like speech
+            # (low ZCR + speech dynamics), and the en-US candidate is an exact short whitelist word (hi/hello/ok/bye).
             allow_en = os.environ.get("LX04_STT_FALLBACK_EN", "1").strip().lower() not in {"0", "false", "no"}
-            res2 = _transcribe_windows_sapi(hp_path, fallback_en=allow_en)
+            if allow_en and not primary_culture.lower().startswith("en") and is_speech_like_wav(info):
+                res_en = _transcribe_windows_sapi(hp_path, culture="en-US", fallback_en=False)
+                total_ms += res_en.elapsed_ms
+                en_candidate = res_en.text.strip()
+                if en_candidate and is_short_en_whitelist(en_candidate):
+                    return HostSttResult(
+                        text=en_candidate,
+                        provider=res_en.provider,
+                        elapsed_ms=total_ms,
+                        detail=f"{primary_culture}+hp120+en_whitelist",
+                        wav_info=info,
+                        gain=gain,
+                        second_pass=True,
+                    )
+                if en_candidate:
+                    logger.info(
+                        "Rejected non-whitelist en-US STT fallback: %r (zcr=%.3f active_zcr=%.3f peak=%d)",
+                        en_candidate,
+                        info.zcr_mean,
+                        info.active_zcr,
+                        info.peak,
+                    )
+                    return HostSttResult(
+                        text="",
+                        provider=res_en.provider,
+                        elapsed_ms=total_ms,
+                        detail=f"{primary_culture}+hp120+en_rejected",
+                        wav_info=info,
+                        gain=gain,
+                        second_pass=True,
+                    )
+
             return HostSttResult(
-                text=res2.text.strip(),
+                text="",
                 provider=res2.provider,
-                elapsed_ms=res1.elapsed_ms + res2.elapsed_ms,
+                elapsed_ms=total_ms,
                 detail=f"{res2.detail}+hp120",
                 wav_info=info,
                 gain=gain,

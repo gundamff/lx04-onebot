@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot import __version__
-from lx04_onebot.asr import inspect_wav_bytes, save_asr_debug_wav, transcribe_wav_bytes
+from lx04_onebot.asr import (
+    filter_zh_stt_text,
+    inspect_wav_bytes,
+    save_asr_debug_wav,
+    transcribe_wav_bytes,
+)
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
     AppConfig,
@@ -942,10 +947,14 @@ class PreviewRuntime:
         saved_path = save_asr_debug_wav(wav_bytes, self.asr_debug_dir, info=wav_info)
 
         stt = transcribe_wav_bytes(wav_bytes)
-        recognized = stt.text.strip()
+        raw_recognized = stt.text.strip()
+        stt_culture = os.environ.get("LX04_STT_CULTURE", "zh-CN").strip() or "zh-CN"
+        recognized = filter_zh_stt_text(raw_recognized, culture=stt_culture)
+        rejected_latin = raw_recognized if (raw_recognized and not recognized) else ""
         effective_info = stt.wav_info or wav_info
         peak_val = effective_info.peak if effective_info else -1
         rms_val = round(effective_info.rms, 1) if effective_info else -1.0
+        zcr_val = round(effective_info.zcr_mean, 3) if effective_info else -1.0
         sr_val = effective_info.framerate if effective_info else -1
         ch_val = effective_info.nchannels if effective_info else -1
         sw_val = effective_info.sampwidth if effective_info else -1
@@ -954,10 +963,12 @@ class PreviewRuntime:
 
         stt_log_line = (
             f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} "
-            f"peak={peak_val} rms={rms_val} sr={sr_val} ch={ch_val} sw={sw_val} "
+            f"peak={peak_val} rms={rms_val} zcr={zcr_val} sr={sr_val} ch={ch_val} sw={sw_val} "
             f"dur_ms={dur_val} gain={stt.gain:.1f}x p2={int(stt.second_pass)} "
-            f"saved={saved_rel} text={recognized!r}"
+            f"detail={stt.detail or '-'} saved={saved_rel} text={recognized!r}"
         )
+        if rejected_latin:
+            stt_log_line += f" rejected_latin={rejected_latin!r}"
         self._log("INFO", stt_log_line)
         logger.info("%s", stt_log_line)
         print(stt_log_line, flush=True)
