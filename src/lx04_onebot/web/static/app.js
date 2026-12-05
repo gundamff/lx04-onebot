@@ -912,7 +912,7 @@
       };
     },
     setExternalLevel: function (level) {
-      if (state.orbState !== "listening" && state.orbState !== "speaking") return;
+      if (state.orbState !== "listening" && state.orbState !== "speaking" && state.orbState !== "thinking") return;
       if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "mic") return;
       waveEngine.externalLevel = Math.max(0, Math.min(1, Number(level) || 0));
       waveEngine.externalUpdatedAt = Date.now();

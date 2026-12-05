@@ -81,6 +81,9 @@ public final class WakeSpeechHelper {
     private static MediaPlayer activePlayer;
     private static Runnable pendingWatchdog;
     private static volatile boolean activeSession = false;
+    private static volatile boolean levelMeterActive = false;
+    private static Thread levelMeterThread = null;
+    private static AudioRecord levelMeterRecord = null;
     private static volatile int sessionSeq = 0;
     private static long lastStartAtMs = 0L;
 
@@ -123,6 +126,7 @@ public final class WakeSpeechHelper {
         sessionSeq++;
         activeSession = false;
         pendingWatchdog = null;
+        stopLevelMeterOnly();
         stopRecognizerLocked();
         stopPlayerLocked();
     }
@@ -138,6 +142,84 @@ public final class WakeSpeechHelper {
             final String subtitle
     ) {
         eval(webView, uiHandler, state, subtitle, "");
+    }
+
+
+    /**
+     * Path B listen-only AudioRecord: push live RMS to the orb left bars without ASR upload.
+     * Safe alongside official cloud ASR (no SpeechRecognizer / no host STT).
+     */
+    public static synchronized void startLevelMeterOnly(
+            final MainActivity activity,
+            final WebView webView,
+            final Handler uiHandler
+    ) {
+        stopLevelMeterOnly();
+        levelMeterActive = true;
+        levelMeterThread = new Thread(() -> {
+            AudioRecord rec = null;
+            try {
+                Log.i(TAG, "level_meter start (official_intercept listen-only)");
+                rec = openAudioRecordWithRetry(sessionSeq);
+                if (rec == null) {
+                    Log.e(TAG, "level_meter AudioRecord unavailable");
+                    return;
+                }
+                levelMeterRecord = rec;
+                // Avoid getBufferSizeInFrames (API 23+); LX04 WebView stack is older.
+                short[] buf = new short[2048];
+                double noiseFloor = 40.0;
+                int calib = 0;
+                while (levelMeterActive) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n <= 0) {
+                        try { Thread.sleep(10); } catch (InterruptedException ie) { break; }
+                        continue;
+                    }
+                    double sq = 0.0;
+                    for (int i = 0; i < n; i++) {
+                        double s = buf[i];
+                        sq += s * s;
+                    }
+                    double rms = Math.sqrt(sq / n);
+                    if (calib < 8) {
+                        noiseFloor = Math.min(noiseFloor, Math.max(8.0, rms));
+                        calib++;
+                    }
+                    double denom = Math.max(80.0, 900.0 - noiseFloor);
+                    float lvl = (float) Math.max(0.0, Math.min(1.0, (rms - noiseFloor * 0.6) / denom));
+                    if (lvl < 0.03f) lvl = 0f;
+                    updateWaveLevel(webView, uiHandler, lvl);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "level_meter failed", t);
+            } finally {
+                try {
+                    if (rec != null) {
+                        try { rec.stop(); } catch (Throwable ignored) {}
+                        try { rec.release(); } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
+                if (levelMeterRecord == rec) levelMeterRecord = null;
+                Log.i(TAG, "level_meter stopped");
+            }
+        }, "lx04-level-meter");
+        levelMeterThread.start();
+    }
+
+    public static synchronized void stopLevelMeterOnly() {
+        levelMeterActive = false;
+        AudioRecord rec = levelMeterRecord;
+        levelMeterRecord = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (Throwable ignored) {}
+            try { rec.release(); } catch (Throwable ignored) {}
+        }
+        Thread t = levelMeterThread;
+        levelMeterThread = null;
+        if (t != null) {
+            try { t.interrupt(); } catch (Throwable ignored) {}
+        }
     }
 
     /**
@@ -1026,12 +1108,19 @@ public final class WakeSpeechHelper {
     private static void updateWaveLevel(WebView webView, Handler uiHandler, final float lvl) {
         uiHandler.post(() -> {
             if (webView == null) return;
+            // Drive Lx04OrbWave with a real 0..1 level — never decorative Math.random.
             webView.evaluateJavascript(
-                    "(function(){var w=document.getElementById('orbFallbackWave');if(!w)return;"
-                            + "w.classList.remove('is-quiet');w.dataset.waveActive='true';w.dataset.waveSource='mic';"
+                    "(function(){try{"
+                            + "if(window.Lx04OrbWave&&typeof Lx04OrbWave.setExternalLevel==='function'){"
+                            + "Lx04OrbWave.setExternalLevel(" + lvl + ");return;}"
+                            + "var w=document.getElementById('orbFallbackWave');if(!w)return;"
+                            + "w.classList.remove('is-quiet');w.dataset.waveActive='true';w.dataset.waveSource='external';"
                             + "var bars=w.querySelectorAll('.fallback-wave-bar');"
-                            + "for(var i=0;i<bars.length;i++){bars[i].style.transform='scaleY('+"
-                            + "Math.max(0.2,(" + lvl + "+Math.random()*0.35)).toFixed(2)+')';}})();",
+                            + "var v=Math.max(0,Math.min(1," + lvl + "));"
+                            + "for(var i=0;i<bars.length;i++){"
+                            + "var h=(0.18+0.82*v)*(i===2?1: (i===1||i===3?0.75:0.55));"
+                            + "bars[i].style.transform='scaleY('+h.toFixed(2)+')';"
+                            + "}})();",
                     null);
         });
     }

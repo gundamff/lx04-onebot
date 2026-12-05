@@ -224,6 +224,9 @@ public class MainActivity extends Activity {
         } else if (wantOrb && !prewarmOnly && (officialIntercept || wantPlayTts)) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate asr_mode=official_intercept -> skip WakeSpeechHelper");
             WakeSpeechHelper.stop(this);
+            if (officialIntercept && !wantPlayTts) {
+                WakeSpeechHelper.startLevelMeterOnly(this, webView, uiHandler);
+            }
             if (initialTtsUrl != null && !initialTtsUrl.trim().isEmpty()) {
                 WakeSpeechHelper.playExternalTts(
                         this,
@@ -866,6 +869,8 @@ public class MainActivity extends Activity {
                 if (clearCaptionsOnSkip) {
                     WakeSpeechHelper.clearCaptionsOnly(webView, uiHandler, "listening", "我在");
                 }
+                // Listen-only mic RMS for left green bars (official ASR still from logcat).
+                WakeSpeechHelper.startLevelMeterOnly(MainActivity.this, webView, uiHandler);
             } else {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
             }
