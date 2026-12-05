@@ -1,66 +1,74 @@
 # 官方 PhoneBox 集成与伴随屏口径（老爱桌面）
 
-> **最新口径（WebView 138 升级后）**：
-> - 产品名 **「老爱桌面」**；**WebView 升至 138 后，默认待机目标 = 官方 PhoneBox 卡片（最终额度卡走 PhoneBox）**，**语音唤醒 = Aora / 黑白表情球**，**三种对话链路不变**。
-> - **可维护集成方式**：**不整仓合并 PhoneBox 源码、不提交 APK**；按 **阶段 A（WebView → 138）→ 阶段 B（用户态安装官方 PhoneBox APK，默认实机包名 `net.oxog.phonebox.deskpanel`，亦支持配置为 `com.ersinkoc.phonebox` 等其他构建包名）→ 阶段 C（老爱桌面壳待机态 `startPhoneBoxStandby` Intent 拉起 PhoneBox，唤醒态 `returnToOrb` 切回表情球）** 协同工作。
-> - **降级与红线**：WebView 未达标或未装 PhoneBox 时自动降级为本仓自带卡片待机（`#standbyHome`）；全程**不设默认 HOME、不装 Nabu、不改 app-op**。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md) 与 [`device/README.md`](../device/README.md)。
+> **最新口径（2026-12-05，Asia/Hong_Kong）**：
+> - 产品名 **「老爱桌面」**；默认待机目标 = **官方 PhoneBox 卡片**；**语音唤醒 = 表情球（精灵球）作为 PhoneBox 的一个页面**（不再把覆盖层 Activity 盖住 PhoneBox 当长期方案）。
+> - **配置**：不在音箱 4 寸屏上做配置；配置进电脑上 **PhoneBox 管理页**（常见 `http://127.0.0.1:8765/settings`）。设置项为两个下拉（维度 A 对话模式 / 维度 B 唤醒来源）。
+> - **端口**：本仓预览服务现网常用 `http://192.168.31.161:8875`；**不得抢 PhoneBox 的 8765**。
+> - **集成方式**：**不反编译、不 fork、不 vendor PhoneBox APK**；[ersinkoc/phonebox](https://github.com/ersinkoc/phonebox) 仅作公开接口参考。用官方 Pages + Custom HTML（或 Android 7+ 网页地址组件）承载表情球；唤醒时 `phonebox.goto` / webhook / rules / `PUT /api/settings` 切页；播完走 PhoneBox 自带空闲回主页。
+> - **职责**：唤醒截流、设备侧 mute、TTS、保活仍由本仓服务/桥接；页面只负责显示与点按。三种对话链路不变；模式 3 最后做。
+> - **红线**：不设默认 HOME、不装 Nabu、不改 app-op；不把伴随屏能力塞进基础终端。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md)、[`overnight-goal-2026-12-05.md`](overnight-goal-2026-12-05.md)、[Issue #3](https://github.com/gundamff/lx04-onebot/issues/3)。
 
-要把社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT；最近一次调研时最新版本为 **v0.10.11**）和 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）都吸收进来：前者界面、版式和交互完成度更好，后者对这台机器的功能更全面。落地**不是把两个 App 缝成一个，也不整仓合并任何一方**，而是做成我们自己的伴随屏。
+要把社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT）和 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）都吸收进来：前者界面、版式和交互完成度更好，后者对这台机器的功能更全面。落地**不是把两个 App 缝成一个，也不整仓合并任何一方**。
 
-这里的「更全面」按 LX04 适配来理解，不是跟 PhoneBox 的 widget 数量比宽。
+## 表情球页面化与管理页配置（2026-12-05 新增，今晚落地）
 
-- **观感参考 PhoneBox**：版式、模板和交互完成度向它看齐。Android 客户端是 Kotlin + 系统 WebView（包名 `net.oxog.phonebox.deskpanel`，minSdk 21），PC 端是 .NET 10 Agent。官方文档不提 LX04，项目本身也不要求 Root；Root 只在替换系统 WebView 时才需要。面板要求 **Chromium 83+**，缩放在 **105+** 才完整。官方安装说明见 [SETUP.md](https://github.com/ersinkoc/phonebox/blob/main/docs/SETUP.md)。
-- **能力与设备适配对齐 DroidDeck-LX04** 里对 LX04 更实用的部分：800×480、512MB、零 WebView、一键 ADB 安装、scrcpy 投屏、按 LX04 比例预览，以及硬件监控、宏、媒体/歌词、AI 用量等已按这台机器做的能力。
+### 为什么改
 
-本仓库继续把 `lx04-onebot` 当作 AI 交互终端；伴随能力不塞进基础终端，继续用插件。音箱负责显示和点按，取数和执行在电脑或 bot 侧。
+用户明确：精灵球应作为 PhoneBox 的一个页面；配置也集成到 PhoneBox；音箱小屏不再做配置，要从电脑管理页做。判定：**可行**，且正好对齐「播完不回待机 / 表情球死滞」——用 PhoneBox 自带空闲回主页，而不是我们自己盖一层 Activity 再猜何时退场。
+
+### 怎么做
+
+1. **页面**：在 PhoneBox 增加表情球页（Custom HTML 指向本仓托管的 orb UI，或网页地址组件）。本仓 orb 资源仍可由 `lx04-onebot` Web 服务提供，端口用 **8875**（或其它非 8765 端口）。
+2. **切页**：唤醒时由桥接/规则调用 PhoneBox 公开 API 切到表情球页；TTS 结束后触发空闲回主页（对齐会话收尾）。
+3. **配置**：在电脑打开 PhoneBox 管理页完成两个下拉与连接项。不能往 PhoneBox 原生设置列表硬塞一级菜单（插件系统仍在路线图）；用 add-on / 自定义页面 / `PUT /api/settings` 把配置做进管理侧。
+4. **废弃路径**：老爱桌面壳里「`startPhoneBoxStandby` + `returnToOrb` 覆盖层切回」可暂留兼容，但文档标明为过渡；长期以 PhoneBox 页面为准。
+
+### 明确不做
+
+- 反编译 / fork / vendor PhoneBox APK
+- 抢占 PhoneBox 默认 `8765`
+- 在音箱 4 寸屏上继续做正式配置录入
+- 把截流/mute/TTS 逻辑塞进 Custom HTML 沙盒
+- 装 Nabu、改 HOME、模式 3 全面实现
 
 ---
 
-## 已确认的融合方式（三层）
+## 历史融合方式（三层，仍有效的部分）
 
 ### 1. 设备准备共用
 
 刷机与 WebView 是共用地基：这一步同时服务于 PhoneBox 和本仓库自己的 Kiosk 壳（同样是 WebView 容器）。DroidDeck-LX04 不依赖 WebView，但刷机与 ADB 仍然共用。
 
-- 先刷机、开启 ADB（原厂不能装三方 APK）。刷机教程此前已单独说明，此处不重复刷机步骤；具体流程见独立仓库 [lx04-flash](https://github.com/gundamff/lx04-flash)。
-- **刷前必须核对机身底标是 `LX04`**。不要把 LX04 固件刷到现有 X08E 或其他非 LX04 设备上。
+- 先刷机、开启 ADB（原厂不能装三方 APK）。具体流程见独立仓库 [lx04-flash](https://github.com/gundamff/lx04-flash)。
+- **刷前必须核对机身底标是 `LX04`**。
 - **WebView**：刷完先查实际版本。够 Chromium 83 就先不动系统；不够再升级，并作为 `lx04-flash` 的可选准备步骤，**不要写进 App**。改系统分区前先备份原包。
-- 社区流传的「改包名、用 testkey 重签、再补一个系统缺的类」等做法：**已有升级成功经验可参考**（常见是从 WebView 61 升到 138；官方下限仍是 83+，不必教条非 138）。已在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 增加**可选准备**文档/脚本 `docs/06-webview-upgrade-prep.md` + `scripts/06-webview-upgrade-prep.ps1`（默认只探测+备份，**不自动改分区**）。公开材料里最接近的是「小爱老师」文档（[docs.midrai.cn](https://docs.midrai.cn/)），但设备不同，**不要直接套用当保证成功**；必须先备份原包，只在底标为 LX04 的机器上由实机操作验证。PhoneBox 官方并不要求必须升到 WebView 138。
+- PhoneBox 面板要求 **Chromium 83+**，缩放在 **105+** 才完整。官方安装说明见 [SETUP.md](https://github.com/ersinkoc/phonebox/blob/main/docs/SETUP.md)。
 
-### 2. 应用并存与壳内切换（老爱桌面 × 官方 PhoneBox）
+### 2. 应用并存（更新后）
 
-- **老爱桌面（`lx04-onebot`）** 继续作为 AI 语音交互终端与薄 WebView 壳：
-  - **默认待机（WebView ≥ 138 且已装官方 PhoneBox APK）**：调用 `startPhoneBoxStandby()` 通过用户态 `Intent` 拉起官方 PhoneBox 卡片（**最终额度卡走 PhoneBox**）；
-  - **语音唤醒 / 返回入口**：调用 `returnToOrb()`（或 `ACTION_RETURN_TO_ORB`）切回 **老爱桌面** 的 Aora / 黑白表情球，三种对话链路不变；
-  - **降级兜底**：WebView 未达标或尚未安装 PhoneBox APK 时，自动降级为本仓自带卡片待机（`#standbyHome`）。
-- **包名可配置**：官方 PhoneBox APK 用户态安装后默认实机包名为 `net.oxog.phonebox.deskpanel`（部分构建可能为 `com.ersinkoc.phonebox`），均可在老爱桌面设置页或壳 Intent Extra 中配置 `phonebox_package` / `phonebox_activity`。
-- 代码仓库保持独立，**绝不把 PhoneBox 或 DroidDeck-LX04 整仓合并进 `lx04-onebot`，也不提交任何 APK**；DroidDeck-LX04 仍可作为按需参考。
-- **不设默认 HOME、不装 Nabu、不改 app-op**；小爱和米家是否保留取决于刷机包与系统基线。
+- **默认待机**：官方 PhoneBox 卡片。
+- **语音唤醒**：切到 PhoneBox 内的表情球页面（不是长期用本仓 Activity 盖住 PhoneBox）。
+- **包名**：用户态安装后常见 `net.oxog.phonebox.deskpanel`（部分构建 `com.ersinkoc.phonebox`），可配置。
+- 代码仓库保持独立，**绝不把 PhoneBox 或 DroidDeck-LX04 整仓合并进 `lx04-onebot`，也不提交任何 APK**。
+- **不设默认 HOME、不装 Nabu、不改 app-op**。
 
-### 3. 操作融合（工具链预留，尚未实现）
+### 3. 操作融合（工具链）
 
-以下只是预留说明，当前不实装脚本：
-
-- 用现有 ADB 环境一键安装可选第三方 APK（PhoneBox；以及 DroidDeck-LX04 已强调的一键 ADB 安装）。
-- **PhoneBox 优先走官方 USB 配对**（不需要摄像头）：在 Agent 里打开 Wi-Fi 后，插一次线即可完成配对，之后可以无线使用。
-- 需要时可用 deep link 把配对链接塞进 PhoneBox：
-
-  ```text
-  adb shell am start -a android.intent.action.VIEW -d "phonebox://pair?..."
-  ```
-
-  该用法仅见于 [issue #175](https://github.com/ersinkoc/phonebox/issues/175)，官方 [SETUP.md](https://github.com/ersinkoc/phonebox/blob/main/docs/SETUP.md) 并未写明。打开后音箱上还要确认校验码。
-- 电脑侧 PhoneBox Agent 与本仓库的 host 可以一起跑。DroidDeck-LX04 的 scrcpy 投屏与按 LX04 比例预览，只作为我们自己伴随屏要对齐的能力，当前不实装。
+- 用现有 ADB 环境安装可选第三方 APK（PhoneBox）。
+- **PhoneBox 优先走官方 USB 配对**。
+- 需要时可用 deep link：`adb shell am start -a android.intent.action.VIEW -d "phonebox://pair?..."`（见 [issue #175](https://github.com/ersinkoc/phonebox/issues/175)）。
+- 电脑侧 PhoneBox Agent 与本仓库的 host 一起跑时，**错开端口**（PhoneBox 8765 / 本仓 8875）。
 
 ---
 
 ## 明确不做的事
 
 - 不把 PhoneBox 与 DroidDeck-LX04 缝成一个 App，也不整仓合并任何一方。
-- 不把伴随能力并进基础的 AI 交互终端；现阶段也不实现完整伴随屏。
+- 不把伴随能力并进基础的 AI 交互终端。
 - 不反编译闭源 Nabu APK。
 - 不把未经实机核对的 WebView 改包、重签、补类步骤写成标准流程。
 - 不把 LX04 固件或本项目刷机脚本用于 X08E 及其他非 LX04 机型。
+- 不用自建云端 ASR 推掉已跑通的官方 ASR 截流主路。
 
 ---
 
@@ -70,6 +78,6 @@
 - PhoneBox 官方 SETUP：<https://github.com/ersinkoc/phonebox/blob/main/docs/SETUP.md>
 - 无摄像头配对相关讨论：<https://github.com/ersinkoc/phonebox/issues/175>
 - DroidDeck-LX04 仓库：<https://github.com/EtherealX2/DroidDeck-LX04>
-- 「小爱老师」WebView 相关公开文档（设备不同，勿直接套用）：<https://docs.midrai.cn/>
 - 本项目刷机与安装脚本仓库：[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)
 - 本仓库老 WebView 降级说明：[webview-compat.md](webview-compat.md)
+- 今晚目标书：[overnight-goal-2026-12-05.md](overnight-goal-2026-12-05.md)
