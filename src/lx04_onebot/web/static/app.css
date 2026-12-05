@@ -3795,4 +3795,52 @@ body.device-shell.standby-orb #orbFallbackWave.is-quiet[data-wave-active="false"
 body.device-shell.standby-orb #orbFallbackWave[data-wave-active="true"] .fallback-wave-bar {
   opacity: 1 !important;
 }
+/* FIX: wave relative to full stage
+
+/* FIX: wave relative to full stage, not clipped to orb circle */
+body.device-shell.standby-orb #aoraFallbackMain.aora-fallback,
+body.device-shell.standby-orb.device-mono-orb #aoraFallbackMain.aora-fallback,
+body.device-shell.standby-orb .orb-visual-wrap {
+  position: relative !important;
+  width: 100% !important;
+  max-width: none !important;
+  height: 58vh !important;
+  min-height: 220px !important;
+}
+body.device-shell.standby-orb #aoraFallbackMain .fallback-orb {
+  position: absolute !important;
+  left: 50% !important;
+  top: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  width: min(42vw, 210px) !important;
+  height: min(42vw, 210px) !important;
+}
+body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
+  position: absolute !important;
+  left: 16px !important;
+  right: auto !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: auto !important;
+  height: 140px !important;
+  min-height: 140px !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-end !important;
+  justify-content: flex-start !important;
+  gap: 7px !important;
+  z-index: 8 !important;
+  opacity: 1 !important;
+  pointer-events: none !important;
+}
+body.device-shell.standby-orb #orbFallbackWave .fallback-wave-bar {
+  display: block !important;
+  width: 7px !important;
+  height: 100% !important;
+  min-height: 24px !important;
+  border-radius: 999px !important;
+  background: #6dff9a !important;
+  box-shadow: 0 0 10px rgba(109, 255, 154, 0.65) !important;
+  transform-origin: center bottom !important;
+}
 
