@@ -3460,10 +3460,18 @@ body.device-shell .orb-stage {
   width: 100% !important; height: 100% !important; min-height: 100% !important;
   border-radius: 0 !important; box-shadow: none !important;
 }
-body.device-shell .screen-bezel-meta {
-  position: absolute; top: 8px; left: 10px; right: 48px; z-index: 2; opacity: 0.9;
+body.device-shell .screen-bezel-meta,
+body.device-shell .orb-state-telemetry,
+body.device-shell #orbSubtitle,
+body.device-shell .floating-settings-fab {
+  display: none !important;
 }
-body.device-shell .floating-settings-fab { display: flex !important; }
+body.device-shell #orbBackToCardsBtn {
+  position: absolute !important;
+  left: 56px !important;
+  bottom: 10px !important;
+  z-index: 40 !important;
+}
 .floating-settings-fab {
   display: none; position: fixed; right: 10px; bottom: 10px; z-index: 40;
   width: 36px; height: 36px; border-radius: 999px;
