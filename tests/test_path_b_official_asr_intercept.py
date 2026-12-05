@@ -84,6 +84,13 @@ def test_official_asr_logcat_extraction_and_partial_filtering() -> None:
     line_speech_plain = "12-05 18:10:01.250  1234  5678 I MICO.speech: MSG_ASR_FINAL_RESULT: 打开电脑上的酒馆"
     assert device_wake_bridge.extract_asr_event(line_speech_plain) == ("mico_speech", "打开电脑上的酒馆")
 
+    line_cap_plain = (
+        "12-05 19:35:01.400  1000  1000 I MICO.cap: SpeechRecognizer.RecognizeResult "
+        "is_final=true text=今天天气怎么样"
+    )
+    assert device_wake_bridge.extract_asr_event(line_cap_plain) == ("mico_cap", "今天天气怎么样")
+
+
     line_speech_json = '12-05 18:10:01.260  1234  5678 I MICO.speech: MSG_ASR_FINAL_RESULT {"text":"给我讲个笑话"}'
     assert device_wake_bridge.extract_asr_event(line_speech_json) == ("mico_speech", "给我讲个笑话")
 

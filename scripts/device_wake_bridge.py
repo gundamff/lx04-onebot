@@ -84,6 +84,7 @@ _MICO_CAP_HINT_RE = re.compile(r"(?:MICO\.cap\b|SpeechRecognizer\.RecognizeResul
 _IS_FINAL_TRUE_RE = re.compile(r'(?:"is_final"\s*:\s*true|\bis_final\s*=\s*true)\b', re.I)
 _IS_FINAL_FALSE_RE = re.compile(r'(?:"is_final"\s*:\s*false|\bis_final\s*=\s*false)\b', re.I)
 _JSON_TEXT_FIELD_RE = re.compile(r'"text"\s*:\s*"(?P<text>(?:\\.|[^"\\])+)"')
+_PLAIN_TEXT_EQ_RE = re.compile(r'(?<![A-Za-z_])text\s*=\s*(?P<text>.+?)\s*$')
 _SAFE_AUDIO_URL_RE = re.compile(r"^[A-Za-z0-9_./:?&=%-]+$")
 
 ASR_PATTERNS = [
@@ -572,6 +573,12 @@ def extract_asr_event(line: str) -> tuple[str, str] | None:
                 decoded = json.loads(f'"{raw_str}"').strip()
             except json.JSONDecodeError:
                 decoded = raw_str.strip()
+            if decoded:
+                return ("mico_cap", decoded)
+        # Goldloli / SP5.5 plain form: RecognizeResult is_final=true text=今天天气怎么样
+        m_plain = _PLAIN_TEXT_EQ_RE.search(line)
+        if m_plain:
+            decoded = m_plain.group("text").strip().strip('"').strip("'")
             if decoded:
                 return ("mico_cap", decoded)
 
