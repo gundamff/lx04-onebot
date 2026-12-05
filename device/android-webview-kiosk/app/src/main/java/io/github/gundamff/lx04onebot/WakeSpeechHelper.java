@@ -1362,10 +1362,21 @@ public final class WakeSpeechHelper {
                 stopPlayerLocked();
                 MediaPlayer mp = new MediaPlayer();
                 activePlayer = mp;
-                mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                AudioManager am = null;
+                try {
+                    if (webView != null && webView.getContext() != null) {
+                        am = (AudioManager) webView.getContext().getSystemService(Context.AUDIO_SERVICE);
+                    }
+                } catch (Throwable ignored) {}
+                if (am != null) {
+                    try {
+                        am.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+                    } catch (Throwable ignored) {}
+                }
+                mp.setAudioStreamType(AudioManager.STREAM_ALARM);
                 mp.setDataSource(fullUrl);
                 mp.setOnPreparedListener(player -> {
-                    Log.i(TAG, "tts_play start url=" + fullUrl);
+                    Log.i(TAG, "tts_play start url=" + fullUrl + " stream=ALARM");
                     try {
                         player.start();
                     } catch (Throwable t) {

@@ -298,6 +298,19 @@ def _schedule_post_tts_unmute(delay_seconds: float) -> None:
         timer.start()
 
 
+def _suppress_competing_playback() -> None:
+    """Best-effort pause/ignore other players before/while our TTS (Path B)."""
+    _suppress_phonebox_audio()
+    try:
+        adb(
+            "shell",
+            "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore; "
+            "cmd media_session dispatch pause",
+        )
+    except Exception as exc:
+        log(f"suppress competing playback failed: {exc}")
+
+
 def _suppress_phonebox_audio() -> None:
     """Best-effort: deny PhoneBox PLAY_AUDIO so card autoplay cannot speak after hangup."""
     try:
@@ -787,11 +800,11 @@ def handle_query(
         )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
-            if mute_active and eff_hold == MUTE_HOLD_UNTIL_OUR_TTS:
-                # Restore master/stream playback mute right before OUR MediaPlayer TTS starts
-                # (com.xiaomi.micolauncher PLAY_AUDIO ignore stays enforced to keep stock silent).
-                get_mute_guard().release(reason="before_our_tts")
-                mute_active = False
+            # Keep master_mute held. Device MediaPlayer uses STREAM_ALARM so our reply
+            # can still be heard while stock Speak stays silenced (avoids 叠音).
+            _suppress_competing_playback()
+            if mute_active:
+                log("Path B TTS: keeping master_mute (STREAM_ALARM playback)")
             with _lock:
                 _device_speech_active = True
             set_orb("speaking", reply_text, api_base=api_base, user_text=payload, turn_source=asr_source)
@@ -811,7 +824,12 @@ def handle_query(
         with _lock:
             if _query_in_flight_text == text:
                 _query_in_flight_text = ""
-        if mute_active and not (eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url and eff_hold == MUTE_HOLD_UNTIL_TTS_DONE):
+        # Path B: keep mute through device TTS (STREAM_ALARM); remute/hangup handlers own release.
+        if mute_active and not (
+            eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+            and audio_url
+            and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
+        ):
             get_mute_guard().release(reason="handle_query_done")
 
     if schedule_hangup:
@@ -834,15 +852,25 @@ def ensure_process_warm(*, asr_mode: str | None = None, reason: str = "warm") ->
     Launches KioskKeepAliveService and a prewarm MainActivity, then returns to PhoneBox.
     Does not change HOME and does not install Nabu.
     """
-    global _last_warm_at
+    global _last_warm_at, _device_speech_active
     now = time.time()
     with _lock:
         if now - _last_warm_at < 8.0:
             return
         _last_warm_at = now
+        speech_was_active = _device_speech_active
+        if reason.startswith("force_stop"):
+            _device_speech_active = False
     mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     try:
         log(f"ensure_process_warm ({reason})")
+        if mode == ASR_MODE_OFFICIAL_INTERCEPT:
+            _suppress_competing_playback()
+            try:
+                get_mute_guard().acquire(reason=f"warm_{reason}")
+            except Exception as exc:
+                log(f"warm remute failed: {exc}")
+            _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
         adb(
             "shell",
             "am",
@@ -868,7 +896,7 @@ def ensure_process_warm(*, asr_mode: str | None = None, reason: str = "warm") ->
         if mode == ASR_MODE_OFFICIAL_INTERCEPT:
             args.extend(["--es", "asr_mode", ASR_MODE_OFFICIAL_INTERCEPT, "--ez", "skip_wake_speech", "true"])
         adb(*args)
-        time.sleep(0.8)
+        time.sleep(1.6 if (speech_was_active or reason.startswith("force_stop")) else 0.8)
         adb("shell", "am", "start", "-n", PHONEBOX)
         log(f"ensure_process_warm done ({reason}) -> PhoneBox")
     except Exception as exc:
@@ -962,10 +990,17 @@ def main(argv: list[str] | None = None) -> int:
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
+    # Path B keeps mute through our TTS. Prefer STREAM_MUSIC mute so STREAM_ALARM
+    # MediaPlayer replies remain audible while stock Speak (MUSIC) stays silenced.
+    mute_backend = args.mute_backend
+    if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and mute_backend == "auto":
+        mute_backend = "stream_music_mute"
+        log("Path B: mute_backend auto -> stream_music_mute (STREAM_ALARM TTS)")
+
     set_mute_guard(
         AudioServiceMuteGuard(
             adb_runner=adb,
-            backend=args.mute_backend,
+            backend=mute_backend,
             watchdog_seconds=args.mute_watchdog,
             log_fn=lambda m: log(f"audio-mute: {m}"),
         )
@@ -990,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log(
         f"wake bridge start serial={SERIAL} api={API} asr_mode={asr_mode} "
-        f"mute_backend={args.mute_backend} mute_hold={mute_hold_mode} watchdog={args.mute_watchdog:.0f}s"
+        f"mute_backend={mute_backend} mute_hold={mute_hold_mode} watchdog={args.mute_watchdog:.0f}s"
     )
     assert_takeover_ops()
     prewarm_orb(asr_mode=asr_mode)
@@ -1032,7 +1067,12 @@ def main(argv: list[str] | None = None) -> int:
                 _last_won = time.time()
 
             if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and NATIVE_SPEAK_RE.search(line):
-                log("native SpeechSynthesizer.Speak observed in logcat (suppressed by Path B)")
+                log("native SpeechSynthesizer.Speak observed in logcat -> remute/suppress")
+                _suppress_competing_playback()
+                try:
+                    get_mute_guard().acquire(reason="native_speak_observed")
+                except Exception as exc:
+                    log(f"native speak remute failed: {exc}")
 
             if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
                 log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
