@@ -854,6 +854,7 @@ public final class WakeSpeechHelper {
                 double avgRms = totalFrames > 0 ? (rmsSum / totalFrames) : 0.0;
                 double finalMinRms = Double.isFinite(minRms) ? minRms : 0.0;
                 byte[] chosenPcm = speechStarted ? speechPcm.toByteArray() : allPcm.toByteArray();
+                chosenPcm = repairSparseInterleavePcm16Mono(chosenPcm);
                 Log.i(TAG, "AudioRecord capture done session=" + mySession
                         + " source=" + opened.sourceName
                         + " actualRate=" + captureRate
@@ -1300,6 +1301,96 @@ public final class WakeSpeechHelper {
             pcm[i * 2 + 1] = (byte) ((scaled >> 8) & 0xFF);
         }
         return gain;
+    }
+
+
+    /**
+     * LX04 HAL sometimes returns CHANNEL_IN_MONO buffers that are actually L/R interleaved
+     * with one near-silent channel (live 2026-12-05 19:19: mono zcr~0.50, even speech-like).
+     * Keep the live channel before quality / upload so host STT is not high_zcr_noise_skipped.
+     */
+    static byte[] repairSparseInterleavePcm16Mono(byte[] pcm) {
+        if (pcm == null || pcm.length < 128) return pcm;
+        int n = pcm.length / 2;
+        if (n < 64) return pcm;
+        int evenCount = (n + 1) / 2;
+        int oddCount = n / 2;
+        int peakEven = 0, peakOdd = 0;
+        int flipsMono = 0, flipsEven = 0, flipsOdd = 0;
+        short prev = 0, prevEven = 0, prevOdd = 0;
+        boolean havePrev = false, haveEven = false, haveOdd = false;
+        long sumProd1 = 0, sumProd2 = 0;
+        long sumA = 0, sumB1 = 0, sumB2 = 0;
+        long sumA2 = 0, sumB1_2 = 0, sumB2_2 = 0;
+        int pairs1 = 0, pairs2 = 0;
+        for (int i = 0; i < n; i++) {
+            int lo = pcm[i * 2] & 0xFF;
+            int hi = pcm[i * 2 + 1] << 8;
+            short s = (short) (lo | hi);
+            int a = s >= 0 ? s : -s;
+            if ((i & 1) == 0) {
+                if (a > peakEven) peakEven = a;
+                if (haveEven) {
+                    if ((prevEven >= 0) != (s >= 0)) flipsEven++;
+                }
+                prevEven = s;
+                haveEven = true;
+            } else {
+                if (a > peakOdd) peakOdd = a;
+                if (haveOdd) {
+                    if ((prevOdd >= 0) != (s >= 0)) flipsOdd++;
+                }
+                prevOdd = s;
+                haveOdd = true;
+            }
+            if (havePrev) {
+                if ((prev >= 0) != (s >= 0)) flipsMono++;
+                // lag-1 / lag-2 style accumulators for crude ACF sign
+                sumProd1 += (long) prev * (long) s;
+                pairs1++;
+            }
+            if (i >= 2) {
+                int lo2 = pcm[(i - 2) * 2] & 0xFF;
+                int hi2 = pcm[(i - 2) * 2 + 1] << 8;
+                short s2 = (short) (lo2 | hi2);
+                sumProd2 += (long) s2 * (long) s;
+                pairs2++;
+            }
+            prev = s;
+            havePrev = true;
+        }
+        double zcrMono = flipsMono / (double) Math.max(1, n - 1);
+        double zcrEven = flipsEven / (double) Math.max(1, evenCount - 1);
+        double zcrOdd = flipsOdd / (double) Math.max(1, oddCount - 1);
+        // Prefer energy+zcr heuristic; ACF products only as weak support.
+        boolean interleavedLike = (zcrMono >= 0.42 && Math.min(zcrEven, zcrOdd) <= 0.20)
+                || (sumProd2 > 0 && sumProd1 <= 0 && zcrMono >= 0.35);
+        if (!interleavedLike) return pcm;
+
+        String keep = null;
+        if (peakEven >= Math.max(40, peakOdd * 6) && zcrEven <= 0.25) keep = "even";
+        else if (peakOdd >= Math.max(40, peakEven * 6) && zcrOdd <= 0.25) keep = "odd";
+        else if (peakEven >= peakOdd * 3 && zcrEven + 0.08 < zcrOdd) keep = "even";
+        else if (peakOdd >= peakEven * 3 && zcrOdd + 0.08 < zcrEven) keep = "odd";
+        if (keep == null) return pcm;
+
+        int outSamples = keep.equals("even") ? evenCount : oddCount;
+        byte[] out = new byte[outSamples * 2];
+        int o = 0;
+        for (int i = 0; i < n; i++) {
+            boolean take = keep.equals("even") ? ((i & 1) == 0) : ((i & 1) == 1);
+            if (!take) continue;
+            out[o * 2] = pcm[i * 2];
+            out[o * 2 + 1] = pcm[i * 2 + 1];
+            o++;
+        }
+        Log.i(TAG, "AudioRecord repaired sparse-interleave keep=" + keep
+                + " inSamples=" + n + " outSamples=" + o
+                + " peakEven=" + peakEven + " peakOdd=" + peakOdd
+                + " zcrMono=" + String.format(java.util.Locale.US, "%.3f", zcrMono)
+                + " zcrEven=" + String.format(java.util.Locale.US, "%.3f", zcrEven)
+                + " zcrOdd=" + String.format(java.util.Locale.US, "%.3f", zcrOdd));
+        return out;
     }
 
     static byte[] wrapPcmAsWav(byte[] pcm, int sampleRate, int channels, int bitsPerSample) {

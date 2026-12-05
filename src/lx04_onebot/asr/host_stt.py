@@ -90,6 +90,88 @@ def filter_zh_stt_text(text: str, *, culture: str = "zh-CN") -> str:
     return cleaned
 
 
+
+def detect_sparse_interleave_channel(samples: list[int]) -> str | None:
+    """Detect LX04 HAL mono buffers that are actually L/R interleaved with one dead channel.
+
+    Live 2026-12-05 19:19 capture showed mono zcr≈0.50, even samples zcr≈0.06 (speech-like),
+    odd samples near silence, acf(lag2)≈0.98 / acf(lag1)≈0. Return "even" or "odd" to keep.
+    """
+    n = len(samples)
+    if n < 64:
+        return None
+    even = samples[0::2]
+    odd = samples[1::2]
+    if not even or not odd:
+        return None
+
+    def _peak(seq: list[int]) -> int:
+        return max((abs(x) for x in seq), default=0)
+
+    def _zcr(seq: list[int]) -> float:
+        if len(seq) < 2:
+            return 0.0
+        flips = sum(1 for i in range(1, len(seq)) if (seq[i - 1] >= 0) != (seq[i] >= 0))
+        return flips / float(len(seq))
+
+    def _acf(seq: list[int], lag: int) -> float:
+        if len(seq) <= lag:
+            return 0.0
+        a = seq[:-lag]
+        b = seq[lag:]
+        ma = sum(a) / len(a)
+        mb = sum(b) / len(b)
+        num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+        den = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b)) or 1.0
+        return num / den
+
+    peak_e, peak_o = _peak(even), _peak(odd)
+    zcr_e, zcr_o = _zcr(even), _zcr(odd)
+    zcr_m = _zcr(samples)
+    ac1, ac2 = _acf(samples, 1), _acf(samples, 2)
+
+    # Strong signature from the live wake WAV.
+    interleaved_like = (ac2 >= 0.85 and ac1 <= 0.25) or (zcr_m >= 0.42 and min(zcr_e, zcr_o) <= 0.20)
+    if not interleaved_like:
+        return None
+
+    # Prefer the energetic / low-ZCR channel.
+    if peak_e >= max(40, peak_o * 6) and zcr_e <= 0.25:
+        return "even"
+    if peak_o >= max(40, peak_e * 6) and zcr_o <= 0.25:
+        return "odd"
+    if peak_e >= peak_o * 3 and zcr_e + 0.08 < zcr_o:
+        return "even"
+    if peak_o >= peak_e * 3 and zcr_o + 0.08 < zcr_e:
+        return "odd"
+    return None
+
+
+def repair_sparse_interleave_pcm16_mono(
+    wav_bytes: bytes,
+) -> tuple[bytes, str | None]:
+    """If mono PCM looks like dead-channel interleave, keep the live channel at the same sample rate."""
+    try:
+        samples, rate = _decode_pcm16_mono_wav(wav_bytes)
+    except Exception:
+        return wav_bytes, None
+    which = detect_sparse_interleave_channel(samples)
+    if which is None:
+        return wav_bytes, None
+    kept = samples[0::2] if which == "even" else samples[1::2]
+    if len(kept) < 32:
+        return wav_bytes, None
+    repaired = _encode_pcm16_mono_wav(kept, rate)
+    logger.info(
+        "Repaired sparse-interleave mono WAV: keep=%s in_samples=%d out_samples=%d sr=%d",
+        which,
+        len(samples),
+        len(kept),
+        rate,
+    )
+    return repaired, which
+
+
 def is_high_zcr_noise_wav(info: WavInfo) -> bool:
     """Return True when WAV ZCR metrics indicate high-frequency/quiet-room white noise rather than speech."""
     if info.active_zcr > MAX_SPEECH_ZCR_MEAN:
@@ -439,7 +521,19 @@ def prepare_wav_for_stt(
     debug_dir: str | Path | None = None,
 ) -> tuple[bytes, WavInfo, float]:
     """Validate WAV, log pre-normalize quality, resample to 16kHz mono if needed, remove DC, boost quiet audio, and pad margins."""
+    # LX04 AudioRecord sometimes returns mono-labeled buffers with one dead interleaved
+    # channel (even=speech, odd≈0). Repair before ZCR gating so high_zcr_noise_skip does not
+    # discard real speech (evidence: 2026-12-05 19:19 live wake).
+    wav_bytes, interleave_keep = repair_sparse_interleave_pcm16_mono(wav_bytes)
     info = inspect_wav_bytes(wav_bytes, strict=True)
+    if interleave_keep:
+        logger.info(
+            "Post-interleave-repair WAV quality: keep=%s peak=%d zcr=%.3f active_zcr=%.3f",
+            interleave_keep,
+            info.peak,
+            info.zcr_mean,
+            info.active_zcr,
+        )
     logger.info(
         "Pre-normalize WAV quality: peak=%d rms=%.1f zcr=%.3f active_zcr=%.3f zcr_std=%.3f dyn=%.2f high_zcr=%s speech_like=%s",
         info.peak,
