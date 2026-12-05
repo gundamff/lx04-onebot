@@ -2081,3 +2081,280 @@
 
   init();
 })();
+
+/* === laoai device-shell + mode settings === */
+(function () {
+  function qs(name) {
+    try {
+      var m = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
+  function shellBridge() {
+    return window.Lx04KioskShell || window.Lx04Shell || window.lx04Shell || window.LaoAiShell || null;
+  }
+  function isDeviceShell() {
+    if (qs('device') === '1' || qs('kiosk') === '1') return true;
+    try { if (/Lx04Kiosk/i.test(navigator.userAgent || '')) return true; } catch (eUa) {}
+    var b = shellBridge();
+    try { if (b && typeof b.isKioskShell === 'function' && b.isKioskShell()) return true; } catch (e) {}
+    if (document.body && document.body.classList.contains('viewport-lx04')) return true;
+    return false;
+  }
+  function applyDeviceShellClass() {
+    if (!document.body) return;
+    if (isDeviceShell()) document.body.classList.add('device-shell');
+    else document.body.classList.remove('device-shell');
+  }
+  function setBrandTitle(name) {
+    var el = document.getElementById('brandTitle');
+    if (el) el.textContent = name || '老爱桌面';
+    try { document.title = name || '老爱桌面'; } catch (e) {}
+    var bezel = document.getElementById('screenDeviceName');
+    if (bezel) bezel.textContent = (name || '老爱桌面') + ' LX04';
+  }
+  function loadGeneralSettings() {
+    var b = shellBridge();
+    var name = '老爱桌面';
+    var url = window.location.origin + '/orb?device=1';
+    try {
+      if (b && typeof b.getDisplayName === 'function') name = b.getDisplayName() || name;
+      else if (window.localStorage) name = localStorage.getItem('laoai.displayName') || name;
+    } catch (e) {}
+    try {
+      if (b && typeof b.getServiceUrl === 'function') url = b.getServiceUrl() || url;
+      else if (window.localStorage) url = localStorage.getItem('laoai.serviceUrl') || url;
+    } catch (e2) {}
+    var nameInput = document.getElementById('displayNameInput');
+    var urlInput = document.getElementById('serviceUrlInput');
+    if (nameInput) nameInput.value = name;
+    if (urlInput) urlInput.value = url;
+    setBrandTitle(name);
+    try {
+      var c1 = document.getElementById('takeoverIntentEnabled');
+      var c2 = document.getElementById('takeoverMuteOemOverlay');
+      if (c1) c1.checked = localStorage.getItem('laoai.takeoverIntent') === '1';
+      if (c2) c2.checked = localStorage.getItem('laoai.takeoverMuteOem') === '1';
+    } catch (e3) {}
+  }
+  function saveGeneralSettings() {
+    var nameInput = document.getElementById('displayNameInput');
+    var urlInput = document.getElementById('serviceUrlInput');
+    var name = (nameInput && nameInput.value.trim()) || '老爱桌面';
+    var url = urlInput ? urlInput.value.trim() : '';
+    var b = shellBridge();
+    try {
+      if (b && typeof b.setDisplayName === 'function') b.setDisplayName(name);
+      if (window.localStorage) localStorage.setItem('laoai.displayName', name);
+    } catch (e) {}
+    try {
+      if (url) {
+        if (b && typeof b.setServiceUrl === 'function') b.setServiceUrl(url, true);
+        if (window.localStorage) localStorage.setItem('laoai.serviceUrl', url);
+      }
+    } catch (e2) {}
+    try {
+      var c1 = document.getElementById('takeoverIntentEnabled');
+      var c2 = document.getElementById('takeoverMuteOemOverlay');
+      if (window.localStorage) {
+        localStorage.setItem('laoai.takeoverIntent', c1 && c1.checked ? '1' : '0');
+        localStorage.setItem('laoai.takeoverMuteOem', c2 && c2.checked ? '1' : '0');
+      }
+    } catch (e3) {}
+    setBrandTitle(name);
+  }
+  function selectedConversationMode() {
+    var nodes = document.querySelectorAll('input[name="conversation_mode"]');
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].checked) return nodes[i].value;
+    return 'onebot';
+  }
+  function applyModePanels(mode) {
+    mode = mode || selectedConversationMode();
+    var tiers = document.querySelectorAll('#settingsModeSwitch .mode-tier');
+    for (var i = 0; i < tiers.length; i++) {
+      var on = tiers[i].getAttribute('data-mode-tier') === mode;
+      if (on) tiers[i].classList.add('active'); else tiers[i].classList.remove('active');
+    }
+    var panels = document.querySelectorAll('[data-mode-panel]');
+    for (var j = 0; j < panels.length; j++) {
+      var key = panels[j].getAttribute('data-mode-panel');
+      var show = key === 'all' || key === mode;
+      if (show) panels[j].removeAttribute('hidden'); else panels[j].setAttribute('hidden', 'hidden');
+    }
+    var radios = document.querySelectorAll('input[name="conversation_mode"]');
+    for (var k = 0; k < radios.length; k++) radios[k].checked = radios[k].value === mode;
+  }
+  function wireModeSwitch() {
+    var bar = document.getElementById('settingsModeSwitch');
+    if (!bar) return;
+    bar.addEventListener('click', function (ev) {
+      var btn = ev.target;
+      while (btn && btn !== bar && !(btn.getAttribute && btn.getAttribute('data-mode-tier'))) btn = btn.parentNode;
+      if (!btn || !btn.getAttribute) return;
+      var mode = btn.getAttribute('data-mode-tier');
+      if (mode) applyModePanels(mode);
+    });
+    var radios = document.querySelectorAll('input[name="conversation_mode"]');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener('change', function () { applyModePanels(selectedConversationMode()); });
+    }
+  }
+  function wireFabAndGeneral() {
+    var fab = document.getElementById('floatingSettingsFab');
+    if (fab) {
+      fab.addEventListener('click', function () {
+        var btn = document.querySelector('.nav-btn[data-tab="settings"]');
+        if (btn) btn.click();
+        else {
+          var settings = document.getElementById('tab-settings');
+          var orb = document.getElementById('tab-orb');
+          if (orb) orb.classList.remove('active');
+          if (settings) settings.classList.add('active');
+        }
+      });
+    }
+    var saveBtn = document.getElementById('saveGeneralBtn');
+    if (saveBtn) saveBtn.addEventListener('click', saveGeneralSettings);
+  }
+  function bootLaoAiShell() {
+    applyDeviceShellClass();
+    loadGeneralSettings();
+    wireModeSwitch();
+    applyModePanels(selectedConversationMode());
+    wireFabAndGeneral();
+    var vp = document.getElementById('toggleViewportBtn');
+    if (vp) vp.addEventListener('click', function () { setTimeout(applyDeviceShellClass, 0); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootLaoAiShell);
+  else bootLaoAiShell();
+})();
+
+/* === laoai card-standby stage === */
+(function () {
+  function qs(name) {
+    try {
+      var m = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
+  function shellBridge() {
+    return window.Lx04KioskShell || window.Lx04Shell || window.lx04Shell || window.LaoAiShell || null;
+  }
+  function hasKioskUa() {
+    try {
+      return /Lx04Kiosk/i.test(navigator.userAgent || '');
+    } catch (e) { return false; }
+  }
+  function isDeviceShell() {
+    if (qs('device') === '1' || qs('kiosk') === '1') return true;
+    if (hasKioskUa()) return true;
+    var b = shellBridge();
+    try { if (b && typeof b.isKioskShell === 'function' && b.isKioskShell()) return true; } catch (e) {}
+    if (document.body && document.body.classList.contains('viewport-lx04')) return true;
+    return false;
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function tickStandbyClock() {
+    var now = new Date();
+    var t = document.getElementById('standbyClockTime');
+    var d = document.getElementById('standbyClockDate');
+    if (t) t.textContent = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+    if (d) {
+      d.textContent = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+    }
+  }
+
+  function fillQuotaCard() {
+    // Best-effort: reuse any already-rendered status bars / sample JSON endpoint later.
+    var host = document.getElementById('standbyQuotaList');
+    if (!host) return;
+    if (host.getAttribute('data-filled') === '1') return;
+    var items = [
+      { name: 'OpenCode', pct: 32 },
+      { name: 'Cursor', pct: 37 },
+      { name: 'Gemini', pct: 42 }
+    ];
+    host.innerHTML = '';
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var row = document.createElement('div');
+      row.className = 'standby-quota-row';
+      row.innerHTML = '<div class="standby-quota-name"></div><div class="standby-quota-val"></div><div class="standby-quota-bar"><div class="standby-quota-fill"></div></div>';
+      row.childNodes[0].textContent = it.name;
+      row.childNodes[1].textContent = it.pct + '%';
+      row.childNodes[2].childNodes[0].style.width = it.pct + '%';
+      host.appendChild(row);
+    }
+    host.setAttribute('data-filled', '1');
+  }
+
+  function setStage(stage) {
+    if (!document.body) return;
+    document.body.classList.remove('standby-cards', 'standby-orb', 'standby-settings');
+    if (stage === 'orb') {
+      document.body.classList.add('standby-orb');
+      var orb = document.getElementById('tab-orb');
+      var settings = document.getElementById('tab-settings');
+      var status = document.getElementById('tab-status');
+      if (orb) { orb.classList.add('active'); }
+      if (settings) settings.classList.remove('active');
+      if (status) status.classList.remove('active');
+    } else if (stage === 'settings') {
+      document.body.classList.add('standby-settings');
+      document.body.classList.remove('device-shell'); // allow settings chrome; re-add below
+      document.body.classList.add('device-shell');
+      // hide standby, show settings via normal tab
+      var home = document.getElementById('standbyHome');
+      if (home) home.style.display = 'none';
+      var btn = document.querySelector('.nav-btn[data-tab="settings"]');
+      if (btn) btn.click();
+      else {
+        var s = document.getElementById('tab-settings');
+        var o = document.getElementById('tab-orb');
+        if (o) o.classList.remove('active');
+        if (s) s.classList.add('active');
+      }
+    } else {
+      document.body.classList.add('standby-cards');
+      var homeEl = document.getElementById('standbyHome');
+      if (homeEl) homeEl.style.display = '';
+      fillQuotaCard();
+      tickStandbyClock();
+    }
+  }
+
+  window.LaoAiStage = {
+    showCards: function () { setStage('cards'); },
+    showOrb: function () { setStage('orb'); },
+    showSettings: function () { setStage('settings'); },
+    isDevice: isDeviceShell
+  };
+
+  function wireStandby() {
+    if (!isDeviceShell()) return;
+    document.body.classList.add('device-shell');
+    var wakeBtn = document.getElementById('standbyWakeBtn');
+    var settingsBtn = document.getElementById('standbySettingsBtn');
+    var backBtn = document.getElementById('orbBackToCardsBtn');
+    if (wakeBtn) wakeBtn.onclick = function () { setStage('orb'); };
+    if (settingsBtn) settingsBtn.onclick = function () { setStage('settings'); };
+    if (backBtn) backBtn.onclick = function () { setStage('cards'); };
+    var settingsBack = document.getElementById('standbyBackFromSettingsBtn');
+    if (settingsBack) settingsBack.onclick = function () { setStage('cards'); };
+    // Default idle = cards (not orb board)
+    if (qs('wake') === '1' || qs('stage') === 'orb') setStage('orb');
+    else setStage('cards');
+    setInterval(tickStandbyClock, 15000);
+  }
+
+  // Patch earlier isDeviceShell if present by overriding boot
+  var prevBoot = window.__laoAiBootPatched;
+  function boot() {
+    // Upgrade device detection used by earlier block: re-run class
+    if (isDeviceShell()) document.body.classList.add('device-shell');
+    wireStandby();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

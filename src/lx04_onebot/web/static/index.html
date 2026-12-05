@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LX04-OneBot · 音箱端与浏览器统一控制台</title>
+  <title>老爱桌面</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='32%25' cy='30%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%2367e8f9'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/vendor/swiper/swiper-bundle.min.css" />
   <link rel="stylesheet" href="/static/app.css" />
@@ -20,8 +20,8 @@
     <div class="brand">
       <div class="brand-dot" aria-hidden="true"></div>
       <div>
-        <div class="brand-title">LX04-OneBot</div>
-        <div class="brand-sub">推荐底座：社区官改 SP5.5 · 音箱核心能力与电脑浏览器同套预览</div>
+        <div class="brand-title" id="brandTitle">老爱桌面</div>
+        <div class="brand-sub">家庭音箱待机与对话</div>
       </div>
     </div>
     <nav class="nav-tabs" aria-label="主导航">
@@ -68,7 +68,8 @@
             </div>
           </div>
 
-          <div id="orbStage" class="orb-stage state-idle">
+          <div id="orbStage" class="orb-stage state-idle" style="position:relative;">
+            <button type="button" id="orbBackToCardsBtn" class="btn btn-ghost btn-xs" style="position:absolute;left:10px;bottom:10px;z-index:5;">返回卡片桌面</button>
             <!-- Clock idle overlay -->
             <div id="idleClockView" class="idle-clock hidden">
               <div id="clockTime" class="clock-time">00:00</div>
@@ -175,7 +176,16 @@
               <input type="checkbox" id="hostSpeakerCheck" checked />
               <span>同时通过电脑扬声器直接出声（同时仍生成可下载/网页播放的音频文件）</span>
             </label>
-          </form>
+          
+        
+      <div class="card card-full settings-mode-panel" data-mode-panel="realtime_voice" hidden>
+        <h3>模式 3 · 双向实时语音</h3>
+        <p class="muted">口子预留，第一版未接通各家实时语音。请先用模式 2。</p>
+      </div>
+<details class="advanced-fold" id="advancedTroubleshoot"><summary>高级 / 排障（开发用）</summary>
+        <p class="muted">不会出现在待机主界面。壳上长按角落图标可临时展开地址栏。</p></details>
+
+      </form>
 
           <div class="quick-chips">
             <button type="button" class="chip" data-text="你好，测一下 OneBot 语音播报">测语音播报</button>
@@ -201,6 +211,7 @@
 
     <!-- ==================== TAB 2: UNIFIED BASIC SETTINGS ==================== -->
     <section id="tab-settings" class="tab-panel">
+      <p class="standby-settings-back-wrap"><button type="button" id="standbyBackFromSettingsBtn" class="btn btn-ghost btn-xs">返回桌面</button></p>
       <div class="banner banner-info">
         <strong>音箱与电脑浏览器同一套基础设置页：</strong>
         仅包含让音箱完成唤醒、显示、播报与连接电脑的设置；电脑浏览器编辑可避免在 4 寸屏上输入长令牌。
@@ -218,8 +229,26 @@
       </div>
 
       <form id="settingsForm" class="settings-grid">
+      <div class="card card-full" id="settingsGeneralCard">
+        <div class="panel-section-head"><div class="panel-section-title-wrap"><span class="section-kicker">通用</span><h3>显示与服务</h3></div></div>
+        <label class="field"><span>显示名</span><input id="displayNameInput" type="text" maxlength="32" placeholder="老爱桌面" /></label>
+        <label class="field"><span>电脑服务地址</span><input id="serviceUrlInput" type="url" placeholder="http://192.168.x.x:8765/orb" /></label>
+        <div class="btn-row"><button type="button" id="saveGeneralBtn" class="btn btn-primary">保存通用设置</button></div>
+      </div>
+      <div class="settings-mode-switch" id="settingsModeSwitch" role="tablist" aria-label="对话模式切换">
+        <button type="button" class="mode-tier" data-mode-tier="stock_xiaoai">模式 1 · 原厂唤醒</button>
+        <button type="button" class="mode-tier active" data-mode-tier="onebot">模式 2 · OneBot</button>
+        <button type="button" class="mode-tier" data-mode-tier="realtime_voice">模式 3 · 实时语音</button>
+      </div>
+      <div class="card card-full settings-mode-panel" data-mode-panel="stock_xiaoai" hidden>
+        <h3>模式 1 · 原厂唤醒与接管（说明）</h3>
+        <p class="muted">参考公开 Nabu LX04：保留 MicoLauncher 为系统 HOME 与就近仲裁；获选后再接问答。第一版只提供说明与开关，不会在设备上改 app-op 或 persist.mi.aivs.ip。</p>
+        <label class="checkbox-inline"><input type="checkbox" id="takeoverIntentEnabled" /><span>计划启用原厂应答接管（仅本地偏好，不立刻改系统）</span></label>
+        <label class="checkbox-inline"><input type="checkbox" id="takeoverMuteOemOverlay" /><span>将来压制原厂建议浮层（需 ADB/app-op，本版不执行）</span></label>
+      </div>
+
         <!-- 1. 对话模式 -->
-        <div class="card card-full settings-section-card" data-section="mode">
+        <div class="card card-full settings-section-card" data-section="mode" data-mode-panel="all">
           <div class="panel-section-head">
             <div class="panel-section-title-wrap">
               <span class="section-kicker">01 · MODE</span>
@@ -292,7 +321,7 @@
         </div>
 
         <!-- 2. 连接与 OneBot -->
-        <div class="card settings-section-card" data-section="connection">
+        <div class="card settings-section-card" data-section="connection" data-mode-panel="onebot">
           <div class="panel-section-head">
             <div class="panel-section-title-wrap">
               <span class="section-kicker">02 · LINK</span>
@@ -529,7 +558,7 @@
         </div>
 
         <!-- 4. 播报与测试（TTS + 唤醒拾音） -->
-        <div class="card settings-section-card" data-section="playback">
+        <div class="card settings-section-card" data-section="playback" data-mode-panel="onebot">
           <div class="panel-section-head">
             <div class="panel-section-title-wrap">
               <span class="section-kicker">04 · AUDIO</span>
@@ -682,7 +711,7 @@
       <div class="banner banner-warn">
         <strong>额度与编码看板（额外能力预览 · 不属于基础配置）：</strong>
         基于 <strong>Swiper (MIT)</strong>、<strong>Chart.js (MIT)</strong> 与 <strong>Lucide (ISC)</strong> 构建的桌面 / 4 寸屏看板（参考轮播与额度展示思路，不含 Mac 专用功能或第三方视频素材）。
-        数据读取自本地 JSON（默认 <code>config/status.sample.json</code>，可由未追踪的 <code>config/status.local.json</code> 覆盖）。<strong>LX04 实机展示尚未验证。</strong>
+        <span class="dev-only status-sample-hint">开发用：状态数据来自本地 JSON。</span>
       </div>
 
       <div class="status-controls">
@@ -734,7 +763,7 @@
           <div class="hud-brand">
             <span id="statusBeacon" class="hud-beacon sample"></span>
             <span class="hud-title">LX04 状态看板</span>
-            <span id="statusSourceBadge" class="hud-badge hud-badge-warn">示例数据</span>
+            <span id="statusSourceBadge" class="hud-badge hud-badge-warn dev-only">示例数据</span>
           </div>
           <div class="hud-center">
             <span class="hud-chip" id="hudRepoChip">
@@ -768,7 +797,7 @@
                     <i data-lucide="gauge" class="icon-sm accent-cyan"></i>
                     <h3>AI 编码与助手额度</h3>
                   </div>
-                  <span id="statusSourceTag" class="hud-mono-tag">config/status.sample.json</span>
+                  <span id="statusSourceTag" class="hud-mono-tag dev-only">config/status.sample.json</span>
                 </div>
 
                 <div id="quotaGrid" class="quota-grid"></div>
@@ -923,5 +952,42 @@
   </footer>
 
   <script src="/static/app.js"></script>
+
+  <!-- 老爱桌面 · PhoneBox-style card standby (device-shell default idle) -->
+  <div id="standbyHome" aria-label="待机卡片桌面">
+    <div class="standby-grid">
+      <div class="standby-row">
+        <div class="standby-card standby-card-wide">
+          <div class="standby-kicker">老爱桌面</div>
+          <div id="standbyClockTime" class="standby-clock-time">00:00</div>
+          <div id="standbyClockDate" class="standby-clock-date">----</div>
+        </div>
+        <div class="standby-card standby-card-narrow">
+          <div class="standby-kicker">额度</div>
+          <h3>助手用量</h3>
+          <div id="standbyQuotaList"></div>
+        </div>
+      </div>
+      <div class="standby-row">
+        <div class="standby-card standby-card-third standby-actions">
+          <div class="standby-kicker">快捷</div>
+          <button type="button" id="standbyWakeBtn" class="primary">语音唤醒</button>
+          <button type="button" id="standbySettingsBtn">打开设置</button>
+        </div>
+        <div class="standby-card standby-card-third">
+          <div class="standby-kicker">模式</div>
+          <h3 id="standbyModeTitle">模式 2 · OneBot</h3>
+          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球。可在设置里更换对话模式。</p>
+        </div>
+        <div class="standby-card standby-card-third">
+          <div class="standby-kicker">状态</div>
+          <h3>音箱就绪</h3>
+          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">设备已连接，等待唤醒。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button type="button" id="floatingSettingsFab" class="floating-settings-fab" title="设置" aria-label="打开设置">⚙</button>
 </body>
 </html>

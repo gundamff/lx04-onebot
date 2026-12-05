@@ -6,8 +6,8 @@ import android.content.Intent;
 import android.os.Build;
 
 /**
- * Receives BOOT_COMPLETED, periodic AlarmManager wakeups, and heartbeats from the
- * main LX04-OneBot shell (io.github.gundamff.lx04onebot).
+ * Receives BOOT_COMPLETED, periodic AlarmManager wakeups, and focus-aware heartbeats
+ * from the main 老爱桌面 shell (io.github.gundamff.lx04onebot).
  */
 public class WatchdogReceiver extends BroadcastReceiver {
     private static final String ACTION_MAIN_HEARTBEAT = "io.github.gundamff.lx04onebot.ACTION_HEARTBEAT";
@@ -22,8 +22,10 @@ public class WatchdogReceiver extends BroadcastReceiver {
 
         if (ACTION_MAIN_HEARTBEAT.equals(action)) {
             long ts = intent.getLongExtra("ts", System.currentTimeMillis());
-            WatchdogPrefs.recordHeartbeat(context, ts);
+            boolean focused = intent.getBooleanExtra("focused", false);
+            WatchdogPrefs.recordHeartbeat(context, ts, focused);
             serviceIntent.setAction(ReopenWatchdogService.ACTION_HEARTBEAT_PING);
+            serviceIntent.putExtra(ReopenWatchdogService.EXTRA_MAIN_FOCUSED, focused);
         } else if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || ReopenWatchdogService.ACTION_ALARM_CHECK.equals(action)) {

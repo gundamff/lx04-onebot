@@ -25,15 +25,17 @@ import android.view.WindowManager;
 import android.widget.TextView;
 
 /**
- * Lightweight foreground keep-alive service for the LX04 WebView shell.
+ * Lightweight foreground keep-alive service for 老爱桌面 (io.github.gundamff.lx04onebot).
  *
  * Responsibilities:
  * 1. Keeps an ongoing foreground notification tapping back into MainActivity.
  * 2. stopWithTask=false + onTaskRemoved best-effort relaunch if the task is merely removed.
- * 3. Shows a compact SYSTEM_ALERT_WINDOW reopen bubble while MainActivity is backgrounded
- *    (when overlay permission is granted).
- * 4. Emits a periodic lightweight heartbeat to the separate-UID :reopen watchdog package
- *    (io.github.gundamff.lx04onebot.reopen) if installed.
+ * 3. Shows and periodically re-asserts an auxiliary SYSTEM_ALERT_WINDOW return bubble while
+ *    MainActivity is backgrounded/unfocused (detecting torn-down or detached WindowManager views
+ *    instead of skipping solely because a local View reference is non-null).
+ * 4. Emits periodic heartbeats (with focused=true/false) to the separate-UID :reopen watchdog
+ *    package (io.github.gundamff.lx04onebot.reopen) so cross-UID re-entry and force-stop recovery
+ *    stay in sync.
  *
  * Honest limit: if com.xiaomi.micolauncher force-stops io.github.gundamff.lx04onebot,
  * Android terminates this entire UID (including START_STICKY, overlay, and own alarms).
@@ -51,11 +53,13 @@ public class KioskKeepAliveService extends Service {
     private static final int NOTIFICATION_ID = 1004;
     private static final int TASK_REMOVED_REQUEST_CODE = 1041;
     private static final long HEARTBEAT_INTERVAL_MS = 15000L;
+    private static final long OVERLAY_ASSERT_INTERVAL_MS = 4000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WindowManager windowManager;
     private View overlayBubble;
-    private boolean mainFocused = true;
+    private WindowManager.LayoutParams overlayLayoutParams;
+    private boolean mainFocused = false;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -64,6 +68,30 @@ public class KioskKeepAliveService extends Service {
             handler.postDelayed(this, HEARTBEAT_INTERVAL_MS);
         }
     };
+
+    private final Runnable overlayAssertTask = new Runnable() {
+        @Override
+        public void run() {
+            if (mainFocused) {
+                return;
+            }
+            ensureReopenBubbleVisible();
+            handler.postDelayed(this, OVERLAY_ASSERT_INTERVAL_MS);
+        }
+    };
+
+    private static boolean isViewAttached(View view) {
+        if (view == null) {
+            return false;
+        }
+        if (!view.isAttachedToWindow()) {
+            return false;
+        }
+        if (view.getWindowToken() == null || view.getParent() == null) {
+            return false;
+        }
+        return view.getVisibility() == View.VISIBLE;
+    }
 
     @Override
     public void onCreate() {
@@ -122,7 +150,7 @@ public class KioskKeepAliveService extends Service {
                 getString(R.string.keepalive_channel_name),
                 NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("LX04-OneBot WebView foreground keep-alive");
+        channel.setDescription(getString(R.string.keepalive_channel_desc));
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             nm.createNotificationChannel(channel);
@@ -139,15 +167,19 @@ public class KioskKeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
-        if (intent != null && intent.getAction() != null) {
-            String action = intent.getAction();
-            if (ACTION_ACTIVITY_FOREGROUND.equals(action)) {
-                mainFocused = true;
-                hideReopenBubble();
-            } else if (ACTION_ACTIVITY_BACKGROUND.equals(action)) {
-                mainFocused = false;
-                showReopenBubbleIfAllowed();
-            }
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_ACTIVITY_FOREGROUND.equals(action)) {
+            mainFocused = true;
+            stopOverlayAssertLoop();
+            hideReopenBubble();
+        } else if (ACTION_ACTIVITY_BACKGROUND.equals(action)) {
+            mainFocused = false;
+            ensureReopenBubbleVisible();
+            startOverlayAssertLoop();
+        } else if (!mainFocused) {
+            // Service started/restarted (e.g., START_STICKY or boot) without MainActivity focus.
+            ensureReopenBubbleVisible();
+            startOverlayAssertLoop();
         }
         sendHeartbeatToWatchdog();
         return START_STICKY;
@@ -157,7 +189,10 @@ public class KioskKeepAliveService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
         mainFocused = false;
-        showReopenBubbleIfAllowed();
+        ensureReopenBubbleVisible();
+        startOverlayAssertLoop();
+        sendHeartbeatToWatchdog();
+
         // Best-effort relaunch when task is swiped/cleared without a UID force-stop.
         try {
             startActivity(buildMainLaunchIntent());
@@ -184,15 +219,41 @@ public class KioskKeepAliveService extends Service {
         }
     }
 
-    private void showReopenBubbleIfAllowed() {
-        if (mainFocused || overlayBubble != null || windowManager == null) {
+    private void startOverlayAssertLoop() {
+        handler.removeCallbacks(overlayAssertTask);
+        handler.postDelayed(overlayAssertTask, OVERLAY_ASSERT_INTERVAL_MS);
+    }
+
+    private void stopOverlayAssertLoop() {
+        handler.removeCallbacks(overlayAssertTask);
+    }
+
+    private void ensureReopenBubbleVisible() {
+        if (mainFocused || windowManager == null) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            hideReopenBubble();
             return;
         }
+
+        // Verify existing view is genuinely attached and accepted by WindowManager.
+        // Never skip solely because overlayBubble != null: OEM layers can tear down the window
+        // while leaving a stale local View reference.
+        if (overlayBubble != null) {
+            if (isViewAttached(overlayBubble) && overlayLayoutParams != null) {
+                try {
+                    windowManager.updateViewLayout(overlayBubble, overlayLayoutParams);
+                    return;
+                } catch (Exception ignored) {
+                    // Window token invalidated; recreate below.
+                }
+            }
+            hideReopenBubble();
+        }
+
         try {
-            TextView pill = new TextView(this);
+            final TextView pill = new TextView(this);
             pill.setText(R.string.reopen_bubble_label);
             pill.setTextColor(Color.parseColor("#E0F2FE"));
             pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -201,6 +262,20 @@ public class KioskKeepAliveService extends Service {
             int padH = dpToPx(12);
             int padV = dpToPx(6);
             pill.setPadding(padH, padV, padH, padV);
+            pill.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(View v) {
+                    // Attached cleanly.
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(View v) {
+                    if (overlayBubble == v) {
+                        overlayBubble = null;
+                        overlayLayoutParams = null;
+                    }
+                }
+            });
             pill.setOnClickListener(v -> {
                 hideReopenBubble();
                 try {
@@ -208,6 +283,12 @@ public class KioskKeepAliveService extends Service {
                 } catch (Exception ignored) {
                     // Ignored if restricted by OEM window policy.
                 }
+                // If MainActivity fails to focus (e.g. OEM restriction), re-assert the bubble quickly.
+                handler.postDelayed(() -> {
+                    if (!mainFocused) {
+                        ensureReopenBubbleVisible();
+                    }
+                }, 1500L);
             });
 
             int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -228,19 +309,27 @@ public class KioskKeepAliveService extends Service {
 
             windowManager.addView(pill, lp);
             overlayBubble = pill;
+            overlayLayoutParams = lp;
         } catch (Exception ignored) {
             overlayBubble = null;
+            overlayLayoutParams = null;
         }
     }
 
     private void hideReopenBubble() {
-        if (overlayBubble != null && windowManager != null) {
+        View viewToRemove = overlayBubble;
+        overlayBubble = null;
+        overlayLayoutParams = null;
+        if (viewToRemove != null && windowManager != null) {
             try {
-                windowManager.removeView(overlayBubble);
+                windowManager.removeViewImmediate(viewToRemove);
             } catch (Exception ignored) {
-                // View may already be detached.
+                try {
+                    windowManager.removeView(viewToRemove);
+                } catch (Exception ignoredAgain) {
+                    // View may already be detached.
+                }
             }
-            overlayBubble = null;
         }
     }
 
@@ -266,7 +355,9 @@ public class KioskKeepAliveService extends Service {
 
     @Override
     public void onDestroy() {
-        handler.removeCallbacks(heartbeatTask);
+        mainFocused = false;
+        sendHeartbeatToWatchdog();
+        handler.removeCallbacksAndMessages(null);
         hideReopenBubble();
         super.onDestroy();
     }

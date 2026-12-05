@@ -1,16 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="reopen_app_name">LX04-OneBot 看护</string>
-    <string name="reopen_launcher_label">打开 LX04-OneBot</string>
-    <string name="watchdog_channel_name">LX04-OneBot 跨进程看护</string>
-    <string name="watchdog_notification_title">LX04-OneBot 跨 UID 看护运行中</string>
-    <string name="watchdog_notification_text">主包若被桌面强停将尝试拉起；点击查看看护状态或立即重开</string>
-    <string name="reopen_panel_title">LX04-OneBot 跨 UID 看护与快捷入口</string>
-    <string name="reopen_panel_honesty">说明：独立包名 io.github.gundamff.lx04onebot.reopen。若 micolauncher 仅强停主包，本看护可尝试拉起；若本包也被强停或开机广播受限，请直接点击桌面「打开 LX04-OneBot」。</string>
-    <string name="btn_open_main_now">立即打开 LX04-OneBot</string>
-    <string name="btn_toggle_watchdog_on">自动看护：已开启（点击暂停）</string>
-    <string name="btn_toggle_watchdog_off">自动看护：已暂停（点击开启）</string>
+    <!-- Product display name (centralized user-visible strings for :reopen watchdog) -->
+    <string name="reopen_app_name">老爱桌面·看护</string>
+    <string name="reopen_launcher_label">老爱桌面·看护</string>
+
+    <!-- Foreground watchdog notification & channel -->
+    <string name="watchdog_channel_name">老爱桌面看护服务</string>
+    <string name="watchdog_channel_desc">在老爱桌面切后台或被系统强停时保留返回入口并尝试拉起</string>
+    <string name="watchdog_notification_title">老爱桌面·看护运行中</string>
+    <string name="watchdog_notification_text">切回系统桌面时保留返回入口，主程序被强停将尝试拉起；点按查看状态</string>
+
+    <!-- Status / control panel -->
+    <string name="reopen_panel_title">老爱桌面·看护</string>
+    <string name="reopen_panel_honesty">说明：独立包名 io.github.gundamff.lx04onebot.reopen。当老爱桌面切回系统桌面或仅主程序被强停时，本服务保留返回悬浮入口并在强停时尝试拉起；若本看护也被系统强停，请从应用列表重新打开「老爱桌面」或「老爱桌面·看护」。</string>
+    <string name="btn_open_main_now">打开老爱桌面</string>
+    <string name="btn_toggle_watchdog_on">强停自动拉起：已开启（点按暂停）</string>
+    <string name="btn_toggle_watchdog_off">强停自动拉起：已暂停（点按开启）</string>
     <string name="btn_close_panel">关闭</string>
-    <string name="reopen_overlay_label">重开 LX04</string>
-    <string name="status_main_missing">未检测到主包 io.github.gundamff.lx04onebot，请先安装 app-debug.apk。</string>
+
+    <!-- Surviving cross-UID return overlay pill -->
+    <string name="reopen_overlay_label">打开老爱桌面</string>
+
+    <!-- Status summary strings -->
+    <string name="status_main_missing">未检测到老爱桌面主程序（io.github.gundamff.lx04onebot），请先安装 app-debug.apk。</string>
+    <string name="status_state_stopped">已强停 (FLAG_STOPPED)</string>
+    <string name="status_state_foreground">前台显示中</string>
+    <string name="status_state_background">已切至后台</string>
+    <string name="status_state_installed">已安装/等待心跳</string>
+    <string name="status_no_heartbeat">尚无心跳</string>
+    <string name="status_seconds_ago">%1$ds 前</string>
+    <string name="status_summary_format">主程序：%1$s · 心跳：%2$s · 累计拉起：%3$d (%4$s)</string>
 </resources>

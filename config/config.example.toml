@@ -10,7 +10,7 @@
 # 绝对不要将任何 LX04 固件或刷机操作用于家里现有的 X08E 或其他型号！
 expected_model = "LX04"
 device_id = "lx04-desk-01"
-device_name = "桌面小爱 LX04"
+device_name = "老爱桌面"
 # 推荐设备底座：社区官改 SP5.5（刷完多为 2.99.99 开发版，从「英语绘本」进安卓桌面）
 firmware_target = "sp5.5"
 

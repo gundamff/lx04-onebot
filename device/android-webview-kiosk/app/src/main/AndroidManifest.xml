@@ -16,6 +16,8 @@
     <!-- Granted later via lx04-flash/scripts/04-install-app-and-grant.ps1 on a verified LX04 (unverified). -->
     <uses-permission android:name="android.permission.READ_LOGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Best-effort legacy shortcut fallback on older launchers (ignored silently if unsupported). -->
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
     <queries>
         <package android:name="io.github.gundamff.lx04onebot.reopen" />
@@ -47,12 +49,12 @@
         </activity>
 
         <!--
-          Optional HOME+DEFAULT entry so LX04-OneBot can be chosen in Android's
-          Home chooser while remaining strictly landscape and preserving MAIN+LAUNCHER.
+          Optional HOME+DEFAULT entry disabled by default so pressing Home does NOT pop
+          the home-app chooser or fight MicoLauncher. Re-enable manually via ADB only if desired.
         -->
         <activity-alias
             android:name=".HomeLauncherAlias"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/home_alias_label"

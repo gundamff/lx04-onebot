@@ -1,98 +1,130 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Sized for LX04 4-inch 800x480 landscape (hdpi 1.5x -> 533x320 dp).
-  Razor-thin chrome budget: 14dp banner + 34dp unified tab/url bar + 1dp divider = 49dp (~74px).
-  Leaves ~406px (84.6% of screen height) for the WebView content stage.
+  Fullscreen 800x480 landscape household shell for 老爱桌面.
+  - WebView fills 100% of the screen; zero permanent shell chrome, tabs, URL bar, or debug banner.
+  - A discreet low-profile bottom-left corner gear toggles Web /settings (and returns to /orb).
+  - The native service-address panel stays hidden by default and is only opened from the
+    connection-error recovery screen or explicitly from Web Settings -> 高级 / 排障.
 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#05070C"
     android:focusable="true"
-    android:focusableInTouchMode="true"
-    android:orientation="vertical">
+    android:focusableInTouchMode="true">
 
-    <TextView
-        android:id="@+id/unverifiedBanner"
+    <WebView
+        android:id="@+id/webView"
         android:layout_width="match_parent"
-        android:layout_height="14dp"
-        android:background="#1A130D"
-        android:ellipsize="end"
-        android:gravity="center"
-        android:includeFontPadding="false"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp"
-        android:singleLine="true"
-        android:text="@string/unverified_banner"
-        android:textColor="#E2B27A"
-        android:textSize="9sp" />
+        android:layout_height="match_parent" />
 
+    <!-- Connection recovery overlay (only shown when the LAN service cannot be reached) -->
     <LinearLayout
-        android:id="@+id/topDock"
+        android:id="@+id/errorPanel"
         android:layout_width="match_parent"
-        android:layout_height="34dp"
-        android:background="#090D16"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="6dp"
-        android:paddingTop="3dp"
-        android:paddingRight="6dp"
-        android:paddingBottom="3dp">
+        android:layout_height="match_parent"
+        android:background="#F205070C"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/load_error_title"
+            android:textColor="#F8FAFC"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="@string/load_error_body"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/errorUrlText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:ellipsize="middle"
+            android:singleLine="true"
+            android:textColor="#7DD3FC"
+            android:textSize="11.5sp" />
 
         <LinearLayout
-            android:id="@+id/navBar"
             android:layout_width="wrap_content"
-            android:layout_height="match_parent"
-            android:gravity="center_vertical"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/btnOrb"
+                android:id="@+id/btnErrorRetry"
                 style="@style/Widget.Lx04.ShellTab"
                 android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="4dp"
-                android:paddingLeft="9dp"
-                android:paddingRight="9dp"
-                android:text="@string/btn_orb"
-                android:textSize="11sp" />
+                android:layout_height="34dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_shell_tab_active"
+                android:paddingLeft="18dp"
+                android:paddingRight="18dp"
+                android:text="@string/btn_retry"
+                android:textColor="#E0F2FE"
+                android:textSize="12sp" />
 
             <Button
-                android:id="@+id/btnSettings"
+                android:id="@+id/btnErrorChangeUrl"
                 style="@style/Widget.Lx04.ShellTab"
                 android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="4dp"
-                android:paddingLeft="9dp"
-                android:paddingRight="9dp"
-                android:text="@string/btn_settings"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnStatus"
-                style="@style/Widget.Lx04.ShellTab"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginEnd="6dp"
-                android:paddingLeft="9dp"
-                android:paddingRight="9dp"
-                android:text="@string/btn_status"
-                android:textSize="11sp" />
+                android:layout_height="34dp"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp"
+                android:text="@string/btn_open_shell_url_bar"
+                android:textColor="#CBD5E1"
+                android:textSize="12sp" />
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- Hidden-by-default native service-address panel (error recovery or Web Settings 高级 only) -->
+    <LinearLayout
+        android:id="@+id/shellUrlOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#F5090D16"
+        android:orientation="vertical"
+        android:visibility="gone">
 
         <LinearLayout
             android:id="@+id/urlBar"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingLeft="10dp"
+            android:paddingTop="6dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:singleLine="true"
+                android:text="@string/shell_url_panel_title"
+                android:textColor="#CBD5E1"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
 
             <EditText
                 android:id="@+id/urlInput"
                 android:layout_width="0dp"
-                android:layout_height="26dp"
+                android:layout_height="30dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_shell_url"
                 android:gravity="center_vertical"
@@ -101,82 +133,58 @@
                 android:includeFontPadding="false"
                 android:inputType="textUri"
                 android:minHeight="0dp"
-                android:paddingLeft="8dp"
+                android:paddingLeft="10dp"
                 android:paddingTop="0dp"
-                android:paddingRight="8dp"
+                android:paddingRight="10dp"
                 android:paddingBottom="0dp"
                 android:singleLine="true"
-                android:textColor="#CBD5E1"
+                android:textColor="#E2E8F0"
                 android:textColorHint="#64748B"
-                android:textSize="11sp" />
-
-            <Button
-                android:id="@+id/btnReload"
-                style="@style/Widget.Lx04.ShellTab"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:layout_marginStart="4dp"
-                android:paddingLeft="8dp"
-                android:paddingRight="8dp"
-                android:text="@string/btn_reload"
-                android:textSize="10.5sp" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#1A2438" />
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <WebView
-            android:id="@+id/webView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <LinearLayout
-            android:id="@+id/errorPanel"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#E605070C"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="20dp"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/load_error_title"
-                android:textColor="#FCA5A5"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:gravity="center"
-                android:text="@string/load_error_body"
-                android:textColor="#CBD5E1"
                 android:textSize="11.5sp" />
 
             <Button
-                android:id="@+id/btnErrorRetry"
+                android:id="@+id/btnUrlApply"
                 style="@style/Widget.Lx04.ShellTab"
                 android:layout_width="wrap_content"
                 android:layout_height="30dp"
-                android:layout_marginTop="12dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_shell_tab_active"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:text="@string/btn_retry"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:text="@string/btn_url_apply"
                 android:textColor="#E0F2FE"
-                android:textSize="11.5sp" />
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnUrlClose"
+                style="@style/Widget.Lx04.ShellTab"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:layout_marginStart="6dp"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="@string/btn_url_close"
+                android:textSize="11sp" />
         </LinearLayout>
-    </FrameLayout>
-</LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#26344E" />
+    </LinearLayout>
+
+    <!-- Tiny discreet corner gear: tap -> /settings (or back to /orb) -->
+    <ImageButton
+        android:id="@+id/shellCornerBtn"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="8dp"
+        android:layout_marginBottom="8dp"
+        android:alpha="0.38"
+        android:background="@drawable/bg_shell_corner_btn"
+        android:contentDescription="@string/shell_corner_desc"
+        android:padding="6dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_shell_gear" />
+</FrameLayout>

@@ -9,7 +9,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Standalone desktop entry ("打开 LX04-OneBot") living in the separate :reopen UID.
+ * Standalone cross-UID watchdog entry ("老爱桌面·看护") living in the separate :reopen UID.
  *
  * - Normal launcher tap: ensures ReopenWatchdogService is running and immediately opens
  *   io.github.gundamff.lx04onebot/.MainActivity, then finishes cleanly.
@@ -26,11 +26,12 @@ public class ReopenActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ensureWatchdogStarted();
+        ensureWatchdogStarted(null);
 
         boolean stayOpen = getIntent() != null && getIntent().getBooleanExtra(EXTRA_STAY_OPEN, false);
         if (!stayOpen && ReopenWatchdogService.isMainInstalled(this)) {
             if (ReopenWatchdogService.tryLaunchMainApp(this, "LAUNCHER_TAP")) {
+                ensureWatchdogStarted(ReopenWatchdogService.ACTION_USER_OPENED_MAIN);
                 finish();
                 return;
             }
@@ -44,6 +45,7 @@ public class ReopenActivity extends Activity {
 
         btnOpenMain.setOnClickListener(v -> {
             if (ReopenWatchdogService.tryLaunchMainApp(this, "PANEL_OPEN")) {
+                ensureWatchdogStarted(ReopenWatchdogService.ACTION_USER_OPENED_MAIN);
                 finish();
             } else {
                 Toast.makeText(this, R.string.status_main_missing, Toast.LENGTH_LONG).show();
@@ -65,10 +67,11 @@ public class ReopenActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        ensureWatchdogStarted();
+        ensureWatchdogStarted(null);
         boolean stayOpen = intent != null && intent.getBooleanExtra(EXTRA_STAY_OPEN, false);
         if (!stayOpen && ReopenWatchdogService.isMainInstalled(this)) {
             if (ReopenWatchdogService.tryLaunchMainApp(this, "LAUNCHER_TAP")) {
+                ensureWatchdogStarted(ReopenWatchdogService.ACTION_USER_OPENED_MAIN);
                 finish();
                 return;
             }
@@ -76,9 +79,12 @@ public class ReopenActivity extends Activity {
         refreshStatusUi();
     }
 
-    private void ensureWatchdogStarted() {
+    private void ensureWatchdogStarted(String action) {
         try {
             Intent svc = new Intent(this, ReopenWatchdogService.class);
+            if (action != null) {
+                svc.setAction(action);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(svc);
             } else {
@@ -101,15 +107,34 @@ public class ReopenActivity extends Activity {
             statusText.setText(R.string.status_main_missing);
             return;
         }
+        long now = System.currentTimeMillis();
         boolean stopped = ReopenWatchdogService.isMainForceStopped(this);
         long lastHb = WatchdogPrefs.getLastHeartbeatMs(this);
+        boolean hbFresh = ReopenWatchdogService.isHeartbeatFresh(this, now);
+        boolean focused = WatchdogPrefs.isLastMainFocused(this);
+
+        String stateDesc;
+        if (stopped) {
+            stateDesc = getString(R.string.status_state_stopped);
+        } else if (hbFresh && focused) {
+            stateDesc = getString(R.string.status_state_foreground);
+        } else if (hbFresh) {
+            stateDesc = getString(R.string.status_state_background);
+        } else {
+            stateDesc = getString(R.string.status_state_installed);
+        }
+
         String hbDesc = lastHb > 0L
-                ? ((Math.max(0L, System.currentTimeMillis() - lastHb) / 1000L) + "s 前")
-                : "尚无心跳";
-        String summary = "主包状态：" + (stopped ? "已停止 (FLAG_STOPPED)" : "已安装/活跃")
-                + " · 最近心跳：" + hbDesc
-                + " · 累计拉起：" + WatchdogPrefs.getRelaunchCount(this)
-                + " (" + WatchdogPrefs.getLastReason(this) + ")";
+                ? getString(R.string.status_seconds_ago, Math.max(0L, now - lastHb) / 1000L)
+                : getString(R.string.status_no_heartbeat);
+
+        String summary = getString(
+                R.string.status_summary_format,
+                stateDesc,
+                hbDesc,
+                WatchdogPrefs.getRelaunchCount(this),
+                WatchdogPrefs.getLastReason(this)
+        );
         statusText.setText(summary);
     }
 }

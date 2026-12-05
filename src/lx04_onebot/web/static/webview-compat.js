@@ -1,24 +1,29 @@
 /**
- * LX04 / SP5.5 older Android WebView compatibility bootstrap.
+ * LX04 / SP5.5 older Android WebView compatibility & kiosk bootstrap.
  *
  * Target class: Android 8.1-era System WebView (Chromium ~61–70), common on
- * Xiaomi LX04 + community SP5.5. This file itself stays ES2017-safe (no
- * optional chaining, nullish coalescing, private fields, or replaceAll).
+ * Xiaomi LX04 + community SP5.5. This file stays ES2017/ES5-safe (no optional
+ * chaining, nullish coalescing, private fields, or replaceAll).
  *
- * Incompatibilities handled here:
- * - @aora-bot/element 0.3.0 uses class private fields (#) → parse-fails < Chrome 74
- * - Swiper 14 / Chart.js 4 use optional chaining / nullish coalescing → parse-fail < Chrome 80
- * - Lucide UMD may contain sparse optional chaining → skip when unsupported
- * - index.html historically loaded aora-bot as type=module
- *
- * Prefer graceful degradation: keep Aora Bot when the engine can parse it;
- * otherwise activate the CSS fallback orb and CSS/HTML status fallbacks.
+ * Also centralizes:
+ * - Web brand display name (default: 老爱桌面) + localStorage / Android shell sync
+ * - Kiosk / device mode detection (?kiosk=1, ?device=1, Lx04KioskShell, Lx04Kiosk UA)
+ * - Appearance presets (rounded / flat / seamless) applied before first paint
  */
 (function (global) {
   "use strict";
 
+  // Centralized web brand configuration (edit here to change default product title).
+  var BRAND_CONFIG = {
+    defaultDisplayName: "老爱桌面",
+    subtitle: "LX04 桌面助手 · 社区官改 SP5.5 · 音箱与电脑浏览器同套预览",
+    displayNameStorageKey: "lx04_display_name",
+    serviceUrlStorageKey: "lx04_service_url",
+  };
+
   var Compat = {
-    version: "1.1.0",
+    version: "1.2.0",
+    brand: BRAND_CONFIG,
     features: {},
     vendors: {
       aora: false,
@@ -26,6 +31,7 @@
       chart: false,
       lucide: false,
     },
+    kioskMode: false,
     useFallbackOrb: false,
     useCssCarousel: false,
     useCssCharts: false,
@@ -33,13 +39,12 @@
     appearanceStorageKey: "lx04_appearance_preset",
     appearancePresets: ["rounded", "flat", "seamless"],
     appearancePreset: "rounded",
+    displayName: BRAND_CONFIG.defaultDisplayName,
     ready: null,
   };
 
   function canParse(source) {
     try {
-      // Function constructor parses without executing side effects of the body
-      // beyond the declaration itself for these feature probes.
       // eslint-disable-next-line no-new-func
       new Function(source);
       return true;
@@ -98,6 +103,136 @@
     root.classList.add("no-css-has");
   }
 
+  // ==================== Kiosk / Device Mode Detection ====================
+  Compat.isKioskShell = function () {
+    try {
+      return !!(
+        global.Lx04KioskShell &&
+        typeof global.Lx04KioskShell.isKioskShell === "function" &&
+        global.Lx04KioskShell.isKioskShell()
+      );
+    } catch (err) {
+      return false;
+    }
+  };
+
+  function hasKioskQueryParam() {
+    try {
+      var search = (global.location && global.location.search) || "";
+      return /(?:[?&])(kiosk|device)=(1|true)(?:&|$)/i.test(search);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function hasKioskUserAgent() {
+    try {
+      var ua = (global.navigator && global.navigator.userAgent) || "";
+      return ua.indexOf("Lx04Kiosk/") !== -1;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  Compat.detectKioskMode = function () {
+    var active = Compat.isKioskShell() || hasKioskQueryParam() || hasKioskUserAgent();
+    Compat.kioskMode = active;
+    if (active) {
+      root.classList.add("kiosk-mode");
+      if (Compat.isKioskShell()) {
+        root.classList.add("kiosk-android-shell");
+      }
+    } else {
+      root.classList.remove("kiosk-mode");
+      root.classList.remove("kiosk-android-shell");
+    }
+    return active;
+  };
+
+  Compat.isKioskMode = function () {
+    return !!Compat.kioskMode;
+  };
+
+  // ==================== Centralized Display Name ====================
+  Compat.normalizeDisplayName = function (raw) {
+    var text = String(raw === undefined || raw === null ? "" : raw).trim();
+    if (!text) {
+      return BRAND_CONFIG.defaultDisplayName;
+    }
+    if (text.length > 24) {
+      return text.slice(0, 24);
+    }
+    return text;
+  };
+
+  Compat.getDisplayName = function () {
+    var stored = "";
+    try {
+      if (global.localStorage) {
+        stored = global.localStorage.getItem(BRAND_CONFIG.displayNameStorageKey) || "";
+      }
+    } catch (err) {
+      stored = "";
+    }
+    if (!stored && Compat.isKioskShell()) {
+      try {
+        if (typeof global.Lx04KioskShell.getDisplayName === "function") {
+          stored = global.Lx04KioskShell.getDisplayName() || "";
+        }
+      } catch (err) {
+        stored = "";
+      }
+    }
+    Compat.displayName = Compat.normalizeDisplayName(stored);
+    return Compat.displayName;
+  };
+
+  Compat.applyDisplayName = function (name) {
+    var finalName = Compat.normalizeDisplayName(name || Compat.getDisplayName());
+    Compat.displayName = finalName;
+    try {
+      document.title = finalName + " · LX04 控制台";
+    } catch (err) {}
+
+    var nodes = document.querySelectorAll("[data-brand-title]");
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].textContent = finalName;
+    }
+    var hudTitle = document.getElementById("hudStatusTitle");
+    if (hudTitle) {
+      hudTitle.textContent = finalName + " · 状态看板";
+    }
+    var settingsTitle = document.getElementById("settingsPageTitle");
+    if (settingsTitle) {
+      settingsTitle.textContent = finalName + " · 设置";
+    }
+    return finalName;
+  };
+
+  Compat.setDisplayName = function (rawName) {
+    var cleaned = Compat.normalizeDisplayName(rawName);
+    Compat.displayName = cleaned;
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(BRAND_CONFIG.displayNameStorageKey, cleaned);
+      }
+    } catch (err) {
+      // Ignore restricted storage.
+    }
+    if (Compat.isKioskShell()) {
+      try {
+        if (typeof global.Lx04KioskShell.setDisplayName === "function") {
+          global.Lx04KioskShell.setDisplayName(cleaned);
+        }
+      } catch (err) {
+        // Ignore bridge errors.
+      }
+    }
+    Compat.applyDisplayName(cleaned);
+    return cleaned;
+  };
+
+  // ==================== Appearance Presets ====================
   function normalizeAppearancePreset(name) {
     var val = String(name || "").toLowerCase();
     for (var i = 0; i < Compat.appearancePresets.length; i++) {
@@ -150,11 +285,17 @@
     return Compat.appearancePreset;
   };
 
-  // Apply saved appearance immediately on <html> (and mirror onto <body> once ready).
+  // Apply kiosk mode, saved appearance, and display name immediately to prevent layout flash.
+  Compat.detectKioskMode();
   Compat.applyAppearancePreset(readStoredAppearance(), false);
+  Compat.getDisplayName();
   if (document.addEventListener) {
     document.addEventListener("DOMContentLoaded", function () {
       syncAppearanceClasses(document.body, Compat.appearancePreset);
+      if (Compat.kioskMode && document.body) {
+        document.body.classList.add("kiosk-mode");
+      }
+      Compat.applyDisplayName(Compat.displayName);
     });
   }
 
@@ -241,7 +382,6 @@
     var states = ["state-idle", "state-listening", "state-thinking", "state-speaking", "state-error"];
     var nodes = document.querySelectorAll(".aora-fallback");
     for (var i = 0; i < nodes.length; i++) {
-      // Preserve size/visibility classes (e.g. fallback-sm, fallback-xs, hidden).
       for (var s = 0; s < states.length; s++) {
         nodes[i].classList.remove(states[s]);
       }
@@ -264,6 +404,7 @@
 
   Compat.boot = function () {
     Compat.ready = (async function () {
+      Compat.detectKioskMode();
       var canModernBundle =
         Compat.features.privateFields &&
         Compat.features.optionalChaining &&
@@ -271,7 +412,6 @@
 
       if (canModernBundle && Compat.features.customElements) {
         try {
-          // Prefer classic script; the vendored file is an IIFE bundle, not ESM.
           await loadScript("/static/vendor/aora-bot/aora-bot.js", { module: false });
           Compat.vendors.aora = await waitForAora(3000);
         } catch (err) {
@@ -313,6 +453,7 @@
       if (Compat.useTextIcons) root.classList.add("text-icons");
 
       Compat.applyAppearancePreset(Compat.appearancePreset, false);
+      Compat.applyDisplayName(Compat.getDisplayName());
       Compat.markModeCardChecked();
       return Compat;
     })();
@@ -320,5 +461,6 @@
     return Compat.ready;
   };
 
+  global.LX04Brand = BRAND_CONFIG;
   global.LX04Compat = Compat;
 })(window);

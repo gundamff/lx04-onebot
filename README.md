@@ -146,7 +146,7 @@ python -m lx04_onebot --collect-status
 
 1. 前往 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 按顺序完成 `-DryRun` → 底标确认与设备检查 → 备份 → 刷入社区官改 SP5.5。
 2. 在本仓库 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 使用本机 Android SDK 同时构建薄 Kiosk 主壳与跨 UID 看护 Debug APK（`:app:assembleDebug` + `:reopen:assembleDebug`），或从 [GitHub Actions](https://github.com/gundamff/lx04-onebot/actions/workflows/build-kiosk-apk.yml) 下载 `app-debug` 与 `reopen-debug` 两个调试 APK（仓库不提交 `*.apk` 与 `gradle-wrapper.jar`）。
-3. 使用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装主壳 APK 并授予权限，再一并安装 `reopen-debug.apk`（独立包 `io.github.gundamff.lx04onebot.reopen`，桌面图标「打开 LX04-OneBot」，用于在 `micolauncher` 仅强停主包时尝试跨 UID 拉起；若两包均被强停则需手动重进）。随后在音箱端打开 **LX04-OneBot**，将 UI 地址指向电脑局域网 IP（如 `http://<电脑局域网IP>:8765/orb`，并在 `/orb` / `/settings` / `/status` 间切换）。
+3. 使用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装主壳 APK（图标名 **老爱桌面**）并授予权限，再一并安装 `reopen-debug.apk`（独立包 `io.github.gundamff.lx04onebot.reopen`，图标名 **老爱桌面·看护**，用于在切回 MicoLauncher 或主包被强停时保留返回悬浮入口并尝试跨 UID 拉起；若两包均被强停则需手动重进）。随后在音箱端打开 **老爱桌面**，在设置页或长按左下角将电脑服务地址指向电脑局域网 IP（如 `http://<电脑局域网IP>:8765/orb`，并在 `/orb` / `/settings` / `/status` 间切换；入口说明见 [`device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md`](device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md)）。
 4. 使用 `lx04-flash` 的 `scripts/05-capture-logcat-sp55.ps1` 抓取实机 `logcat` 核对 Goldloli 唤醒/获选/ASR 路径（Goldloli 仅在原厂 `2.42.118` 上验证过），脱敏后再将实测正则填入本机 `config/config.local.toml`。
 
 详见 [`docs/hardware-notes.md`](docs/hardware-notes.md) 与 [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)。

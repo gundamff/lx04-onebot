@@ -5,13 +5,20 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -20,73 +27,142 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.List;
+import java.util.Locale;
+
 /**
- * Thin landscape WebView shell for the 800x480 LX04 panel.
- * Loads the same PC/LAN Python UI (/orb, /settings, /status).
- * Does NOT implement OneBot, TTS, or wake/ASR logic.
+ * Fullscreen landscape WebView shell for 老爱桌面 on 800x480 LX04 panels.
  *
- * Keepalive honesty:
- * - Never calls finish() in onPause/onStop.
- * - Coordinates with KioskKeepAliveService for foreground notification + optional
- *   SYSTEM_ALERT_WINDOW reopen bubble when merely backgrounded.
- * - If com.xiaomi.micolauncher force-stops this package, this UID is terminated
- *   and same-app mechanisms cannot self-revive; install the companion :reopen
- *   watchdog APK (io.github.gundamff.lx04onebot.reopen) for cross-UID recovery.
+ * - Default-loads the LAN web standby UI at /orb?device=1 with zero permanent native chrome.
+ * - Exposes window.Lx04KioskShell JS bridge so Web /settings can read & persist the service URL,
+ *   display name, and Mode-1 wake preference toggles directly into Android SharedPreferences
+ *   (prefs only; never executes appops / setprop / force-stop).
+ * - A discreet bottom-left corner gear switches cleanly to Web /settings (and back to /orb).
+ *   The native service-address panel is hidden by default and only reachable from the load-error
+ *   recovery overlay or explicitly from Web Settings -> 高级 / 排障.
+ * - Keeps MAIN+LAUNCHER as the entry; HomeLauncherAlias stays disabled so MicoLauncher remains
+ *   the system HOME (preserving OEM arbitration/audio).
  */
 public class MainActivity extends Activity {
     public static final String EXTRA_START_URL = "start_url";
+
     private static final String PREFS = "lx04_kiosk";
     private static final String KEY_URL = "ui_url";
+    private static final String KEY_DISPLAY_NAME = "display_name";
+    private static final String KEY_WAKE_PREFS = "wake_takeover_prefs";
+    private static final String KEY_PIN_SHORTCUT_REQUESTED = "pin_shortcut_requested";
+    private static final String SHORTCUT_ID_MAIN = "laoaizhuomian_main";
+    private static final String KIOSK_UA_TOKEN = "Lx04Kiosk/1";
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private View rootView;
     private WebView webView;
     private EditText urlInput;
     private LinearLayout errorPanel;
-    private Button btnOrb;
-    private Button btnSettings;
-    private Button btnStatus;
+    private TextView errorUrlText;
+    private LinearLayout urlOverlay;
     private PowerManager.WakeLock wakeLock;
+
+    private String savedServiceUrl;
+    private boolean mainFrameLoadError = false;
+    private boolean activityResumed = false;
+    private boolean windowFocused = false;
+
+    private final Runnable focusVerifyTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && (!activityResumed || !windowFocused)) {
+                notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_BACKGROUND);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
+        enterImmersiveFullscreen();
 
         rootView = findViewById(R.id.root);
         webView = findViewById(R.id.webView);
         urlInput = findViewById(R.id.urlInput);
         errorPanel = findViewById(R.id.errorPanel);
-        Button btnReload = findViewById(R.id.btnReload);
+        errorUrlText = findViewById(R.id.errorUrlText);
+        urlOverlay = findViewById(R.id.shellUrlOverlay);
+
+        Button btnUrlApply = findViewById(R.id.btnUrlApply);
+        Button btnUrlClose = findViewById(R.id.btnUrlClose);
         Button btnErrorRetry = findViewById(R.id.btnErrorRetry);
-        btnOrb = findViewById(R.id.btnOrb);
-        btnSettings = findViewById(R.id.btnSettings);
-        btnStatus = findViewById(R.id.btnStatus);
+        Button btnErrorChangeUrl = findViewById(R.id.btnErrorChangeUrl);
+        ImageButton shellCornerBtn = findViewById(R.id.shellCornerBtn);
 
         configureWebView();
 
-        String initial = resolveStartUrl(getIntent());
-        urlInput.setText(initial);
-        updateActiveNavTab(initial);
-
-        btnReload.setOnClickListener(v -> loadCurrentUrl());
-        if (btnErrorRetry != null) {
-            btnErrorRetry.setOnClickListener(v -> loadCurrentUrl());
+        savedServiceUrl = resolveStartUrl(getIntent());
+        if (urlInput != null) {
+            urlInput.setText(savedServiceUrl);
         }
-        btnOrb.setOnClickListener(v -> navigateToPath("/orb"));
-        btnSettings.setOnClickListener(v -> navigateToPath("/settings"));
-        btnStatus.setOnClickListener(v -> navigateToPath("/status"));
-        urlInput.setOnEditorActionListener((v, actionId, event) -> {
-            loadCurrentUrl();
-            return true;
-        });
+
+        if (btnUrlApply != null) {
+            btnUrlApply.setOnClickListener(v -> applyUrlFromInput(true));
+        }
+        if (btnUrlClose != null) {
+            btnUrlClose.setOnClickListener(v -> setUrlOverlayVisible(false));
+        }
+        if (btnErrorRetry != null) {
+            btnErrorRetry.setOnClickListener(v -> loadUrlIntoWebView(withDeviceQuery(readPersistedServiceUrl())));
+        }
+        if (btnErrorChangeUrl != null) {
+            btnErrorChangeUrl.setOnClickListener(v -> {
+                if (urlInput != null) {
+                    urlInput.setText(readPersistedServiceUrl());
+                }
+                setUrlOverlayVisible(true);
+                if (urlInput != null) {
+                    urlInput.requestFocus();
+                }
+            });
+        }
+        if (urlInput != null) {
+            urlInput.setOnEditorActionListener((v, actionId, event) -> {
+                applyUrlFromInput(true);
+                return true;
+            });
+        }
+        if (shellCornerBtn != null) {
+            shellCornerBtn.setOnClickListener(v -> onCornerButtonTap());
+        }
 
         acquireWakeLock();
+        requestPinLauncherShortcutOnce();
         notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-        loadCurrentUrl();
+        loadUrlIntoWebView(withDeviceQuery(savedServiceUrl));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enterImmersiveFullscreen() {
+        try {
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                );
+            }
+        } catch (Throwable ignored) {
+            // Best-effort immersive flags across Android 8.1+ devices.
+        }
     }
 
     @Override
@@ -95,9 +171,13 @@ public class MainActivity extends Activity {
         setIntent(intent);
         if (intent != null) {
             String extraUrl = intent.getStringExtra(EXTRA_START_URL);
-            if (extraUrl != null && extraUrl.trim().length() > 0) {
-                urlInput.setText(extraUrl.trim());
-                loadCurrentUrl();
+            String normalized = normalizeServiceUrl(extraUrl);
+            if (normalized != null) {
+                persistServiceUrl(normalized);
+                if (urlInput != null) {
+                    urlInput.setText(normalized);
+                }
+                loadUrlIntoWebView(withDeviceQuery(normalized));
             }
         }
         notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
@@ -106,15 +186,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
+        enterImmersiveFullscreen();
         if (webView != null) {
             webView.onResume();
         }
-        notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+        uiHandler.removeCallbacks(focusVerifyTask);
+        if (hasWindowFocus()) {
+            windowFocused = true;
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+        } else {
+            uiHandler.postDelayed(focusVerifyTask, 900L);
+        }
     }
 
     @Override
     protected void onPause() {
         // Deliberately do NOT call finish(): keep activity + WebView warm when backgrounded.
+        activityResumed = false;
+        windowFocused = false;
+        uiHandler.removeCallbacks(focusVerifyTask);
         if (webView != null) {
             webView.onPause();
         }
@@ -125,11 +216,27 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        activityResumed = false;
+        windowFocused = false;
+        uiHandler.removeCallbacks(focusVerifyTask);
+        if (!isFinishing()) {
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_BACKGROUND);
+        }
+        super.onStop();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        windowFocused = hasFocus;
+        uiHandler.removeCallbacks(focusVerifyTask);
         if (hasFocus) {
+            enterImmersiveFullscreen();
+        }
+        if (hasFocus && activityResumed) {
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-        } else if (!isFinishing()) {
+        } else if (!hasFocus && !isFinishing()) {
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_BACKGROUND);
         }
     }
@@ -148,15 +255,192 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Best-effort request to pin a launcher shortcut on Android 8.0+ launchers that support it.
+     * MicoLauncher typically ignores or declines third-party pin requests; failures are caught cleanly.
+     */
+    private void requestPinLauncherShortcutOnce() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_PIN_SHORTCUT_REQUESTED, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_PIN_SHORTCUT_REQUESTED, true).apply();
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                return;
+            }
+            List<ShortcutInfo> pinned = sm.getPinnedShortcuts();
+            if (pinned != null) {
+                for (ShortcutInfo item : pinned) {
+                    if (item != null && SHORTCUT_ID_MAIN.equals(item.getId())) {
+                        return;
+                    }
+                }
+            }
+            Intent launchIntent = new Intent(this, MainActivity.class);
+            launchIntent.setAction(Intent.ACTION_MAIN);
+            launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+
+            ShortcutInfo shortcut = new ShortcutInfo.Builder(this, SHORTCUT_ID_MAIN)
+                    .setShortLabel(getString(R.string.shortcut_short_label))
+                    .setLongLabel(getString(R.string.shortcut_long_label))
+                    .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                    .setIntent(launchIntent)
+                    .build();
+            sm.requestPinShortcut(shortcut, null);
+        } catch (Throwable ignored) {
+            // Best-effort only; never interrupt launch on custom OEM launchers.
+        }
+    }
+
     private String resolveStartUrl(Intent intent) {
         if (intent != null) {
-            String fromExtra = intent.getStringExtra(EXTRA_START_URL);
-            if (fromExtra != null && fromExtra.trim().length() > 0) {
-                return fromExtra.trim();
+            String fromExtra = normalizeServiceUrl(intent.getStringExtra(EXTRA_START_URL));
+            if (fromExtra != null) {
+                persistServiceUrl(fromExtra);
+                return fromExtra;
             }
         }
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        return prefs.getString(KEY_URL, BuildConfig.DEFAULT_UI_URL);
+        String stored = normalizeServiceUrl(prefs.getString(KEY_URL, null));
+        if (stored != null) {
+            return stored;
+        }
+        return BuildConfig.DEFAULT_UI_URL;
+    }
+
+    private void persistServiceUrl(String normalizedUrl) {
+        savedServiceUrl = normalizedUrl;
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_URL, normalizedUrl)
+                .commit();
+    }
+
+    private String readPersistedServiceUrl() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = normalizeServiceUrl(prefs.getString(KEY_URL, null));
+        if (stored != null) {
+            return stored;
+        }
+        return savedServiceUrl != null ? savedServiceUrl : BuildConfig.DEFAULT_UI_URL;
+    }
+
+    private String readPersistedDisplayName() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = prefs.getString(KEY_DISPLAY_NAME, null);
+        if (stored != null && stored.trim().length() > 0) {
+            return stored.trim();
+        }
+        return getString(R.string.app_name);
+    }
+
+    private String persistDisplayName(String rawName) {
+        String cleaned = rawName != null ? rawName.trim() : "";
+        if (cleaned.length() == 0) {
+            cleaned = getString(R.string.app_name);
+        }
+        if (cleaned.length() > 24) {
+            cleaned = cleaned.substring(0, 24);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DISPLAY_NAME, cleaned)
+                .commit();
+        return cleaned;
+    }
+
+    private String readPersistedWakePrefsJson() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = prefs.getString(KEY_WAKE_PREFS, null);
+        return (stored != null && stored.trim().length() > 0) ? stored : "{}";
+    }
+
+    private boolean persistWakePrefsJson(String rawJson) {
+        String cleaned = rawJson != null ? rawJson.trim() : "{}";
+        if (cleaned.length() == 0 || cleaned.length() > 2048) {
+            return false;
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_WAKE_PREFS, cleaned)
+                .commit();
+        return true;
+    }
+
+    static String normalizeServiceUrl(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() == 0) {
+            return null;
+        }
+        String lower = trimmed.toLowerCase(Locale.US);
+        if (lower.startsWith("javascript:") || lower.startsWith("file:") || lower.startsWith("content:")) {
+            return null;
+        }
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            trimmed = "http://" + trimmed;
+            lower = trimmed.toLowerCase(Locale.US);
+        }
+        int schemeIdx = lower.indexOf("://");
+        if (schemeIdx < 0 || trimmed.length() <= schemeIdx + 3) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    static String extractOrigin(String url) {
+        String normalized = normalizeServiceUrl(url);
+        if (normalized == null) {
+            normalized = BuildConfig.DEFAULT_UI_URL;
+        }
+        int scheme = normalized.indexOf("://");
+        if (scheme > 0) {
+            int pathStart = normalized.indexOf('/', scheme + 3);
+            if (pathStart > 0) {
+                return normalized.substring(0, pathStart);
+            }
+            int queryStart = normalized.indexOf('?', scheme + 3);
+            if (queryStart > 0) {
+                return normalized.substring(0, queryStart);
+            }
+        }
+        return normalized;
+    }
+
+    static String withDeviceQuery(String rawUrl) {
+        String url = normalizeServiceUrl(rawUrl);
+        if (url == null) {
+            url = BuildConfig.DEFAULT_UI_URL;
+        }
+        String fragment = "";
+        int hashIdx = url.indexOf('#');
+        if (hashIdx >= 0) {
+            fragment = url.substring(hashIdx);
+            url = url.substring(0, hashIdx);
+        }
+
+        int scheme = url.indexOf("://");
+        int pathStart = scheme > 0 ? url.indexOf('/', scheme + 3) : -1;
+        int queryStart = url.indexOf('?');
+        if (pathStart < 0 && queryStart < 0) {
+            url = url + "/orb";
+        } else if (pathStart == url.length() - 1 && queryStart < 0) {
+            url = url + "orb";
+        }
+
+        String lower = url.toLowerCase(Locale.US);
+        if (!lower.contains("device=") && !lower.contains("kiosk=")) {
+            url = url + (url.contains("?") ? "&device=1" : "?device=1");
+        }
+        return url + fragment;
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -174,23 +458,34 @@ public class MainActivity extends Activity {
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
+
+        String defaultUa = settings.getUserAgentString();
+        if (defaultUa != null && !defaultUa.contains(KIOSK_UA_TOKEN)) {
+            settings.setUserAgentString(defaultUa + " " + KIOSK_UA_TOKEN);
+        }
+
         webView.setBackgroundColor(Color.parseColor("#05070C"));
+        webView.addJavascriptInterface(new KioskJsBridge(), "Lx04KioskShell");
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                mainFrameLoadError = false;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                errorPanel.setVisibility(View.GONE);
-                if (url != null && url.startsWith("http")) {
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, url).apply();
-                    urlInput.setText(url);
-                    updateActiveNavTab(url);
+                if (!mainFrameLoadError && errorPanel != null) {
+                    errorPanel.setVisibility(View.GONE);
                 }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
-                    errorPanel.setVisibility(View.VISIBLE);
+                    mainFrameLoadError = true;
+                    showLoadErrorPanel();
                 }
             }
 
@@ -198,28 +493,56 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
                 if (failingUrl == null || failingUrl.equals(view.getUrl())) {
-                    errorPanel.setVisibility(View.VISIBLE);
+                    mainFrameLoadError = true;
+                    showLoadErrorPanel();
                 }
             }
         });
     }
 
-    private void updateActiveNavTab(String url) {
-        String lower = url != null ? url.toLowerCase() : "";
-        boolean isSettings = lower.contains("/settings");
-        boolean isStatus = lower.contains("/status");
-        boolean isOrb = !isSettings && !isStatus;
-        styleTabButton(btnOrb, isOrb);
-        styleTabButton(btnSettings, isSettings);
-        styleTabButton(btnStatus, isStatus);
+    private void showLoadErrorPanel() {
+        if (errorUrlText != null) {
+            errorUrlText.setText(readPersistedServiceUrl());
+        }
+        if (errorPanel != null) {
+            errorPanel.setVisibility(View.VISIBLE);
+        }
     }
 
-    private void styleTabButton(Button button, boolean active) {
-        if (button == null) {
+    private void setUrlOverlayVisible(boolean visible) {
+        if (urlOverlay == null) {
             return;
         }
-        button.setBackgroundResource(active ? R.drawable.bg_shell_tab_active : R.drawable.bg_shell_tab);
-        button.setTextColor(active ? Color.parseColor("#E0F2FE") : Color.parseColor("#94A3B8"));
+        urlOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) {
+            clearUrlFocus();
+            enterImmersiveFullscreen();
+        }
+    }
+
+    private void onCornerButtonTap() {
+        if (mainFrameLoadError || (errorPanel != null && errorPanel.getVisibility() == View.VISIBLE)) {
+            if (urlInput != null) {
+                urlInput.setText(readPersistedServiceUrl());
+            }
+            setUrlOverlayVisible(true);
+            return;
+        }
+
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){if(window.Lx04WebApp&&typeof window.Lx04WebApp.toggleSettings==='function'){window.Lx04WebApp.toggleSettings();return 'ok';}return 'fallback';})()",
+                    value -> {
+                        if (value == null || !value.contains("ok")) {
+                            String currentUrl = webView.getUrl();
+                            boolean onSettings = currentUrl != null && currentUrl.toLowerCase(Locale.US).contains("/settings");
+                            navigateToRoute(onSettings ? "/orb" : "/settings");
+                        }
+                    }
+            );
+        } else {
+            navigateToRoute("/settings");
+        }
     }
 
     private void clearUrlFocus() {
@@ -235,38 +558,51 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadCurrentUrl() {
-        String url = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
-        if (url.length() == 0) {
-            Toast.makeText(this, R.string.url_hint, Toast.LENGTH_SHORT).show();
+    private void applyUrlFromInput(boolean hideOverlayAfter) {
+        String raw = urlInput != null && urlInput.getText() != null ? urlInput.getText().toString() : "";
+        String normalized = normalizeServiceUrl(raw);
+        if (normalized == null) {
+            Toast.makeText(this, R.string.url_invalid_toast, Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            url = "http://" + url;
-            urlInput.setText(url);
+        if (urlInput != null) {
+            urlInput.setText(normalized);
         }
+        persistServiceUrl(normalized);
         clearUrlFocus();
-        errorPanel.setVisibility(View.GONE);
-        updateActiveNavTab(url);
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, url).apply();
+        if (hideOverlayAfter) {
+            setUrlOverlayVisible(false);
+        }
+        Toast.makeText(this, R.string.url_saved_toast, Toast.LENGTH_SHORT).show();
+        loadUrlIntoWebView(withDeviceQuery(normalized));
+    }
+
+        private String ensureDeviceFlag(String url) {
+        if (url == null || url.length() == 0) {
+            return "http://127.0.0.1:8765/orb?device=1";
+        }
+        if (url.contains("device=") || url.contains("kiosk=")) {
+            return url;
+        }
+        return url.contains("?") ? (url + "&device=1") : (url + "?device=1");
+    }
+
+    private void loadUrlIntoWebView(String url) {
+        url = ensureDeviceFlag(url);
+        if (webView == null || url == null) {
+            return;
+        }
+        mainFrameLoadError = false;
+        if (errorPanel != null) {
+            errorPanel.setVisibility(View.GONE);
+        }
         webView.loadUrl(url);
     }
 
-    private void navigateToPath(String path) {
-        String current = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
-        if (current.length() == 0) {
-            current = BuildConfig.DEFAULT_UI_URL;
-        }
-        String base = current;
-        int scheme = base.indexOf("://");
-        if (scheme > 0) {
-            int pathStart = base.indexOf('/', scheme + 3);
-            if (pathStart > 0) {
-                base = base.substring(0, pathStart);
-            }
-        }
-        urlInput.setText(base + path);
-        loadCurrentUrl();
+    private void navigateToRoute(String path) {
+        String origin = extractOrigin(readPersistedServiceUrl());
+        String target = origin + path;
+        loadUrlIntoWebView(withDeviceQuery(target));
     }
 
     @SuppressWarnings("deprecation")
@@ -287,10 +623,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }
         if (webView != null) {
+            webView.removeJavascriptInterface("Lx04KioskShell");
             webView.destroy();
         }
         super.onDestroy();
@@ -298,11 +636,94 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (urlOverlay != null && urlOverlay.getVisibility() == View.VISIBLE) {
+            setUrlOverlayVisible(false);
+            return;
+        }
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
         }
         // Keep the shell task warm rather than destroying MainActivity on back press.
         moveTaskToBack(true);
+    }
+
+    /**
+     * WebView JavaScript bridge allowing Web /settings to read and persist the service URL,
+     * display name, and Mode-1 UI preference flags cleanly in Android SharedPreferences.
+     * Prefs-only: never executes appops, setprop, or force-stop commands.
+     */
+    private final class KioskJsBridge {
+        @JavascriptInterface
+        public boolean isKioskShell() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getServiceUrl() {
+            return readPersistedServiceUrl();
+        }
+
+        @JavascriptInterface
+        public String getServiceBaseUrl() {
+            return extractOrigin(readPersistedServiceUrl());
+        }
+
+        @JavascriptInterface
+        public boolean setServiceUrl(final String rawUrl) {
+            return setServiceUrl(rawUrl, true);
+        }
+
+        @JavascriptInterface
+        public boolean setServiceUrl(final String rawUrl, final boolean reloadNow) {
+            final String normalized = normalizeServiceUrl(rawUrl);
+            if (normalized == null) {
+                return false;
+            }
+            persistServiceUrl(normalized);
+            uiHandler.post(() -> {
+                if (urlInput != null) {
+                    urlInput.setText(normalized);
+                }
+                if (reloadNow) {
+                    setUrlOverlayVisible(false);
+                    loadUrlIntoWebView(withDeviceQuery(normalized));
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getDisplayName() {
+            return readPersistedDisplayName();
+        }
+
+        @JavascriptInterface
+        public String setDisplayName(final String rawName) {
+            return persistDisplayName(rawName);
+        }
+
+        @JavascriptInterface
+        public String getWakePrefsJson() {
+            return readPersistedWakePrefsJson();
+        }
+
+        @JavascriptInterface
+        public boolean setWakePrefsJson(final String rawJson) {
+            return persistWakePrefsJson(rawJson);
+        }
+
+        @JavascriptInterface
+        public void openShellUrlBar() {
+            uiHandler.post(() -> {
+                if (urlInput != null) {
+                    urlInput.setText(readPersistedServiceUrl());
+                }
+                setUrlOverlayVisible(true);
+                if (urlInput != null) {
+                    urlInput.requestFocus();
+                }
+            });
+        }
     }
 }

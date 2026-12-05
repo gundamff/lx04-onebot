@@ -109,7 +109,7 @@ class LogcatPatternConfig:
 class DeviceConfig:
     expected_model: str = SUPPORTED_DEVICE_MODEL
     device_id: str = "lx04-desk-01"
-    device_name: str = "小爱触屏音箱 LX04"
+    device_name: str = "老爱桌面"
     firmware_target: str = "sp5.5"
     source_mode: str = "mock"
     logcat_patterns: LogcatPatternConfig = field(default_factory=LogcatPatternConfig)

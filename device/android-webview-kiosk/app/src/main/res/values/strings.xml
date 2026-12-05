@@ -1,18 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LX04-OneBot</string>
-    <string name="home_alias_label">LX04-OneBot 桌面</string>
-    <string name="keepalive_channel_name">LX04-OneBot 前台保活</string>
-    <string name="keepalive_notification_title">LX04-OneBot 运行中</string>
-    <string name="keepalive_notification_text">点击返回表情球终端（若被桌面强停需配合独立看护包重启）</string>
-    <string name="load_error_title">无法加载局域网 Web UI</string>
-    <string name="load_error_body">请确认电脑端已启动 lx04-onebot Web 服务（--serve --host 0.0.0.0），并在顶栏填入可达地址。本壳不实现 OneBot / TTS / 唤醒逻辑。</string>
-    <string name="btn_retry">重试加载</string>
+    <!-- Product display name (centralized user-visible strings for :app) -->
+    <string name="app_name">老爱桌面</string>
+    <string name="home_alias_label">老爱桌面</string>
+    <string name="shortcut_short_label">老爱桌面</string>
+    <string name="shortcut_long_label">打开老爱桌面</string>
+
+    <!-- Foreground keepalive notification & channel -->
+    <string name="keepalive_channel_name">老爱桌面保活服务</string>
+    <string name="keepalive_channel_desc">保持老爱桌面运行并在切后台时提供返回入口</string>
+    <string name="keepalive_notification_title">老爱桌面运行中</string>
+    <string name="keepalive_notification_text">点按返回老爱桌面（如被系统强停将由看护服务尝试拉起）</string>
+
+    <!-- Background auxiliary return bubble -->
+    <string name="reopen_bubble_label">老爱桌面</string>
+
+    <!-- Fullscreen shell corner gear & gated service-address panel (error recovery / Web 高级 only) -->
+    <string name="shell_corner_desc">打开老爱桌面设置</string>
+    <string name="shell_url_panel_title">电脑服务地址</string>
     <string name="url_hint">http://192.168.x.x:8765/orb</string>
-    <string name="btn_reload">刷新</string>
-    <string name="btn_orb">表情球</string>
-    <string name="btn_settings">设置</string>
-    <string name="btn_status">看板</string>
-    <string name="unverified_banner">LX04-OneBot · Kiosk 薄壳（保活/旁路待 SP5.5 实机复核）</string>
-    <string name="reopen_bubble_label">返回 LX04</string>
+    <string name="btn_url_apply">保存并连接</string>
+    <string name="btn_url_close">关闭</string>
+    <string name="url_saved_toast">服务地址已保存</string>
+    <string name="url_invalid_toast">请输入有效地址（例如 http://192.168.x.x:8765/orb）</string>
+
+    <!-- Load error overlay -->
+    <string name="load_error_title">暂未连接到电脑服务</string>
+    <string name="load_error_body">请确认电脑端老爱桌面服务已启动，或点按下方「更改服务地址」填写电脑局域网地址。</string>
+    <string name="btn_retry">重试连接</string>
+    <string name="btn_open_shell_url_bar">更改服务地址</string>
 </resources>
