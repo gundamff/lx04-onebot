@@ -990,12 +990,13 @@ def main(argv: list[str] | None = None) -> int:
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
-    # Path B keeps mute through our TTS. Prefer STREAM_MUSIC mute so STREAM_ALARM
-    # MediaPlayer replies remain audible while stock Speak (MUSIC) stays silenced.
+    # Path B keeps mute through our TTS. Device MediaPlayer uses STREAM_ALARM so
+    # replies can remain audible under master_mute (LX04 probe: stream_music_mute
+    # does not flip dumpsys; prefer master_mute / auto).
     mute_backend = args.mute_backend
     if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and mute_backend == "auto":
-        mute_backend = "stream_music_mute"
-        log("Path B: mute_backend auto -> stream_music_mute (STREAM_ALARM TTS)")
+        mute_backend = "master_mute"
+        log("Path B: mute_backend auto -> master_mute (STREAM_ALARM TTS under keep-mute)")
 
     set_mute_guard(
         AudioServiceMuteGuard(
