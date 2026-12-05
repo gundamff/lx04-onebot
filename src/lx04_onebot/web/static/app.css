@@ -3737,3 +3737,32 @@ body.device-shell .fallback-wave.is-quiet[data-wave-active="false"] {
 body.device-shell #orbFallbackWave {
   display: flex !important;
 }
+
+/* Device shell mono: pin reactive wave to the left of the orb; keep dual captions visible */
+body.device-shell.standby-orb #aoraFallbackMain,
+body.device-shell.standby-orb .aora-fallback {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
+  position: absolute !important;
+  left: 4% !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  z-index: 5 !important;
+  height: 42% !important;
+  gap: 4px !important;
+}
+body.device-shell.standby-orb .orb-dialog-captions {
+  display: flex !important;
+  position: relative !important;
+  z-index: 6 !important;
+  margin-top: 0.6rem !important;
+}
+body.device-shell.standby-orb .orb-line.user,
+body.device-shell.standby-orb .orb-line.ai {
+  font-size: clamp(14px, 3.2vw, 20px) !important;
+}
+

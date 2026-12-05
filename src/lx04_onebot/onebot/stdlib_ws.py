@@ -171,7 +171,9 @@ async def connect_stdlib_ws(
     status_line = (await asyncio.wait_for(reader.readline(), timeout=timeout)).decode(
         "latin-1", errors="replace"
     ).strip()
-    if " 101 " not in status_line:
+    # Hypercorn/h11 may reply "HTTP/1.1 101" with no reason phrase.
+    status_parts = status_line.split()
+    if len(status_parts) < 2 or status_parts[1] != "101":
         writer.close()
         raise ConnectionError(f"WebSocket handshake failed: {status_line!r}")
 

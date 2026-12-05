@@ -789,7 +789,18 @@ public class MainActivity extends Activity {
             } else {
                 navigateToRoute("/orb?device=1&stage=orb");
             }
-            WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, readPersistedServiceUrl());
+            boolean prewarmOnly = false;
+            try {
+                Intent it = getIntent();
+                prewarmOnly = it != null && it.getBooleanExtra("prewarm", false);
+                if (prewarmOnly) {
+                    it.removeExtra("prewarm");
+                    setIntent(it);
+                }
+            } catch (Throwable ignored) {}
+            if (!prewarmOnly) {
+                WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, readPersistedServiceUrl());
+            }
         });
         return true;
     }

@@ -68,9 +68,23 @@ def extract_text(line):
         m=pat.search(line)
         if m: return m.group("text").strip().strip('"')
     return None
+
+def prewarm_orb():
+    """Cold-start MainActivity/WebView once, then bounce back to PhoneBox so first wake is warm."""
+    try:
+        log("prewarm: launch orb activity")
+        adb("shell", "am", "start", "-n", "io.github.gundamff.lx04onebot/.MainActivity",
+            "--es", "stage", "orb", "--ez", "prewarm", "true")
+        time.sleep(2.5)
+        # Return to PhoneBox without showing 老爱桌面 pill
+        adb("shell", "am", "start", "-n", "net.oxog.phonebox.deskpanel/.MainActivity")
+        log("prewarm: back to PhoneBox")
+    except Exception as exc:
+        log(f"prewarm failed: {exc}")
+
 def main():
     global _last_won
-    log(f"wake bridge start serial={SERIAL} api={API}"); assert_takeover_ops()
+    log(f"wake bridge start serial={SERIAL} api={API}"); assert_takeover_ops(); prewarm_orb()
     proc=subprocess.Popen([ADB,"-s",SERIAL,"logcat","-v","threadtime"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
     assert proc.stdout
     try:
