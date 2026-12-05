@@ -190,6 +190,7 @@ def test_runtime_reuses_single_reverse_ws_connection_for_consecutive_chats(
         local_config_path=tmp_path / "config.local.toml",
         secrets_path=tmp_path / "secrets.local.json",
         plugins_dir=REPO_ROOT / "plugins",
+        asr_debug_dir=tmp_path / "asr_debug",
     )
     runtime.config = replace(
         runtime.config,
@@ -393,6 +394,7 @@ def test_asr_chat_empty_stt_returns_chinese_error_subtitle(
         local_config_path=tmp_path / "config.local.toml",
         secrets_path=tmp_path / "secrets.local.json",
         plugins_dir=REPO_ROOT / "plugins",
+        asr_debug_dir=tmp_path / "asr_debug",
     )
     monkeypatch.setattr(
         "lx04_onebot.web.runtime.transcribe_wav_bytes",

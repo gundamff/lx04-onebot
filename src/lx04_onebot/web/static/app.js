@@ -3423,13 +3423,26 @@
       var orbTabBtn = document.querySelector('.nav-btn[data-tab="orb"]');
       if (orbTabBtn) orbTabBtn.click();
     }
-    // Voice-wake acknowledgement: enter listening so 「我在」 shows briefly
-    // and the left waveform binds to mic / listening level (not a static idle orb).
+    // Voice-wake acknowledgement: clear any stale captions first, then enter listening
+    // so 「我在」 shows cleanly and the left waveform binds to mic / listening level.
     try {
+      if (window.Lx04WebApp && typeof window.Lx04WebApp.clearDialogCaptions === 'function') {
+        window.Lx04WebApp.clearDialogCaptions();
+      }
       if (window.Lx04WebApp && typeof window.Lx04WebApp.setOrbState === 'function') {
         window.Lx04WebApp.setOrbState('listening', '我在', { triggerBounce: true, enteredNew: true });
       } else if (typeof window.renderOrbView === 'function') {
         window.renderOrbView('listening', '我在', { triggerBounce: true });
+      }
+      var uClear = document.getElementById('orbUserLine');
+      if (uClear) {
+        uClear.textContent = '';
+        uClear.setAttribute('hidden', '');
+      }
+      var aListen = document.getElementById('orbAiLine');
+      if (aListen) {
+        aListen.textContent = '我在';
+        aListen.removeAttribute('hidden');
       }
     } catch (eListen) {}
     if (!fromNative) {
@@ -3543,20 +3556,57 @@
     el.removeAttribute("hidden");
   }
 
+  function clearDialogCaptions() {
+    setLine(document.getElementById("orbUserLine"), "");
+    setLine(document.getElementById("orbAiLine"), "");
+  }
+
   function updateDialogCaptionsFromOrb(snap) {
     var userEl = document.getElementById("orbUserLine");
     var aiEl = document.getElementById("orbAiLine");
     if (!userEl || !aiEl) return;
+    var st = (snap && snap.orb_state) || "idle";
     var hist = (snap && snap.history) || [];
     var last = hist.length ? hist[0] : null;
-    var userText = last && last.user_text ? last.user_text : "";
-    var aiText = (snap && snap.subtitle) || (last && last.reply_text) || "";
-    // While listening with only wake ack, keep AI line as status subtitle.
+    var lastSource = (snap && snap.last_turn_source) || (last && last.reply_source) || "";
+    var hasExplicitUser = !!(snap && (typeof snap.caption_user === "string" || typeof snap.user_text === "string"));
+    var explicitUser = snap && typeof snap.caption_user === "string"
+      ? snap.caption_user
+      : (snap && typeof snap.user_text === "string" ? snap.user_text : "");
+    var hasExplicitAi = !!(snap && (typeof snap.caption_ai === "string" || typeof snap.subtitle === "string"));
+    var explicitAi = snap && typeof snap.caption_ai === "string"
+      ? snap.caption_ai
+      : (snap && typeof snap.subtitle === "string" ? snap.subtitle : "");
+
+    var userText = "";
+    var aiText = "";
+
+    if (st === "listening") {
+      // Fresh listening session: never resurrect stale history[0].user_text.
+      userText = explicitUser.trim();
+      aiText = explicitAi.trim();
+    } else if (st === "thinking") {
+      // Only show explicit user_text for the active turn; never fall back to stale history.
+      userText = explicitUser.trim();
+      aiText = explicitAi.trim();
+    } else if (st === "error" || lastSource === "stt_empty") {
+      // On stt_empty or error with empty user_text, keep #orbUserLine cleared and hidden.
+      userText = explicitUser.trim();
+      aiText = explicitAi.trim();
+    } else if (hasExplicitUser || hasExplicitAi) {
+      userText = explicitUser.trim();
+      aiText = explicitAi.trim();
+    } else {
+      userText = last && last.user_text ? String(last.user_text).trim() : "";
+      aiText = last && last.reply_text ? String(last.reply_text).trim() : "";
+    }
+
     setLine(userEl, userText);
     setLine(aiEl, aiText);
   }
 
   window.Lx04WebApp = window.Lx04WebApp || {};
+  window.Lx04WebApp.clearDialogCaptions = clearDialogCaptions;
   window.Lx04WebApp.updateDialogCaptionsFromOrb = updateDialogCaptionsFromOrb;
 
   var _orbPollTimer = null;

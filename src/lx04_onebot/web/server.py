@@ -223,7 +223,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/orb/state":
                 state = str(body.get("state", "idle"))
                 subtitle = body.get("subtitle")
-                snap = rt.set_preview_orb_state(state, subtitle=subtitle if isinstance(subtitle, str) else None)
+                user_text = body.get("user_text")
+                if user_text is None and "caption_user" in body:
+                    user_text = body.get("caption_user")
+                clear_captions = bool(body.get("clear_captions", False))
+                turn_source = body.get("turn_source")
+                snap = rt.set_preview_orb_state(
+                    state,
+                    subtitle=subtitle if isinstance(subtitle, str) else None,
+                    user_text=user_text if isinstance(user_text, str) else None,
+                    clear_captions=clear_captions,
+                    turn_source=turn_source if isinstance(turn_source, str) else None,
+                )
                 self._send_json(HTTPStatus.OK, snap)
                 return
 

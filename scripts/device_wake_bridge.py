@@ -139,9 +139,29 @@ def api_json(path: str, payload: dict[str, Any] | None = None, *, api_base: str 
         raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
 
 
-def set_orb(state: str, subtitle: str, *, api_base: str | None = None) -> None:
+def set_orb(
+    state: str,
+    subtitle: str,
+    *,
+    api_base: str | None = None,
+    user_text: str | None = None,
+    clear_captions: bool = False,
+    turn_source: str | None = None,
+) -> None:
+    payload: dict[str, Any] = {"state": state, "subtitle": subtitle}
+    if clear_captions or state == "listening" or (state == "idle" and not subtitle):
+        payload["clear_captions"] = True
+        payload["user_text"] = "" if user_text is None else user_text
+    elif user_text is not None:
+        payload["user_text"] = user_text
+    elif state == "error":
+        payload["user_text"] = ""
+        if turn_source is None and "没听清" in subtitle:
+            payload["turn_source"] = "stt_empty"
+    if turn_source is not None:
+        payload["turn_source"] = turn_source
     try:
-        api_json("/api/orb/state", {"state": state, "subtitle": subtitle}, api_base=api_base)
+        api_json("/api/orb/state", payload, api_base=api_base)
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
 
@@ -178,6 +198,9 @@ def show_orb(*, use_adb: bool = True, api_base: str | None = None) -> None:
     global _in_call
     _cancel_hangup_timer()
     _in_call = True
+    # Clear stale captions on the server BEFORE bringing MainActivity to front
+    # so the orb WebView never polls a stale user line from an earlier turn.
+    set_orb("listening", "我在", api_base=api_base)
     if use_adb:
         # Launch MainActivity orb IMMEDIATELY on wake (do not block on appops/pm grant before am start).
         adb(
@@ -193,7 +216,6 @@ def show_orb(*, use_adb: bool = True, api_base: str | None = None) -> None:
             "orb",
         )
         _assert_takeover_ops_async()
-    set_orb("listening", "我在", api_base=api_base)
 
 
 def hangup_to_standby(
@@ -286,7 +308,8 @@ def handle_wake_speech_event(
 
 
 def maybe_open_tavern(text: str) -> bool:
-    if not re.search(r"酒馆|tavern|DSH", text, re.I):
+    cleaned = (text or "").strip()
+    if not cleaned or not re.search(r"酒馆|tavern|DSH", cleaned, re.I):
         return False
     if not DSH_START.is_file():
         return False
@@ -317,8 +340,9 @@ def handle_query(
         _last_text, _last_at = text, now
     log(f"ASR final: {text}")
     show_orb(use_adb=use_adb, api_base=api_base)
-    set_orb("thinking", text, api_base=api_base)
-    payload = text if not maybe_open_tavern(text) else f"{text}（已在电脑尝试启动 DSH 酒馆）"
+    set_orb("thinking", text, api_base=api_base, user_text=text)
+    tavern_launched = maybe_open_tavern(text)
+    payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
     res: dict[str, Any] | None = None
     try:
         res = api_json(
@@ -329,11 +353,11 @@ def handle_query(
         log(
             f"OneBot ok src={res.get('reply_source')} reply={(res.get('reply_text') or '')[:100]}"
         )
-        set_orb("speaking", res.get("reply_text") or "", api_base=api_base)
+        set_orb("speaking", res.get("reply_text") or "", api_base=api_base, user_text=payload)
     except Exception as exc:
         err_msg = str(exc) or repr(exc)
         log(f"chat failed: {err_msg}")
-        set_orb("error", err_msg, api_base=api_base)
+        set_orb("error", err_msg, api_base=api_base, user_text="")
         res = {"handled": False, "error": err_msg, "user_text": text}
     if schedule_hangup:
         _schedule_hangup(12.0, use_adb=use_adb)

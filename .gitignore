@@ -29,6 +29,7 @@ config/secrets.*
 logs/
 *.log
 audio_cache/
+asr_debug/
 captures/
 dumps/
 *.pcap

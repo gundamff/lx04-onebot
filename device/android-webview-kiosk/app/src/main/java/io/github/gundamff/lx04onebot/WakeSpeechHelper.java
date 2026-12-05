@@ -22,12 +22,18 @@ import android.webkit.WebView;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Scanner;
 
 /**
@@ -46,9 +52,10 @@ public final class WakeSpeechHelper {
 
     private static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SAMPLES = 1600; // 100ms
-    private static final int PRE_ROLL_FRAMES = 6;  // 600ms
+    private static final int PRE_ROLL_FRAMES = 8;  // 800ms pre-roll so short commands are not clipped
     private static final int MAX_WAIT_NO_SPEECH_FRAMES = 90; // 9.0s
-    private static final int SILENCE_STOP_FRAMES = 14; // 1.4s
+    private static final int SILENCE_STOP_FRAMES = 18; // 1.8s trailing silence (less aggressive cut)
+    private static final int MIN_SPEECH_FRAMES_BEFORE_SILENCE_STOP = 6; // >= 600ms speech window before cut
     private static final int MAX_SPEECH_FRAMES = 100; // 10.0s
     private static final int MAX_ALL_PCM_BYTES = SAMPLE_RATE * 2 * 10; // 10.0s
     private static final long SETTLE_DELAY_MS = 35L;
@@ -165,10 +172,15 @@ public final class WakeSpeechHelper {
                 + " recordAudioPerm=" + permOk
                 + " srAvailable=" + srAvail);
 
+        // Immediately clear BOTH #orbUserLine and #orbAiLine on fresh wake and clear server preview captions.
+        eval(webView, uiHandler, "listening", "", "");
+        postOrbStateAsync(mySession, origin, "listening", "我在听…", "", true, "");
+
         if (!permOk) {
             activeSession = false;
             Log.i(TAG, "RECORD_AUDIO permission missing; aborting capture");
             eval(webView, uiHandler, "error", "缺少麦克风权限，请授权 RECORD_AUDIO", "");
+            postOrbStateAsync(mySession, origin, "error", "缺少麦克风权限，请授权 RECORD_AUDIO", "", false, "perm_missing");
             return;
         }
 
@@ -238,6 +250,7 @@ public final class WakeSpeechHelper {
                                 activeSession = false;
                                 Log.i(TAG, "SpeechRecognizer user-visible error=" + srErrorName(error) + " session=" + mySession);
                                 eval(webView, uiHandler, "error", "没听清，请再说一次", "");
+                                postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", false, "stt_empty");
                                 return;
                             }
                         }
@@ -253,6 +266,7 @@ public final class WakeSpeechHelper {
                             activeSession = false;
                             Log.i(TAG, "SpeechRecognizer onResults empty session=" + mySession);
                             eval(webView, uiHandler, "error", "没听清，请再说一次", "");
+                            postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", false, "stt_empty");
                             return;
                         }
                         final String text = list.get(0).trim();
@@ -304,54 +318,86 @@ public final class WakeSpeechHelper {
         }
     }
 
-    private static AudioRecord openAudioRecordWithRetry(int mySession) {
-        int minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-        );
-        if (minBuf <= 0) {
-            minBuf = FRAME_SAMPLES * 4;
+    private static String audioSourceName(int src) {
+        switch (src) {
+            case MediaRecorder.AudioSource.MIC: return "MIC";
+            case MediaRecorder.AudioSource.VOICE_RECOGNITION: return "VOICE_RECOGNITION";
+            case MediaRecorder.AudioSource.DEFAULT: return "DEFAULT";
+            default: return "SRC_" + src;
         }
-        int bufBytes = Math.max(minBuf * 2, FRAME_SAMPLES * 4);
+    }
+
+    private static AudioRecord openAudioRecordWithRetry(int mySession) {
+        // Prefer MIC before VOICE_RECOGNITION: on LX04, aivs loopback can distort/attenuate VOICE_RECOGNITION.
         int[] sources = new int[]{
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.DEFAULT
         };
+        int[] candidateRates = new int[]{SAMPLE_RATE, 48000, 44100};
 
         final long openStartMs = SystemClock.elapsedRealtime();
         for (int attempt = 0; attempt < 5; attempt++) {
             if (mySession != sessionSeq) return null;
-            for (int src : sources) {
-                AudioRecord rec = null;
-                try {
-                    rec = new AudioRecord(
-                            src,
-                            SAMPLE_RATE,
-                            AudioFormat.CHANNEL_IN_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT,
-                            bufBytes
-                    );
-                    if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+            int[] ratesForAttempt = (attempt < 3) ? new int[]{SAMPLE_RATE} : candidateRates;
+            for (int reqRate : ratesForAttempt) {
+                int minBuf = AudioRecord.getMinBufferSize(
+                        reqRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                );
+                if (minBuf <= 0) {
+                    minBuf = (reqRate / 10) * 4;
+                }
+                int bufBytes = Math.max(minBuf * 2, (reqRate / 10) * 4);
+
+                for (int src : sources) {
+                    AudioRecord rec = null;
+                    try {
+                        rec = new AudioRecord(
+                                src,
+                                reqRate,
+                                AudioFormat.CHANNEL_IN_MONO,
+                                AudioFormat.ENCODING_PCM_16BIT,
+                                bufBytes
+                        );
+                        if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                            rec.release();
+                            continue;
+                        }
+                        rec.startRecording();
+                        if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                            int actualRate = rec.getSampleRate();
+                            int actualCh = rec.getChannelCount();
+                            Log.i(TAG, "AudioRecord opened session=" + mySession
+                                    + " attempt=" + (attempt + 1)
+                                    + " source=" + audioSourceName(src) + "(" + src + ")"
+                                    + " requestedRate=" + reqRate
+                                    + " actualRate=" + actualRate
+                                    + " channels=" + actualCh
+                                    + " bufBytes=" + bufBytes
+                                    + " openMs=" + (SystemClock.elapsedRealtime() - openStartMs));
+                            if (actualRate <= 0) {
+                                Log.i(TAG, "AudioRecord invalid actualRate=" + actualRate + ", retrying next source");
+                                try { rec.stop(); } catch (Throwable ignored) {}
+                                rec.release();
+                                continue;
+                            }
+                            if (actualRate != SAMPLE_RATE) {
+                                Log.i(TAG, "AudioRecord rate mismatch actualRate=" + actualRate
+                                        + " != " + SAMPLE_RATE + " (will resample to " + SAMPLE_RATE + ")");
+                            }
+                            return rec;
+                        }
                         rec.release();
-                        continue;
-                    }
-                    rec.startRecording();
-                    if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                        Log.i(TAG, "AudioRecord opened session=" + mySession
+                    } catch (Throwable t) {
+                        Log.i(TAG, "AudioRecord open error source=" + audioSourceName(src)
+                                + " reqRate=" + reqRate
                                 + " attempt=" + (attempt + 1)
-                                + " source=" + src
-                                + " bufBytes=" + bufBytes
-                                + " openMs=" + (SystemClock.elapsedRealtime() - openStartMs));
-                        return rec;
-                    }
-                    rec.release();
-                } catch (Throwable t) {
-                    Log.i(TAG, "AudioRecord open error source=" + src + " attempt=" + (attempt + 1)
-                            + " err=" + t.getMessage());
-                    if (rec != null) {
-                        try { rec.release(); } catch (Throwable ignored) {}
+                                + " err=" + t.getMessage());
+                        if (rec != null) {
+                            try { rec.release(); } catch (Throwable ignored) {}
+                        }
                     }
                 }
             }
@@ -386,13 +432,17 @@ public final class WakeSpeechHelper {
                     activeSession = false;
                     Log.e(TAG, "AudioRecord unavailable after retries session=" + mySession);
                     eval(webView, uiHandler, "error", "无法打开麦克风录音", "");
+                    postOrbStateAsync(mySession, origin, "error", "无法打开麦克风录音", "", false, "mic_unavailable");
                     return;
                 }
 
-                short[] frame = new short[FRAME_SAMPLES];
+                final int captureRate = rec.getSampleRate() > 0 ? rec.getSampleRate() : SAMPLE_RATE;
+                final int frameSamples = Math.max(320, captureRate / 10); // 100ms at captureRate
+                final int maxAllPcmBytes = captureRate * 2 * 10; // 10.0s at captureRate
+                short[] frame = new short[frameSamples];
                 ArrayDeque<byte[]> preRoll = new ArrayDeque<>(PRE_ROLL_FRAMES + 2);
-                ByteArrayOutputStream speechPcm = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 5);
-                ByteArrayOutputStream allPcm = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 6);
+                ByteArrayOutputStream speechPcm = new ByteArrayOutputStream(captureRate * 2 * 5);
+                ByteArrayOutputStream allPcm = new ByteArrayOutputStream(captureRate * 2 * 6);
 
                 double minRms = Double.POSITIVE_INFINITY;
                 double rmsSum = 0.0;
@@ -462,7 +512,7 @@ public final class WakeSpeechHelper {
                     float waveLvl = (float) Math.max(0.05, Math.min(1.0, (rms - effectiveMinRms * 0.5) / waveDenom));
                     updateWaveLevel(webView, uiHandler, waveLvl);
 
-                    if (allPcm.size() < MAX_ALL_PCM_BYTES) {
+                    if (allPcm.size() < maxAllPcmBytes) {
                         allPcm.write(pcmBytes, 0, pcmBytes.length);
                     }
 
@@ -512,14 +562,15 @@ public final class WakeSpeechHelper {
                         speechPcm.write(pcmBytes, 0, pcmBytes.length);
                         speechFrames++;
                         double silenceThreshold = (effectiveMinRms < VAD_LOW_GAIN_FLOOR_CUTOFF)
-                                ? Math.max(16.0, Math.min(threshold * 0.65, effectiveMinRms * 1.9))
-                                : (threshold * 0.72);
-                        if (rms < silenceThreshold && framePeak < 110) {
+                                ? Math.max(14.0, Math.min(threshold * 0.55, effectiveMinRms * 1.65))
+                                : (threshold * 0.62);
+                        if (rms < silenceThreshold && framePeak < 95) {
                             silenceFrames++;
                         } else {
                             silenceFrames = 0;
                         }
-                        if (silenceFrames >= SILENCE_STOP_FRAMES) {
+                        if (speechFrames >= MIN_SPEECH_FRAMES_BEFORE_SILENCE_STOP
+                                && silenceFrames >= SILENCE_STOP_FRAMES) {
                             stopReason = "silence";
                             break;
                         }
@@ -549,7 +600,7 @@ public final class WakeSpeechHelper {
                         + " avgRms=" + Math.round(avgRms)
                         + " pcmBytes=" + chosenPcm.length);
 
-                boolean pcmLongEnough = chosenPcm.length >= SAMPLE_RATE / 2;
+                boolean pcmLongEnough = chosenPcm.length >= captureRate / 2;
                 boolean lowVadAudible = (peakAbs >= FALLBACK_UPLOAD_MIN_PEAK)
                         || (peakAbs >= FALLBACK_UPLOAD_SOFT_PEAK
                         && avgRms >= Math.max(12.0, finalMinRms * 1.45));
@@ -564,28 +615,52 @@ public final class WakeSpeechHelper {
                             + " avgRms=" + Math.round(avgRms)
                             + " pcmBytes=" + chosenPcm.length);
                     eval(webView, uiHandler, "error", "没听清，请再说一次", "");
+                    postOrbStateAsync(mySession, origin, "error", "没听清，请再说一次", "", false, "stt_empty");
                     return;
                 }
 
-                double appliedGain = normalizeQuietPcm16InPlace(chosenPcm);
+                if (captureRate != SAMPLE_RATE) {
+                    int inBytes = chosenPcm.length;
+                    chosenPcm = resamplePcm16Mono(chosenPcm, captureRate, SAMPLE_RATE);
+                    Log.i(TAG, "AudioRecord resampled session=" + mySession
+                            + " from=" + captureRate + " to=" + SAMPLE_RATE
+                            + " inBytes=" + inBytes + " outBytes=" + chosenPcm.length);
+                }
+
+                SpeechQuality quality = analyzeSpeechQuality(chosenPcm, SAMPLE_RATE);
+                Log.i(TAG, "AudioRecord quality session=" + mySession
+                        + " likelySpeech=" + quality.likelySpeech
+                        + " peak=" + quality.peak
+                        + " rms=" + Math.round(quality.rms)
+                        + " zcrMean=" + String.format(Locale.US, "%.4f", quality.zcrMean)
+                        + " zcrStd=" + String.format(Locale.US, "%.4f", quality.zcrStd)
+                        + " dynRange=" + String.format(Locale.US, "%.2f", quality.rmsDynamicRange));
+
+                // Avoid over-amplifying tonal hum or stationary noise; still upload for host debug capture.
+                double appliedGain = quality.likelySpeech
+                        ? normalizeQuietPcm16InPlace(chosenPcm)
+                        : normalizeQuietPcm16InPlace(chosenPcm, 6.0, 6000.0);
                 if (speechStarted) {
                     Log.i(TAG, "AudioRecord upload speechStarted=true reason=" + stopReason
+                            + " likelySpeech=" + quality.likelySpeech
                             + " minRms=" + Math.round(finalMinRms)
                             + " threshold=" + Math.round(lastThreshold)
                             + " peak=" + peakAbs
                             + " avgRms=" + Math.round(avgRms)
-                            + " gain=" + String.format(java.util.Locale.US, "%.1f", appliedGain)
+                            + " gain=" + String.format(Locale.US, "%.1f", appliedGain)
                             + " pcmBytes=" + chosenPcm.length);
                 } else {
                     Log.i(TAG, "AudioRecord upload despite low VAD peak=" + peakAbs
+                            + " likelySpeech=" + quality.likelySpeech
                             + " minRms=" + Math.round(finalMinRms)
                             + " threshold=" + Math.round(lastThreshold)
                             + " avgRms=" + Math.round(avgRms)
-                            + " gain=" + String.format(java.util.Locale.US, "%.1f", appliedGain)
+                            + " gain=" + String.format(Locale.US, "%.1f", appliedGain)
                             + " pcmBytes=" + chosenPcm.length);
                 }
 
                 byte[] wav = wrapPcmAsWav(chosenPcm, SAMPLE_RATE, 1, 16);
+                dumpDebugWav(activity, mySession, wav);
                 eval(webView, uiHandler, "thinking", "正在识别语音…", "");
                 postAudioChat(mySession, activity, webView, uiHandler, origin, wav);
             } catch (Throwable t) {
@@ -609,11 +684,185 @@ public final class WakeSpeechHelper {
         }, "lx04-wake-audio-" + mySession).start();
     }
 
+    private static final class SpeechQuality {
+        final boolean likelySpeech;
+        final int peak;
+        final double rms;
+        final double zcrMean;
+        final double zcrStd;
+        final double rmsDynamicRange;
+
+        SpeechQuality(boolean likelySpeech, int peak, double rms, double zcrMean, double zcrStd, double rmsDynamicRange) {
+            this.likelySpeech = likelySpeech;
+            this.peak = peak;
+            this.rms = rms;
+            this.zcrMean = zcrMean;
+            this.zcrStd = zcrStd;
+            this.rmsDynamicRange = rmsDynamicRange;
+        }
+    }
+
+    /**
+     * Lightweight speech-vs-noise heuristic: real speech alternates voiced/unvoiced segments
+     * (higher ZCR variance and RMS dynamic range) unlike constant hum or stationary hiss.
+     */
+    static SpeechQuality analyzeSpeechQuality(byte[] pcm, int sampleRate) {
+        if (pcm == null || pcm.length < 64) {
+            return new SpeechQuality(false, 0, 0.0, 0.0, 0.0, 1.0);
+        }
+        int totalSamples = pcm.length / 2;
+        long sum = 0L;
+        for (int i = 0; i < totalSamples; i++) {
+            short s = (short) (((pcm[i * 2 + 1]) << 8) | (pcm[i * 2] & 0xFF));
+            sum += s;
+        }
+        int dc = (int) (sum / totalSamples);
+
+        int subLen = Math.max(80, sampleRate / 50); // 20ms subframes
+        int numSubs = totalSamples / subLen;
+        if (numSubs < 2) {
+            return new SpeechQuality(true, 0, 0.0, 0.0, 0.0, 1.0);
+        }
+
+        double[] subRms = new double[numSubs];
+        double[] subZcr = new double[numSubs];
+        int peak = 0;
+        long totalSq = 0L;
+
+        for (int f = 0; f < numSubs; f++) {
+            int start = f * subLen;
+            long sq = 0L;
+            int zc = 0;
+            int prev = 0;
+            for (int j = 0; j < subLen; j++) {
+                int idx = start + j;
+                int s = (short) (((pcm[idx * 2 + 1]) << 8) | (pcm[idx * 2] & 0xFF)) - dc;
+                int abs = Math.abs(s);
+                if (abs > peak) peak = abs;
+                sq += (long) s * (long) s;
+                if (j > 0 && ((s >= 0 && prev < 0) || (s < 0 && prev >= 0))) {
+                    zc++;
+                }
+                prev = s;
+            }
+            totalSq += sq;
+            subRms[f] = Math.sqrt((double) sq / subLen);
+            subZcr[f] = (double) zc / (double) Math.max(1, subLen - 1);
+        }
+
+        double rms = Math.sqrt((double) totalSq / totalSamples);
+        double zcrMean = 0.0;
+        for (double z : subZcr) zcrMean += z;
+        zcrMean /= numSubs;
+        double zcrVar = 0.0;
+        for (double z : subZcr) {
+            double d = z - zcrMean;
+            zcrVar += d * d;
+        }
+        double zcrStd = Math.sqrt(zcrVar / numSubs);
+
+        double[] sortedRms = Arrays.copyOf(subRms, numSubs);
+        Arrays.sort(sortedRms);
+        double p20 = sortedRms[Math.min(numSubs - 1, (int) (numSubs * 0.20))];
+        double p95 = sortedRms[Math.min(numSubs - 1, (int) (numSubs * 0.95))];
+        double dynRange = p95 / Math.max(1.0, p20);
+
+        boolean likelySpeech = (zcrStd >= 0.015) || (dynRange >= 2.2);
+        return new SpeechQuality(likelySpeech, peak, rms, zcrMean, zcrStd, dynRange);
+    }
+
+    static byte[] resamplePcm16Mono(byte[] pcm, int srcRate, int dstRate) {
+        if (pcm == null || pcm.length < 4 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) {
+            return pcm;
+        }
+        int inSamples = pcm.length / 2;
+        double ratio = (double) srcRate / (double) dstRate;
+        int outSamples = Math.max(1, (int) Math.round(inSamples / ratio));
+        byte[] out = new byte[outSamples * 2];
+        int lastIdx = inSamples - 1;
+
+        for (int i = 0; i < outSamples; i++) {
+            double pos = i * ratio;
+            int idx = (int) pos;
+            int val;
+            if (idx >= lastIdx) {
+                val = (short) (((pcm[lastIdx * 2 + 1]) << 8) | (pcm[lastIdx * 2] & 0xFF));
+            } else {
+                double frac = pos - idx;
+                int s0 = (short) (((pcm[idx * 2 + 1]) << 8) | (pcm[idx * 2] & 0xFF));
+                int s1 = (short) (((pcm[(idx + 1) * 2 + 1]) << 8) | (pcm[(idx + 1) * 2] & 0xFF));
+                val = (int) Math.round(s0 + (s1 - s0) * frac);
+            }
+            if (val > 32767) val = 32767;
+            else if (val < -32768) val = -32768;
+            out[i * 2] = (byte) (val & 0xFF);
+            out[i * 2 + 1] = (byte) ((val >> 8) & 0xFF);
+        }
+        return out;
+    }
+
+    private static void dumpDebugWav(Context ctx, int mySession, byte[] wav) {
+        if (wav == null || wav.length < 44) return;
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        // 1. App external files dir (works on Android 8.1+ without WRITE_EXTERNAL_STORAGE).
+        if (ctx != null) {
+            try {
+                File dir = ctx.getExternalFilesDir("asr_debug");
+                if (dir != null) {
+                    if (!dir.exists()) dir.mkdirs();
+                    File latest = new File(dir, "last.wav");
+                    writeBytesQuietly(latest, wav);
+                    File archived = new File(dir, "asr_" + stamp + "_s" + mySession + ".wav");
+                    writeBytesQuietly(archived, wav);
+                    Log.i(TAG, "AudioRecord dumped wav path=" + latest.getAbsolutePath()
+                            + " archive=" + archived.getName() + " bytes=" + wav.length);
+                    pruneOldWavs(dir, 12);
+                }
+            } catch (Throwable t) {
+                Log.i(TAG, "AudioRecord dump externalFiles skipped: " + t.getMessage());
+            }
+        }
+        // 2. Best-effort /sdcard/lx04-asr/last.wav for quick adb pull.
+        try {
+            File sdDir = new File("/sdcard/lx04-asr");
+            if (sdDir.exists() || sdDir.mkdirs()) {
+                File sdLast = new File(sdDir, "last.wav");
+                writeBytesQuietly(sdLast, wav);
+                Log.i(TAG, "AudioRecord dumped sdcard wav path=" + sdLast.getAbsolutePath());
+            }
+        } catch (Throwable ignored) {
+            // Expected if WRITE_EXTERNAL_STORAGE is not granted.
+        }
+    }
+
+    private static void writeBytesQuietly(File file, byte[] data) throws Exception {
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(data);
+        }
+    }
+
+    private static void pruneOldWavs(File dir, int keepMax) {
+        try {
+            File[] files = dir.listFiles((d, name) -> name.startsWith("asr_") && name.endsWith(".wav"));
+            if (files == null || files.length <= keepMax) return;
+            Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (int i = 0; i < files.length - keepMax; i++) {
+                //noinspection ResultOfMethodCallIgnored
+                files[i].delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * Remove DC offset and boost low-gain LX04 PCM16 audio so host STT (Windows SAPI / Whisper)
      * receives clear speech amplitude instead of -40dBFS recordings.
      */
     static double normalizeQuietPcm16InPlace(byte[] pcm) {
+        return normalizeQuietPcm16InPlace(pcm, 80.0, 18000.0);
+    }
+
+    static double normalizeQuietPcm16InPlace(byte[] pcm, double maxGain, double targetPeak) {
         if (pcm == null || pcm.length < 4) return 1.0;
         int n = pcm.length / 2;
         long sum = 0L;
@@ -635,7 +884,7 @@ public final class WakeSpeechHelper {
         if (peak < 40 || peak >= 12000) {
             return 1.0;
         }
-        double gain = Math.min(80.0, 18000.0 / (double) peak);
+        double gain = Math.min(maxGain, targetPeak / (double) peak);
         if (gain <= 1.05) {
             return 1.0;
         }
@@ -700,6 +949,50 @@ public final class WakeSpeechHelper {
         });
     }
 
+    private static void postOrbStateAsync(
+            final int mySession,
+            final String origin,
+            final String state,
+            final String subtitle,
+            final String userText,
+            final boolean clearCaptions,
+            final String turnSource
+    ) {
+        if (origin == null || origin.isEmpty()) return;
+        new Thread(() -> {
+            if (mySession != sessionSeq) return;
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(origin + "/api/orb/state");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2000);
+                conn.setReadTimeout(2000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                JSONObject obj = new JSONObject();
+                obj.put("state", state == null ? "idle" : state);
+                obj.put("subtitle", subtitle == null ? "" : subtitle);
+                obj.put("user_text", userText == null ? "" : userText);
+                if (clearCaptions) {
+                    obj.put("clear_captions", true);
+                }
+                if (turnSource != null && !turnSource.isEmpty()) {
+                    obj.put("turn_source", turnSource);
+                }
+                byte[] body = obj.toString().getBytes("UTF-8");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body);
+                }
+                conn.getResponseCode();
+            } catch (Throwable ignored) {
+                // Best-effort sync with host preview state; never disrupt capture.
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "lx04-orb-sync-" + mySession).start();
+    }
+
     private static void eval(WebView webView, Handler uiHandler, String state, String subtitle, String userLine) {
         if (webView == null) return;
         final String st = state == null ? "idle" : state.replace("'", "\\'");
@@ -709,8 +1002,8 @@ public final class WakeSpeechHelper {
                 "(function(){try{"
                         + "if(window.Lx04WebApp&&Lx04WebApp.setOrbState){Lx04WebApp.setOrbState('" + st + "','" + sub + "',{enteredNew:false});}"
                         + "var u=document.getElementById('orbUserLine');var a=document.getElementById('orbAiLine');"
-                        + "if(u){if('" + user + "'){u.textContent='" + user + "';u.removeAttribute('hidden');}}"
-                        + "if(a&&'" + sub + "'){a.textContent='" + sub + "';a.removeAttribute('hidden');}"
+                        + "if(u){if('" + user + "'){u.textContent='" + user + "';u.removeAttribute('hidden');}else{u.textContent='';u.setAttribute('hidden','');}}"
+                        + "if(a){if('" + sub + "'){a.textContent='" + sub + "';a.removeAttribute('hidden');}else{a.textContent='';a.setAttribute('hidden','');}}"
                         + "}catch(e){}})();",
                 null));
     }

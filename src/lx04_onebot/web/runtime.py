@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import threading
 from collections import deque
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot import __version__
-from lx04_onebot.asr import transcribe_wav_bytes
+from lx04_onebot.asr import inspect_wav_bytes, save_asr_debug_wav, transcribe_wav_bytes
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
     AppConfig,
@@ -253,11 +254,14 @@ class PreviewRuntime:
         local_config_path: str | Path = "config/config.local.toml",
         secrets_path: str | Path = "config/secrets.local.json",
         plugins_dir: str | Path = "plugins",
+        asr_debug_dir: str | Path | None = None,
     ) -> None:
         self.example_config_path = Path(example_config_path)
         self.local_config_path = Path(local_config_path)
         self.secrets_path = Path(secrets_path)
         self.plugins_dir = Path(plugins_dir)
+        env_debug = os.environ.get("LX04_ASR_DEBUG_DIR", "").strip()
+        self.asr_debug_dir = Path(asr_debug_dir) if asr_debug_dir is not None else Path(env_debug or "asr_debug")
 
         self._lock = threading.RLock()
         self._turn_lock = threading.Lock()
@@ -269,6 +273,9 @@ class PreviewRuntime:
         self._history: deque[dict[str, Any]] = deque(maxlen=30)
         self._orb_state: OrbDisplayState = OrbDisplayState.IDLE
         self._subtitle: str = ""
+        self._caption_user: str = ""
+        self._caption_ai: str = ""
+        self._last_turn_source: str = ""
         self._last_audio_url: str | None = None
         self._last_connection_check: dict[str, Any] = {
             "ok": None,
@@ -705,12 +712,39 @@ class PreviewRuntime:
         self._log("INFO" if result["ok"] else "WARN", f"连通测试：{result['detail']}")
         return result
 
-    def set_preview_orb_state(self, state_name: str, subtitle: str | None = None) -> dict[str, Any]:
+    def set_preview_orb_state(
+        self,
+        state_name: str,
+        subtitle: str | None = None,
+        *,
+        user_text: str | None = None,
+        clear_captions: bool = False,
+        turn_source: str | None = None,
+    ) -> dict[str, Any]:
         state = OrbDisplayState(state_name)
         with self._lock:
             self._orb_state = state
+            if clear_captions:
+                self._caption_user = ""
+                self._caption_ai = ""
+                self._subtitle = ""
+                self._last_turn_source = ""
+            if state == OrbDisplayState.LISTENING and user_text is None:
+                # Fresh listening session must never show stale user_text from earlier turns.
+                self._caption_user = ""
+                if turn_source is None:
+                    self._last_turn_source = ""
+            if state == OrbDisplayState.IDLE and subtitle == "" and user_text is None:
+                self._caption_user = ""
+                if turn_source is None:
+                    self._last_turn_source = ""
+            if user_text is not None:
+                self._caption_user = user_text
             if subtitle is not None:
                 self._subtitle = subtitle
+                self._caption_ai = subtitle
+            if turn_source is not None:
+                self._last_turn_source = turn_source
         return self.get_orb_snapshot()
 
     def get_orb_snapshot(self) -> dict[str, Any]:
@@ -718,6 +752,10 @@ class PreviewRuntime:
             return {
                 "orb_state": self._orb_state.value,
                 "subtitle": self._subtitle,
+                "user_text": self._caption_user,
+                "caption_user": self._caption_user,
+                "caption_ai": self._caption_ai,
+                "last_turn_source": self._last_turn_source,
                 "last_audio_url": self._last_audio_url,
                 "conversation_mode": self.config.conversation.mode,
                 "onebot_mode": self.config.onebot.mode,
@@ -772,6 +810,11 @@ class PreviewRuntime:
                 self._orb_state = o_state
                 if sub:
                     self._subtitle = sub
+                    self._caption_ai = sub
+
+        with self._lock:
+            self._caption_user = cleaned
+            self._last_turn_source = ""
 
         with self._turn_lock:
             if cfg.onebot.mode == "reverse_ws":
@@ -867,6 +910,9 @@ class PreviewRuntime:
         with self._lock:
             self._last_audio_url = audio_url
             self._subtitle = record.reply_text
+            self._caption_user = record.user_text
+            self._caption_ai = record.reply_text
+            self._last_turn_source = record.reply_source
             self._history.appendleft(item)
         self._log(
             "INFO",
@@ -880,16 +926,49 @@ class PreviewRuntime:
         *,
         play_on_host_speaker: bool | None = None,
     ) -> dict[str, Any]:
-        """Transcribe uploaded PCM WAV audio via host STT and execute a normal chat turn."""
-        self.set_preview_orb_state("thinking", "正在识别语音…")
+        """Persist & transcribe uploaded PCM WAV audio via host STT and execute a normal chat turn."""
+        self.set_preview_orb_state(
+            "thinking",
+            "正在识别语音…",
+            user_text="",
+            turn_source="stt_pending",
+        )
+        wav_info = None
+        try:
+            wav_info = inspect_wav_bytes(wav_bytes, strict=False)
+        except ValueError:
+            wav_info = None
+
+        saved_path = save_asr_debug_wav(wav_bytes, self.asr_debug_dir, info=wav_info)
+
         stt = transcribe_wav_bytes(wav_bytes)
         recognized = stt.text.strip()
-        self._log(
-            "INFO",
-            f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} text={recognized!r}",
+        effective_info = stt.wav_info or wav_info
+        peak_val = effective_info.peak if effective_info else -1
+        rms_val = round(effective_info.rms, 1) if effective_info else -1.0
+        sr_val = effective_info.framerate if effective_info else -1
+        ch_val = effective_info.nchannels if effective_info else -1
+        sw_val = effective_info.sampwidth if effective_info else -1
+        dur_val = effective_info.duration_ms if effective_info else -1
+        saved_rel = str(saved_path) if saved_path is not None else ""
+
+        stt_log_line = (
+            f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} "
+            f"peak={peak_val} rms={rms_val} sr={sr_val} ch={ch_val} sw={sw_val} "
+            f"dur_ms={dur_val} gain={stt.gain:.1f}x p2={int(stt.second_pass)} "
+            f"saved={saved_rel} text={recognized!r}"
         )
+        self._log("INFO", stt_log_line)
+        logger.info("%s", stt_log_line)
+        print(stt_log_line, flush=True)
+
         if not recognized:
-            self.set_preview_orb_state("error", "没听清，请再说一次")
+            self.set_preview_orb_state(
+                "error",
+                "没听清，请再说一次",
+                user_text="",
+                turn_source="stt_empty",
+            )
             return {
                 "time": _now_iso(),
                 "handled": False,
@@ -904,13 +983,21 @@ class PreviewRuntime:
                 "tts_detail": "",
                 "stt_provider": stt.provider,
                 "stt_ms": stt.elapsed_ms,
+                "asr_debug_path": saved_rel or None,
                 "orb_state": OrbDisplayState.ERROR.value,
             }
 
-        self.set_preview_orb_state("thinking", recognized)
+        self.set_preview_orb_state(
+            "thinking",
+            recognized,
+            user_text=recognized,
+            turn_source="stt_ok",
+        )
         res = self.run_text_turn(recognized, play_on_host_speaker=play_on_host_speaker)
         res["stt_provider"] = stt.provider
         res["stt_ms"] = stt.elapsed_ms
+        if saved_rel:
+            res["asr_debug_path"] = saved_rel
         return res
 
     def _submit_realtime_text_turn(
@@ -969,6 +1056,9 @@ class PreviewRuntime:
         with self._lock:
             self._last_audio_url = audio_url
             self._subtitle = reply_text
+            self._caption_user = cleaned
+            self._caption_ai = reply_text
+            self._last_turn_source = f"realtime:{info.provider}"
             self._history.appendleft(item)
         self._log(
             "INFO",
