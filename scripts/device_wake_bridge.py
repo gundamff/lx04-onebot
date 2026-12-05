@@ -90,6 +90,7 @@ NATIVE_SPEAK_RE = re.compile(
     r"(?:MICO\.cap.*?SpeechSynthesizer\.Speak|\"namespace\"\s*:\s*\"SpeechSynthesizer\".*?\"name\"\s*:\s*\"Speak\")",
     re.I,
 )
+SCROLL_TEXT_RE = re.compile(r"ScrollTextActivity", re.I)
 
 # Official MICO logcat patterns (Goldloli-verified on LX04 2.42.118; probe on SP5.5 via probe_sp55_official_asr.py)
 _MICO_SPEECH_FINAL_RE = re.compile(r"MSG_ASR_FINAL_RESULT\s*[:=]\s*(?P<payload>.+)$")
@@ -296,6 +297,18 @@ def _schedule_post_tts_unmute(delay_seconds: float) -> None:
         timer.daemon = True
         _post_tts_unmute_timer = timer
         timer.start()
+
+
+def _dismiss_official_speech_ui() -> None:
+    """Push orb over ScrollTextActivity and send BACK so stock TTS UI loses focus."""
+    try:
+        _launch_orb_activity(asr_mode=ASR_MODE_OFFICIAL_INTERCEPT)
+    except Exception as exc:
+        log(f"dismiss speech ui orb launch failed: {exc}")
+    try:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    except Exception as exc:
+        log(f"dismiss speech ui BACK failed: {exc}")
 
 
 def _suppress_competing_playback() -> None:
@@ -755,7 +768,24 @@ def handle_query(
     log(f"ASR final ({asr_source}, mode={eff_mode}): {text}")
     t_final = time.perf_counter()
 
-    # Kick /api/chat ASAP on a worker thread so AstrBot LLM overlaps mute+orb UI work.
+    # Path B: mute FIRST (fast binder call) before chat/orb — official Speak starts
+    # within ~0-1s of final; dumpsys-backed acquire() was ~5s late on LX04.
+    mute_active = False
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
+        try:
+            adb(
+                "shell",
+                "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore",
+            )
+        except Exception:
+            pass
+        mute_res = get_mute_guard().acquire_fast(reason=f"asr_final:{asr_source}")
+        mute_active = mute_res.ok
+        _cancel_post_tts_unmute_timer()
+        _suppress_competing_playback()
+        _dismiss_official_speech_ui()
+
+    # Kick /api/chat after mute so stock TTS is already suppressed.
     tavern_launched = maybe_open_tavern(text)
     payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
     chat_fut: Future = _CHAT_EXECUTOR.submit(
@@ -765,15 +795,7 @@ def handle_query(
             api_base=api_base,
         )
     )
-    log(f"chat submitted in background (overlap mute/orb) text={text[:40]}")
-
-    # Path B: snapshot & mute native main playback immediately on final ASR to suppress barge-in.
-    mute_active = False
-    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
-        _suppress_phonebox_audio()
-        mute_res = get_mute_guard().acquire(reason=f"asr_final:{asr_source}")
-        mute_active = mute_res.ok
-        _cancel_post_tts_unmute_timer()
+    log(f"chat submitted after fast-mute text={text[:40]}")
 
     # Switch UI to LaoAi orb (clear stale captions first), then set thinking state with final text.
     show_orb(
@@ -803,6 +825,10 @@ def handle_query(
             # Keep master_mute held. Device MediaPlayer uses STREAM_ALARM so our reply
             # can still be heard while stock Speak stays silenced (avoids 叠音).
             _suppress_competing_playback()
+            try:
+                get_mute_guard().bump_watchdog(reason="before_our_tts_play")
+            except Exception:
+                pass
             if mute_active:
                 log("Path B TTS: keeping master_mute (STREAM_ALARM playback)")
             with _lock:
@@ -971,8 +997,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mute-watchdog",
         type=float,
-        default=float(os.environ.get("LX04_MUTE_WATCHDOG_SEC", "25")),
-        help="Max seconds to hold IAudioService mute before automatic restore (default: 25)",
+        default=float(os.environ.get("LX04_MUTE_WATCHDOG_SEC", "90")),
+        help="Max seconds to hold IAudioService mute before automatic restore (default: 90)",
     )
     parser.add_argument(
         "--simulate-asr",
@@ -1058,6 +1084,17 @@ def main(argv: list[str] | None = None) -> int:
             if ARB_WON.search(line):
                 if time.time() - _last_won > 1.2:
                     log(f"arbitration WON -> orb (asr_mode={asr_mode})")
+                    if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+                        # Mute at wake — before ASR final / official NLP TTS.
+                        try:
+                            get_mute_guard().acquire_fast(reason="arb_won")
+                            _cancel_post_tts_unmute_timer()
+                            adb(
+                                "shell",
+                                "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore",
+                            )
+                        except Exception as exc:
+                            log(f"arb_won fast-mute failed: {exc}")
                     try:
                         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
                         # Best-effort dismiss lock UI so orb is not blocked behind LockScreen.
@@ -1067,13 +1104,18 @@ def main(argv: list[str] | None = None) -> int:
                     show_orb(use_adb=True, api_base=API, asr_mode=asr_mode, force_front=True)
                 _last_won = time.time()
 
-            if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and NATIVE_SPEAK_RE.search(line):
-                log("native SpeechSynthesizer.Speak observed in logcat -> remute/suppress")
-                _suppress_competing_playback()
+            if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and (
+                NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
+            ):
+                kind = "ScrollText" if SCROLL_TEXT_RE.search(line) else "Speak"
+                log(f"native {kind} observed in logcat -> fast-mute/suppress/dismiss")
                 try:
-                    get_mute_guard().acquire(reason="native_speak_observed")
+                    get_mute_guard().acquire_fast(reason=f"native_{kind.lower()}")
+                    _cancel_post_tts_unmute_timer()
                 except Exception as exc:
-                    log(f"native speak remute failed: {exc}")
+                    log(f"native {kind} remute failed: {exc}")
+                _suppress_competing_playback()
+                _dismiss_official_speech_ui()
 
             if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
                 log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")

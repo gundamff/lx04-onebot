@@ -52,7 +52,7 @@ ADJUST_UNMUTE = 100
 DEFAULT_TX_ADJUST_STREAM = 2
 DEFAULT_TX_IS_MASTER_MUTE = 6
 DEFAULT_TX_SET_MASTER_MUTE = 7
-DEFAULT_WATCHDOG_SECONDS = 25.0
+DEFAULT_WATCHDOG_SECONDS = 90.0
 
 _PARCEL_OK_RE = re.compile(r"Result:\s*Parcel\(\s*00000000\b", re.I)
 _PARCEL_BOOL_RE = re.compile(r"Result:\s*Parcel\(\s*00000000\s+([0-9a-fA-F]{8})\b")
@@ -452,6 +452,124 @@ class AudioServiceMuteGuard:
                 snapshot=snap,
                 detail=err,
             )
+
+    def acquire_fast(self, *, reason: str = "wake") -> MuteAcquireResult:
+        """Hot-path mute for Path B: binder mute first, skip dumpsys verify.
+
+        Official Speak can start within ~0-1s of ASR final / wake. Full acquire()
+        snapshots via dumpsys audio and can take multiple seconds on LX04, which
+        is too late. Prefer this on wake + ASR final; dumpsys verify is optional.
+        """
+        with self._lock:
+            if self.backend == "disabled":
+                return MuteAcquireResult(
+                    ok=True,
+                    backend_used="disabled",
+                    muted_by_us=False,
+                    was_already_muted=False,
+                    snapshot=self._snapshot,
+                    detail="mute guard disabled",
+                )
+            if self._active:
+                self._arm_watchdog_locked()
+                return MuteAcquireResult(
+                    ok=True,
+                    backend_used=self._active_backend,
+                    muted_by_us=not self._was_already_muted,
+                    was_already_muted=self._was_already_muted,
+                    snapshot=self._snapshot,
+                    detail=f"re-armed watchdog fast ({reason})",
+                )
+
+            backend = self.backend if self.backend != "auto" else "master_mute"
+            if backend == "master_mute":
+                # Quick isMasterMute probe (service call) — much cheaper than dumpsys.
+                already = False
+                ok_q, val_q, _ = self._service_call([str(self.tx_is_master_mute)])
+                if ok_q and val_q is True:
+                    already = True
+                if not already:
+                    ok, detail = self._call_set_master_mute(True)
+                    if not ok:
+                        self._log(f"acquire_fast master_mute failed ({reason}): {detail}")
+                        return MuteAcquireResult(
+                            ok=False,
+                            backend_used="none",
+                            muted_by_us=False,
+                            was_already_muted=False,
+                            snapshot=self._snapshot,
+                            detail=detail,
+                        )
+                else:
+                    detail = "already muted (isMasterMute)"
+                self._active = True
+                self._active_backend = "master_mute"
+                self._was_already_muted = already
+                self._muted_at = time.time()
+                if self._snapshot.stream_music_volume is None:
+                    # Lightweight placeholder; release still unmutes what we set.
+                    self._snapshot = AudioMuteSnapshot(
+                        master_mute=True,
+                        stream_music_muted=self._snapshot.stream_music_muted,
+                        stream_music_volume=self._snapshot.stream_music_volume,
+                        mic_muted=self._snapshot.mic_muted,
+                        raw_ok=True,
+                    )
+                self._arm_watchdog_locked()
+                self._log(
+                    f"fast-muted via master_mute reason={reason} already={already}"
+                )
+                return MuteAcquireResult(
+                    ok=True,
+                    backend_used="master_mute",
+                    muted_by_us=not already,
+                    was_already_muted=already,
+                    snapshot=self._snapshot,
+                    detail=detail,
+                )
+
+            if backend == "stream_music_mute":
+                ok, detail = self._call_adjust_stream_music_mute(True)
+                if not ok:
+                    self._log(f"acquire_fast stream_music_mute failed ({reason}): {detail}")
+                    return MuteAcquireResult(
+                        ok=False,
+                        backend_used="none",
+                        muted_by_us=False,
+                        was_already_muted=False,
+                        snapshot=self._snapshot,
+                        detail=detail,
+                    )
+                self._active = True
+                self._active_backend = "stream_music_mute"
+                self._was_already_muted = False
+                self._muted_at = time.time()
+                self._arm_watchdog_locked()
+                self._log(f"fast-muted via stream_music_mute reason={reason}")
+                return MuteAcquireResult(
+                    ok=True,
+                    backend_used="stream_music_mute",
+                    muted_by_us=True,
+                    was_already_muted=False,
+                    snapshot=self._snapshot,
+                    detail=detail,
+                )
+
+            return MuteAcquireResult(
+                ok=False,
+                backend_used="none",
+                muted_by_us=False,
+                was_already_muted=False,
+                snapshot=self._snapshot,
+                detail=f"acquire_fast unsupported backend={backend}",
+            )
+
+    def bump_watchdog(self, *, reason: str = "bump") -> None:
+        """Re-arm watchdog while Path B TTS/chat is still in flight."""
+        with self._lock:
+            if self._active:
+                self._arm_watchdog_locked()
+                self._log(f"watchdog re-armed ({reason}) for {self.watchdog_seconds:.0f}s")
 
     def release(self, *, reason: str = "tts_done") -> bool:
         """Restore main playback mute to its pre-acquire snapshot (idempotent)."""
