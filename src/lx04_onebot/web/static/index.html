@@ -99,6 +99,13 @@
                 title="点击与角色互动"
               ></aora-bot>
               <div id="aoraFallbackMain" class="aora-fallback hidden state-idle" hidden aria-hidden="true">
+                <div class="fallback-wave" aria-hidden="true">
+                  <span class="fallback-wave-bar bar-1"></span>
+                  <span class="fallback-wave-bar bar-2"></span>
+                  <span class="fallback-wave-bar bar-3"></span>
+                  <span class="fallback-wave-bar bar-4"></span>
+                  <span class="fallback-wave-bar bar-5"></span>
+                </div>
                 <div class="fallback-orb" aria-hidden="true">
                   <div class="fallback-face">
                     <div class="fallback-eye left"></div>
@@ -107,6 +114,12 @@
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div id="orbMonoCaption" class="orb-mono-caption state-idle" aria-live="polite">
+              <span id="orbMonoName" class="orb-mono-name" data-brand-title>老爱桌面</span>
+              <span class="orb-mono-sep" aria-hidden="true">·</span>
+              <span id="orbMonoStatus" class="orb-mono-status">我在</span>
             </div>
 
             <div class="orb-state-telemetry" id="aoraStateHint">

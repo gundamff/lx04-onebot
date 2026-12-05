@@ -107,8 +107,64 @@
     }
   }
 
+  function isDeviceShellMode() {
+    try {
+      if (document.body && document.body.classList.contains("device-shell")) return true;
+      if (document.documentElement && document.documentElement.classList.contains("kiosk-mode")) return true;
+      var search = (window.location && window.location.search) || "";
+      if (/(?:[?&])(device|kiosk)=(1|true)(?:&|$)/i.test(search)) return true;
+      if (/Lx04Kiosk/i.test((navigator && navigator.userAgent) || "")) return true;
+      var b = window.Lx04KioskShell || window.Lx04Shell || window.lx04Shell || window.LaoAiShell || null;
+      if (b && typeof b.isKioskShell === "function" && b.isKioskShell()) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function wantsFullAoraInDeviceShell() {
+    try {
+      var search = (window.location && window.location.search) || "";
+      return /(?:[?&])orb=aora(?:&|$)/i.test(search);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function usingDeviceMonoOrb() {
+    return isDeviceShellMode() && !wantsFullAoraInDeviceShell();
+  }
+
   function usingFallbackOrb() {
     return !!(window.LX04Compat && window.LX04Compat.useFallbackOrb);
+  }
+
+  function usingMainMonoOrb() {
+    return usingFallbackOrb() || usingDeviceMonoOrb();
+  }
+
+  function syncMainOrbRenderer() {
+    var deviceMono = usingDeviceMonoOrb();
+    var forceAora = isDeviceShellMode() && wantsFullAoraInDeviceShell();
+    if (document.documentElement) {
+      document.documentElement.classList.toggle("device-mono-orb", deviceMono);
+      document.documentElement.classList.toggle("force-aora-orb", forceAora);
+    }
+    if (document.body) {
+      document.body.classList.toggle("device-mono-orb", deviceMono);
+      document.body.classList.toggle("force-aora-orb", forceAora);
+    }
+    if (usingMainMonoOrb()) {
+      var mainFallback = $("aoraFallbackMain");
+      var mainAora = $("aoraAvatar");
+      if (mainFallback) {
+        mainFallback.classList.remove("hidden");
+        mainFallback.removeAttribute("hidden");
+        mainFallback.setAttribute("aria-hidden", "false");
+      }
+      if (mainAora) {
+        mainAora.setAttribute("hidden", "");
+        mainAora.style.display = "none";
+      }
+    }
   }
 
   function whenAoraReady(cb) {
@@ -377,25 +433,53 @@
     $("orbVisualWrap").classList.toggle("hidden", showClock || showOff);
     $("aoraStateHint").classList.toggle("hidden", showClock || showOff);
 
+    var monoCaptionEl = $("orbMonoCaption");
+    if (monoCaptionEl) {
+      monoCaptionEl.classList.toggle("hidden", showClock || showOff);
+      monoCaptionEl.classList.remove("state-idle", "state-listening", "state-thinking", "state-speaking", "state-error");
+      monoCaptionEl.classList.add("state-" + normalizedState);
+    }
+    var monoStatusEl = $("orbMonoStatus");
+    if (monoStatusEl) {
+      var monoLabels = {
+        idle: disp.idle_label && disp.idle_label !== "待机中" ? disp.idle_label : "我在",
+        listening: disp.listening_label || "聆听中…",
+        thinking: disp.thinking_label || "思考中…",
+        speaking: disp.speaking_label || "播报中",
+        error: "连接异常",
+      };
+      monoStatusEl.textContent = monoLabels[normalizedState] || "我在";
+    }
+
     const subEl = $("orbSubtitle");
     if (typeof subtitleText === "string") {
       subEl.textContent = subtitleText;
     }
     subEl.classList.toggle("hidden", !disp.show_subtitles || showOff);
 
-    // Apply Aora Bot attributes + full expressive face/FX + bounce (keep hud=null so face stays visible)
+    syncMainOrbRenderer();
+
+    // Apply monochrome big orb (device-shell default / WV61 fallback) or full Aora Bot
     const cfg = AORA_STATE_CONFIG[normalizedState];
-    if (usingFallbackOrb()) {
-      $("aoraStateHintText").textContent = `兼容降级表情球 · ${normalizedState}`;
+    if (usingMainMonoOrb()) {
+      $("aoraStateHintText").textContent = usingDeviceMonoOrb()
+        ? `黑白表情球 · ${normalizedState}`
+        : `黑白表情球（兼容模式） · ${normalizedState}`;
       if (window.LX04Compat && typeof window.LX04Compat.setFallbackOrbState === "function") {
         window.LX04Compat.setFallbackOrbState(normalizedState);
+      } else {
+        var fbMain = $("aoraFallbackMain");
+        if (fbMain) {
+          fbMain.classList.remove("state-idle", "state-listening", "state-thinking", "state-speaking", "state-error");
+          fbMain.classList.add("state-" + normalizedState);
+        }
       }
     } else {
       $("aoraStateHintText").textContent = `Aora 状态：${cfg.hint}`;
     }
 
     const avatar = $("aoraAvatar");
-    if (avatar && !usingFallbackOrb()) {
+    if (avatar && !usingMainMonoOrb()) {
       applyAoraAttributes(avatar, charOpts);
       avatar.setAttribute("state", cfg.aoraState);
       toggleAttr(avatar, "emphasis", !!cfg.emphasis);
@@ -2054,6 +2138,7 @@
       }
     }
 
+    syncMainOrbRenderer();
     refreshIcons();
     var initialAppearance =
       window.LX04Compat && typeof window.LX04Compat.getAppearancePreset === "function"
@@ -2103,15 +2188,48 @@
   }
   function applyDeviceShellClass() {
     if (!document.body) return;
-    if (isDeviceShell()) document.body.classList.add('device-shell');
+    var isDev = isDeviceShell();
+    var forceAora = qs('orb') === 'aora';
+    var useMono = isDev && !forceAora;
+    if (isDev) document.body.classList.add('device-shell');
     else document.body.classList.remove('device-shell');
+    if (useMono) {
+      document.body.classList.add('device-mono-orb');
+      if (document.documentElement) document.documentElement.classList.add('device-mono-orb');
+    } else {
+      document.body.classList.remove('device-mono-orb');
+      if (document.documentElement) document.documentElement.classList.remove('device-mono-orb');
+    }
+    if (isDev && forceAora) {
+      document.body.classList.add('force-aora-orb');
+      if (document.documentElement) document.documentElement.classList.add('force-aora-orb');
+    } else {
+      document.body.classList.remove('force-aora-orb');
+      if (document.documentElement) document.documentElement.classList.remove('force-aora-orb');
+    }
+    if (useMono) {
+      var fb = document.getElementById('aoraFallbackMain');
+      if (fb) {
+        fb.classList.remove('hidden');
+        fb.removeAttribute('hidden');
+        fb.setAttribute('aria-hidden', 'false');
+      }
+      var av = document.getElementById('aoraAvatar');
+      if (av) {
+        av.setAttribute('hidden', '');
+        av.style.display = 'none';
+      }
+    }
   }
   function setBrandTitle(name) {
+    var finalName = name || '老爱桌面';
     var el = document.getElementById('brandTitle');
-    if (el) el.textContent = name || '老爱桌面';
-    try { document.title = name || '老爱桌面'; } catch (e) {}
+    if (el) el.textContent = finalName;
+    try { document.title = finalName; } catch (e) {}
     var bezel = document.getElementById('screenDeviceName');
-    if (bezel) bezel.textContent = (name || '老爱桌面') + ' LX04';
+    if (bezel) bezel.textContent = finalName + ' LX04';
+    var monoName = document.getElementById('orbMonoName');
+    if (monoName) monoName.textContent = finalName;
   }
   function loadGeneralSettings() {
     var b = shellBridge();
