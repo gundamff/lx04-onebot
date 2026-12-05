@@ -16,6 +16,11 @@ android {
         buildConfigField "String", "DEFAULT_UI_URL", "\"http://127.0.0.1:8875/orb\""
         buildConfigField "String", "DEFAULT_PHONEBOX_PACKAGE", "\"net.oxog.phonebox.deskpanel\""
         buildConfigField "String", "DEFAULT_PHONEBOX_ACTIVITY", "\"\""
+        // Path A feature flag: override AudioSource A/B trial order via env or -PPATH_A_AUDIO_SOURCE_ORDER=...
+        def pathASourceOrder = (System.getenv("PATH_A_AUDIO_SOURCE_ORDER")
+                ?: project.findProperty("PATH_A_AUDIO_SOURCE_ORDER")
+                ?: "UNPROCESSED,VOICE_COMMUNICATION,MIC,DEFAULT,VOICE_RECOGNITION").toString().replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField "String", "PATH_A_AUDIO_SOURCE_ORDER", "\"${pathASourceOrder}\""
     }
 
     buildFeatures {

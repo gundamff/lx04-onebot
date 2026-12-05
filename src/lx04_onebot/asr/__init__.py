@@ -15,6 +15,7 @@ from lx04_onebot.asr.host_stt import (
     is_speech_like_wav,
     prepare_wav_for_stt,
     resample_pcm16_mono,
+    save_asr_debug_pcm,
     save_asr_debug_wav,
     transcribe_wav_bytes,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "is_speech_like_wav",
     "prepare_wav_for_stt",
     "resample_pcm16_mono",
+    "save_asr_debug_pcm",
     "save_asr_debug_wav",
     "transcribe_wav_bytes",
 ]

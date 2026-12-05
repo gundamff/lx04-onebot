@@ -123,6 +123,7 @@ class HostSttResult:
     wav_info: WavInfo | None = None
     gain: float = 1.0
     second_pass: bool = False
+    prepared_wav: bytes | None = None
 
 
 def inspect_wav_bytes(wav_bytes: bytes, *, strict: bool = True) -> WavInfo:
@@ -257,21 +258,62 @@ def save_asr_debug_wav(
     wav_bytes: bytes,
     debug_dir: str | Path = "asr_debug",
     info: WavInfo | None = None,
+    *,
+    stage: str | None = None,
+    prefix: str = "asr",
 ) -> Path | None:
-    """Persist an incoming /api/asr/chat WAV buffer under asr_debug/ for offline inspection."""
+    """Persist an incoming or normalized WAV buffer under asr_debug/ for offline inspection."""
     try:
         out_dir = Path(debug_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        safe_prefix = re.sub(r"[^A-Za-z0-9_-]", "", prefix or "asr") or "asr"
+        safe_stage = re.sub(r"[^A-Za-z0-9_-]", "", stage) if stage else ""
+        stage_part = f"_{safe_stage}" if safe_stage else ""
         if info is not None:
-            name = f"asr_{stamp}_p{info.peak}_sr{info.framerate}.wav"
+            name = f"{safe_prefix}_{stamp}{stage_part}_p{info.peak}_sr{info.framerate}.wav"
         else:
-            name = f"asr_{stamp}_raw.wav"
+            name = f"{safe_prefix}_{stamp}{stage_part or '_raw'}.wav"
         out_path = out_dir / name
         out_path.write_bytes(wav_bytes)
         return out_path
     except OSError as exc:
         logger.warning("Failed to save asr_debug wav: %s", exc)
+        return None
+
+
+def save_asr_debug_pcm(
+    wav_bytes: bytes,
+    debug_dir: str | Path = "asr_debug",
+    info: WavInfo | None = None,
+    *,
+    stage: str = "pre_gain",
+    prefix: str = "pcm",
+) -> Path | None:
+    """Extract raw PCM payload from a WAV buffer and persist it under asr_debug/."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            raw_frames = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, struct.error):
+        return None
+    if not raw_frames:
+        return None
+    try:
+        out_dir = Path(debug_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        safe_prefix = re.sub(r"[^A-Za-z0-9_-]", "", prefix or "pcm") or "pcm"
+        safe_stage = re.sub(r"[^A-Za-z0-9_-]", "", stage) if stage else ""
+        stage_part = f"_{safe_stage}" if safe_stage else ""
+        if info is not None:
+            name = f"{safe_prefix}_{stamp}{stage_part}_p{info.peak}_sr{info.framerate}.pcm"
+        else:
+            name = f"{safe_prefix}_{stamp}{stage_part}.pcm"
+        out_path = out_dir / name
+        out_path.write_bytes(raw_frames)
+        return out_path
+    except OSError as exc:
+        logger.warning("Failed to save asr_debug pcm: %s", exc)
         return None
 
 
@@ -394,9 +436,25 @@ def prepare_wav_for_stt(
     *,
     target_rate: int = TARGET_SAMPLE_RATE,
     pad_silence: bool = True,
+    debug_dir: str | Path | None = None,
 ) -> tuple[bytes, WavInfo, float]:
-    """Validate WAV, resample to 16kHz mono if needed, remove DC, boost quiet audio, and pad margins."""
+    """Validate WAV, log pre-normalize quality, resample to 16kHz mono if needed, remove DC, boost quiet audio, and pad margins."""
     info = inspect_wav_bytes(wav_bytes, strict=True)
+    logger.info(
+        "Pre-normalize WAV quality: peak=%d rms=%.1f zcr=%.3f active_zcr=%.3f zcr_std=%.3f dyn=%.2f high_zcr=%s speech_like=%s",
+        info.peak,
+        info.rms,
+        info.zcr_mean,
+        info.active_zcr,
+        info.zcr_std,
+        info.rms_dynamic_range,
+        is_high_zcr_noise_wav(info),
+        is_speech_like_wav(info),
+    )
+    if debug_dir is not None:
+        save_asr_debug_wav(wav_bytes, debug_dir, info=info, stage="pre_gain")
+        save_asr_debug_pcm(wav_bytes, debug_dir, info=info, stage="pre_gain")
+
     samples, src_rate = _decode_pcm16_mono_wav(wav_bytes)
     if len(samples) < 16:
         return wav_bytes, info, 1.0
@@ -440,7 +498,11 @@ def prepare_wav_for_stt(
         trail = [0] * int(target_rate * 0.25)
         samples = lead + samples + trail
 
-    return _encode_pcm16_mono_wav(samples, target_rate), info, gain
+    prepared = _encode_pcm16_mono_wav(samples, target_rate)
+    if debug_dir is not None:
+        post_info = inspect_wav_bytes(prepared, strict=False)
+        save_asr_debug_wav(prepared, debug_dir, info=post_info, stage="post_gain")
+    return prepared, info, gain
 
 
 def _transcribe_http(wav_bytes: bytes, *, url: str, timeout: float = 25.0) -> HostSttResult:
@@ -656,6 +718,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
             detail=res.detail,
             wav_info=info,
             gain=gain,
+            prepared_wav=prepared_wav if gain > 1.05 else None,
         )
 
     with tempfile.NamedTemporaryFile(prefix="lx04_asr_", suffix=".wav", delete=False) as tf:
@@ -675,6 +738,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                 detail=res.detail,
                 wav_info=info,
                 gain=gain,
+                prepared_wav=prepared_wav if gain > 1.05 else None,
             )
 
         if provider in {"auto", "windows_sapi"} and platform.system().lower() == "windows":
@@ -718,6 +782,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                     wav_info=info,
                     gain=gain,
                     second_pass=False,
+                    prepared_wav=prepared_wav if gain > 1.05 else None,
                 )
 
             # Second pass: mild 120Hz high-pass filter in primary culture first (no blind en-US fallback).
@@ -737,6 +802,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                     wav_info=info,
                     gain=gain,
                     second_pass=True,
+                    prepared_wav=prepared_wav if gain > 1.05 else None,
                 )
 
             # Strictly gated en-US fallback: ONLY when zh-CN returned empty, audio metrics look like speech
@@ -755,6 +821,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                         wav_info=info,
                         gain=gain,
                         second_pass=True,
+                        prepared_wav=prepared_wav if gain > 1.05 else None,
                     )
                 if en_candidate:
                     logger.info(
@@ -772,6 +839,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                         wav_info=info,
                         gain=gain,
                         second_pass=True,
+                        prepared_wav=prepared_wav if gain > 1.05 else None,
                     )
 
             return HostSttResult(
@@ -782,6 +850,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
                 wav_info=info,
                 gain=gain,
                 second_pass=True,
+                prepared_wav=prepared_wav if gain > 1.05 else None,
             )
 
         raise RuntimeError(

@@ -18,6 +18,7 @@ from lx04_onebot import __version__
 from lx04_onebot.asr import (
     filter_zh_stt_text,
     inspect_wav_bytes,
+    save_asr_debug_pcm,
     save_asr_debug_wav,
     transcribe_wav_bytes,
 )
@@ -930,6 +931,7 @@ class PreviewRuntime:
         wav_bytes: bytes,
         *,
         play_on_host_speaker: bool | None = None,
+        audio_meta: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Persist & transcribe uploaded PCM WAV audio via host STT and execute a normal chat turn."""
         self.set_preview_orb_state(
@@ -945,8 +947,22 @@ class PreviewRuntime:
             wav_info = None
 
         saved_path = save_asr_debug_wav(wav_bytes, self.asr_debug_dir, info=wav_info)
+        save_asr_debug_pcm(wav_bytes, self.asr_debug_dir, info=wav_info, stage="pre_gain")
 
         stt = transcribe_wav_bytes(wav_bytes)
+        post_gain_path = None
+        if stt.prepared_wav and stt.gain > 1.05:
+            try:
+                post_info = inspect_wav_bytes(stt.prepared_wav, strict=False)
+            except ValueError:
+                post_info = None
+            post_gain_path = save_asr_debug_wav(
+                stt.prepared_wav,
+                self.asr_debug_dir,
+                info=post_info,
+                stage="post_gain",
+                prefix="post",
+            )
         raw_recognized = stt.text.strip()
         stt_culture = os.environ.get("LX04_STT_CULTURE", "zh-CN").strip() or "zh-CN"
         recognized = filter_zh_stt_text(raw_recognized, culture=stt_culture)
@@ -961,12 +977,20 @@ class PreviewRuntime:
         dur_val = effective_info.duration_ms if effective_info else -1
         saved_rel = str(saved_path) if saved_path is not None else ""
 
+        meta_suffix = ""
+        if audio_meta:
+            meta_parts = [f"{k}={v}" for k, v in audio_meta.items() if v]
+            if meta_parts:
+                meta_suffix = " " + " ".join(meta_parts)
+
         stt_log_line = (
             f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} "
             f"peak={peak_val} rms={rms_val} zcr={zcr_val} sr={sr_val} ch={ch_val} sw={sw_val} "
             f"dur_ms={dur_val} gain={stt.gain:.1f}x p2={int(stt.second_pass)} "
-            f"detail={stt.detail or '-'} saved={saved_rel} text={recognized!r}"
+            f"detail={stt.detail or '-'} saved={saved_rel}{meta_suffix} text={recognized!r}"
         )
+        if post_gain_path is not None:
+            stt_log_line += f" post_gain_saved={post_gain_path}"
         if rejected_latin:
             stt_log_line += f" rejected_latin={rejected_latin!r}"
         self._log("INFO", stt_log_line)

@@ -172,7 +172,23 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 else:
                     wav_bytes = self._read_raw_body(max_bytes=6 * 1024 * 1024)
 
-                res = rt.run_audio_turn(wav_bytes, play_on_host_speaker=play_host)
+                audio_meta: dict[str, str] = {}
+                for hdr_name, meta_key in (
+                    ("X-Audio-Source", "dev_src"),
+                    ("X-Audio-Sample-Rate", "dev_sr"),
+                    ("X-Pre-Gain-Peak", "dev_pre_peak"),
+                    ("X-Pre-Gain-Zcr", "dev_pre_zcr"),
+                    ("X-Applied-Gain", "dev_gain"),
+                ):
+                    val = (self.headers.get(hdr_name) or "").strip()
+                    if val:
+                        audio_meta[meta_key] = val[:48]
+
+                res = rt.run_audio_turn(
+                    wav_bytes,
+                    play_on_host_speaker=play_host,
+                    audio_meta=audio_meta or None,
+                )
                 self._send_json(HTTPStatus.OK, res)
             except (ConfigError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc) or repr(exc)})
