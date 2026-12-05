@@ -204,11 +204,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
         except PermissionError as exc:
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc) or repr(exc)})
         except (ConfigError, ValueError) as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc) or repr(exc)})
+        except TimeoutError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "OneBot/AstrBot 回复超时（TimeoutError）。请确认 AstrBot 反向 WS 在线且未卡住。"},
+            )
         except Exception as exc:
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
 
 
 def create_web_server(

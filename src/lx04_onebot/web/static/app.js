@@ -3580,6 +3580,21 @@
           }
         }
         updateDialogCaptionsFromOrb(snap);
+        try {
+          var st = (snap && snap.orb_state) || "idle";
+          var w = document.getElementById("orbFallbackWave");
+          if (w) {
+            var active = st === "listening" || st === "speaking" || st === "thinking";
+            w.dataset.waveActive = active ? "true" : "false";
+            w.dataset.waveSource = active ? (st === "listening" ? "mic" : "tts") : "none";
+            if (active) w.classList.remove("is-quiet"); else w.classList.add("is-quiet");
+            var bars = w.querySelectorAll(".fallback-wave-bar");
+            for (var i = 0; i < bars.length; i++) {
+              var base = active ? (0.35 + Math.random() * 0.65) : 0.25;
+              bars[i].style.transform = "scaleY(" + base.toFixed(2) + ")";
+            }
+          }
+        } catch (eWave) {}
         if (typeof window.renderHistory === "function" && snap.history) {
           window.renderHistory(snap.history);
         }

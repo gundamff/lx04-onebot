@@ -3766,3 +3766,33 @@ body.device-shell.standby-orb .orb-line.ai {
   font-size: clamp(14px, 3.2vw, 20px) !important;
 }
 
+/* Device shell mono: stronger left mic/TTS wave (Nabu-like volume bars) */
+body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
+  position: absolute !important;
+  left: 3% !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  z-index: 5 !important;
+  height: 48% !important;
+  min-height: 120px !important;
+  gap: 6px !important;
+  align-items: center !important;
+  opacity: 1 !important;
+}
+body.device-shell.standby-orb #orbFallbackWave .fallback-wave-bar {
+  width: 5px !important;
+  min-height: 14px !important;
+  border-radius: 999px !important;
+  background: #6dff9a !important;
+  box-shadow: 0 0 8px rgba(109, 255, 154, 0.55) !important;
+  transform-origin: center bottom !important;
+  transition: transform 80ms linear !important;
+}
+body.device-shell.standby-orb #orbFallbackWave.is-quiet[data-wave-active="false"] .fallback-wave-bar {
+  opacity: 0.45 !important;
+  transform: scaleY(0.35) !important;
+}
+body.device-shell.standby-orb #orbFallbackWave[data-wave-active="true"] .fallback-wave-bar {
+  opacity: 1 !important;
+}
+
