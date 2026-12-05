@@ -38,6 +38,10 @@ SERIAL = os.environ.get("LX04_SERIAL", "21065/A9NJ92919")
 API = os.environ.get("LX04_API", "http://127.0.0.1:8875")
 DSH_START = Path(os.environ.get("DSH_START", r"D:\bots\dsh-tavern\start-dsh.ps1"))
 PHONEBOX = "net.oxog.phonebox.deskpanel/.MainActivity"
+PHONEBOX_PKG = "net.oxog.phonebox.deskpanel"
+# After our TTS, remute before returning to PhoneBox; keep muted while cards may autoplay.
+POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS = 45.0
+POST_TTS_HANGUP_DELAY_SECONDS = 1.2
 
 ASR_MODE_AUDIORECORD = "audiorecord"
 ASR_MODE_OFFICIAL_INTERCEPT = "official_intercept"
@@ -101,6 +105,7 @@ _query_in_flight_text = ""
 _device_speech_active = False
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
+_post_tts_unmute_timer: threading.Timer | None = None
 _reassert_timer: threading.Timer | None = None
 _lock = threading.Lock()
 _query_lock = threading.Lock()
@@ -176,6 +181,7 @@ def assert_takeover_ops() -> None:
     cmd = (
         "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore; "
         "cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW ignore; "
+        f"cmd appops set {PHONEBOX_PKG} PLAY_AUDIO ignore; "
         "cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow; "
         "pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO"
     )
@@ -250,6 +256,43 @@ def set_orb(
         api_json("/api/orb/state", payload, api_base=api_base)
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
+
+
+
+def _cancel_post_tts_unmute_timer() -> None:
+    global _post_tts_unmute_timer
+    with _lock:
+        if _post_tts_unmute_timer is not None:
+            _post_tts_unmute_timer.cancel()
+            _post_tts_unmute_timer = None
+
+
+def _schedule_post_tts_unmute(delay_seconds: float) -> None:
+    """Keep master_mute after hangup so PhoneBox/official delayed audio stays silent."""
+    global _post_tts_unmute_timer
+
+    def _unmute() -> None:
+        try:
+            get_mute_guard().release(reason="post_tts_phonebox_cooldown")
+            log(f"post-tts PhoneBox mute cooldown ended ({delay_seconds:.0f}s)")
+        except Exception as exc:
+            log(f"post-tts unmute failed: {exc}")
+
+    with _lock:
+        if _post_tts_unmute_timer is not None:
+            _post_tts_unmute_timer.cancel()
+        timer = threading.Timer(delay_seconds, _unmute)
+        timer.daemon = True
+        _post_tts_unmute_timer = timer
+        timer.start()
+
+
+def _suppress_phonebox_audio() -> None:
+    """Best-effort: deny PhoneBox PLAY_AUDIO so card autoplay cannot speak after hangup."""
+    try:
+        adb("shell", f"cmd appops set {PHONEBOX_PKG} PLAY_AUDIO ignore")
+    except Exception as exc:
+        log(f"PhoneBox PLAY_AUDIO ignore failed: {exc}")
 
 
 def _cancel_hangup_timer() -> None:
@@ -374,6 +417,7 @@ def hangup_to_standby(
     use_adb: bool = True,
     api_base: str | None = None,
     force: bool = False,
+    keep_mute_for_phonebox: bool | None = None,
 ) -> bool:
     global _in_call, _device_speech_active
     with _lock:
@@ -384,7 +428,18 @@ def hangup_to_standby(
     _cancel_reassert_timer()
     _in_call = False
     _device_speech_active = False
-    if _mute_guard is not None:
+    hold_mute = keep_mute_for_phonebox
+    if hold_mute is None:
+        hold_mute = get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT
+    if use_adb and hold_mute:
+        # Remute BEFORE PhoneBox resumes so delayed official/card audio cannot speak.
+        _suppress_phonebox_audio()
+        try:
+            get_mute_guard().acquire(reason="hangup_before_phonebox")
+        except Exception as exc:
+            log(f"hangup remute failed: {exc}")
+        _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
+    elif _mute_guard is not None and not hold_mute:
         _mute_guard.release(reason="hangup_to_standby")
     if use_adb:
         adb(
@@ -397,6 +452,11 @@ def hangup_to_standby(
             "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
         )
         adb("shell", "am", "start", "-n", PHONEBOX)
+        if hold_mute:
+            log(
+                f"hangup -> PhoneBox under mute cooldown "
+                f"{POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.0f}s"
+            )
     set_orb("idle", "", api_base=api_base)
     return True
 
@@ -437,9 +497,23 @@ def handle_wake_speech_event(
     if any(marker in ws_msg for marker in _TTS_DONE_MARKERS):
         with _lock:
             _device_speech_active = False
-        if _mute_guard is not None:
-            _mute_guard.release(reason="tts_done")
-        _schedule_hangup(6.0, use_adb=use_adb, api_base=api_base)
+        if get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT:
+            # Our MediaPlayer finished; remute immediately so buffered official/PhoneBox
+            # audio cannot start during the brief gap before hangup.
+            _suppress_phonebox_audio()
+            try:
+                get_mute_guard().acquire(reason="tts_done_remute")
+            except Exception as exc:
+                log(f"tts_done remute failed: {exc}")
+            _schedule_hangup(
+                POST_TTS_HANGUP_DELAY_SECONDS,
+                use_adb=use_adb,
+                api_base=api_base,
+            )
+        else:
+            if _mute_guard is not None:
+                _mute_guard.release(reason="tts_done")
+            _schedule_hangup(6.0, use_adb=use_adb, api_base=api_base)
         return "completed_hangup"
 
     if any(marker in ws_msg for marker in _SPEECH_ERROR_MARKERS):
@@ -666,8 +740,10 @@ def handle_query(
     # Path B: snapshot & mute native main playback immediately on final ASR to suppress barge-in.
     mute_active = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
+        _suppress_phonebox_audio()
         mute_res = get_mute_guard().acquire(reason=f"asr_final:{asr_source}")
         mute_active = mute_res.ok
+        _cancel_post_tts_unmute_timer()
 
     # Switch UI to LaoAi orb (clear stale captions first), then set thinking state with final text.
     show_orb(

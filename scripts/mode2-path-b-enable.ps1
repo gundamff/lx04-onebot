@@ -36,6 +36,7 @@ if ($AllowMicoPlayAudio) {
   & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO default
 } else {
   & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore
+& $adb -s $Serial shell cmd appops set net.oxog.phonebox.deskpanel PLAY_AUDIO ignore
 }
 & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW ignore
 & $adb -s $Serial shell cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow
