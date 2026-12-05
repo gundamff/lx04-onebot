@@ -3423,6 +3423,15 @@
       var orbTabBtn = document.querySelector('.nav-btn[data-tab="orb"]');
       if (orbTabBtn) orbTabBtn.click();
     }
+    // Voice-wake acknowledgement: enter listening so 「我在」 shows briefly
+    // and the left waveform binds to mic / listening level (not a static idle orb).
+    try {
+      if (window.Lx04WebApp && typeof window.Lx04WebApp.setOrbState === 'function') {
+        window.Lx04WebApp.setOrbState('listening', '我在', { triggerBounce: true, enteredNew: true });
+      } else if (typeof window.renderOrbView === 'function') {
+        window.renderOrbView('listening', '我在', { triggerBounce: true });
+      }
+    } catch (eListen) {}
     if (!fromNative) {
       var b = shellBridge();
       try {
@@ -3518,3 +3527,4 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();
+
