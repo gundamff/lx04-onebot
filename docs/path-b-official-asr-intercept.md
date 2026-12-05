@@ -91,3 +91,17 @@ Behavior (`LX04_AUDIO_MUTE_BACKEND=auto`):
 2. **`PLAY_AUDIO=ignore` interaction with AIVS**: `PLAY_AUDIO` is playback-only, separate from `RECORD_AUDIO`, so ASR should still run. If a specific SP5.5 build aborts ASR when `PLAY_AUDIO=ignore`, test with `probe_sp55_official_asr.py --test-default-play-audio` and `mode2-path-b-enable.ps1 -AllowMicoPlayAudio` (relying on `IAudioService` mute guard).
 3. **Stock conversation UI flash**: With `aivs` cleared, MicoLauncher may briefly try to raise its native conversation UI after ASR final. Path B counters this with `micolauncher SYSTEM_ALERT_WINDOW ignore`, immediate `ACTION_RETURN_TO_ORB` on wake + ASR final, a `+0.4s` orb foreground re-assert, and clean hangup back to PhoneBox standby after TTS finishes.
 4. **Vendor AIDL transaction code shift**: If Xiaomi's Android 8.1 `IAudioService.aidl` shifted method indices, `lx04_audio_mute.py --probe` detects it safely via `dumpsys audio` without corrupting volume, and exact indices can be set via `LX04_AUDIO_TX_*`.
+
+## SP5.5 silent-probe note (2026-12-05, Asia/Shanghai)
+
+Self-test on community LX04 (21065/A9NJ92919) with reversible aivs clear (~20s), **no human wake**:
+
+- Verdict: `MICO_ASR_TAGS_ABSENT` for Goldloli finals:
+  - `MICO.cap` `RecognizeResult` `is_final=true` — not observed
+  - `MICO.speech` `MSG_ASR_FINAL_RESULT` — not observed
+  - `MDSPPECH` `WAKEUP_NORMAL` — not observed (expected without wake)
+- Many `MICO.*` tags **do** exist on this build (including `MICO.speech`, `mdspeech`). Tag surface is alive; exact Goldloli final lines still need a **live wake** capture.
+- `IAudioService` `setMasterMute` probe: **verified** on device; volume/mic preserved; recommended backend `master_mute`.
+- Always rollback with `scripts/mode2-path-b-disable.ps1` (restore `persist.mi.aivs.ip=127.0.0.1`). Do not leave the speaker in Path B after tests.
+- Acoustic tinyplay coupling is **not** used here (prior hangs); any future attempt must be hard-timeout + killable.
+
