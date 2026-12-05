@@ -1056,6 +1056,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     assert_takeover_ops()
     prewarm_orb(asr_mode=asr_mode)
+    try:
+        adb("logcat", "-c")
+        log("logcat cleared (avoid replaying buffered Speak/ScrollText/ASR)")
+    except Exception as exc:
+        log(f"logcat -c failed: {exc}")
     proc = subprocess.Popen(
         [ADB, "-s", SERIAL, "logcat", "-v", "threadtime"],
         stdout=subprocess.PIPE,
@@ -1107,6 +1112,9 @@ def main(argv: list[str] | None = None) -> int:
             if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and (
                 NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
             ):
+                in_wake_window = (time.time() - _last_won < 60.0) or _in_call
+                if not in_wake_window:
+                    continue
                 kind = "ScrollText" if SCROLL_TEXT_RE.search(line) else "Speak"
                 log(f"native {kind} observed in logcat -> fast-mute/suppress/dismiss")
                 try:
