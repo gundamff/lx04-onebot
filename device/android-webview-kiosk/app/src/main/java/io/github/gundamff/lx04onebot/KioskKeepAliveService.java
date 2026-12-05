@@ -46,6 +46,8 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_ACTIVITY_BACKGROUND = "io.github.gundamff.lx04onebot.ACTION_ACTIVITY_BACKGROUND";
     public static final String ACTION_HEARTBEAT = "io.github.gundamff.lx04onebot.ACTION_HEARTBEAT";
     public static final String ACTION_RETURN_TO_ORB = MainActivity.ACTION_RETURN_TO_ORB;
+    public static final String ACTION_AUDIO_MUTE = LocalAudioGate.ACTION_AUDIO_MUTE;
+    public static final String ACTION_AUDIO_RESTORE = LocalAudioGate.ACTION_AUDIO_RESTORE;
     public static final String ACTION_SHOW_CONVERSATION_OVERLAY =
             "io.github.gundamff.lx04onebot.action.SHOW_CONVERSATION_OVERLAY";
     public static final String ACTION_HIDE_CONVERSATION_OVERLAY =
@@ -182,7 +184,11 @@ public class KioskKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
-        if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
+        if (ACTION_AUDIO_MUTE.equals(action)) {
+            LocalAudioGate.get().muteAsync("keepalive_mute");
+        } else if (ACTION_AUDIO_RESTORE.equals(action)) {
+            LocalAudioGate.get().restoreAsync("keepalive_restore");
+        } else if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
             hideReopenBubble();
             if (conversationOverlay != null) {
@@ -199,6 +205,7 @@ public class KioskKeepAliveService extends Service {
             hideReopenBubble();
             stopOverlayAssertLoop();
         } else if (ACTION_RETURN_TO_ORB.equals(action)) {
+            LocalAudioGate.get().muteAsync("keepalive_return_to_orb");
             stopOverlayAssertLoop();
             hideReopenBubble();
             if (conversationOverlay != null) {

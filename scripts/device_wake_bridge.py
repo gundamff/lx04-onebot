@@ -107,7 +107,7 @@ ASR_PATTERNS = [
     re.compile(r'"name"\s*:\s*"RecognizeResult".*"is_final"\s*:\s*true.*"text"\s*:\s*"(?P<text>[^"]+)"'),
 ]
 
-ASR_FINAL_DEDUP_SECONDS = 20.0  # mico_cap + mico_speech often arrive; second can wait on query lock
+ASR_FINAL_DEDUP_SECONDS = 45.0  # mico_cap + mico_speech often arrive; second can wait on query lock
 _CHAT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lx04-chat")
 _TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
@@ -297,6 +297,45 @@ def _schedule_post_tts_unmute(delay_seconds: float) -> None:
         timer.daemon = True
         _post_tts_unmute_timer = timer
         timer.start()
+
+
+def _device_local_mute(reason: str = "host") -> None:
+    """Goldloli-style: ask the on-device LocalAudioGate to master-mute (no dumpsys)."""
+    try:
+        adb(
+            "shell",
+            "am",
+            "start-foreground-service",
+            "-a",
+            "io.github.gundamff.lx04onebot.ACTION_AUDIO_MUTE",
+            "-n",
+            "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+            "--es",
+            "reason",
+            reason[:40],
+        )
+        log(f"device LocalAudioGate mute requested ({reason})")
+    except Exception as exc:
+        log(f"device LocalAudioGate mute failed: {exc}")
+
+
+def _device_local_restore(reason: str = "host") -> None:
+    try:
+        adb(
+            "shell",
+            "am",
+            "start-foreground-service",
+            "-a",
+            "io.github.gundamff.lx04onebot.ACTION_AUDIO_RESTORE",
+            "-n",
+            "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+            "--es",
+            "reason",
+            reason[:40],
+        )
+        log(f"device LocalAudioGate restore requested ({reason})")
+    except Exception as exc:
+        log(f"device LocalAudioGate restore failed: {exc}")
 
 
 def _dismiss_official_speech_ui() -> None:
@@ -768,10 +807,11 @@ def handle_query(
     log(f"ASR final ({asr_source}, mode={eff_mode}): {text}")
     t_final = time.perf_counter()
 
-    # Path B: mute FIRST (fast binder call) before chat/orb — official Speak starts
-    # within ~0-1s of final; dumpsys-backed acquire() was ~5s late on LX04.
+    # Path B single-channel: device LocalAudioGate FIRST (on-box service call),
+    # host acquire_fast as backup, then chat immediately. ScrollText dismiss is async.
     mute_active = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
+        _device_local_mute(f"asr_final:{asr_source}")
         try:
             adb(
                 "shell",
@@ -782,10 +822,12 @@ def handle_query(
         mute_res = get_mute_guard().acquire_fast(reason=f"asr_final:{asr_source}")
         mute_active = mute_res.ok
         _cancel_post_tts_unmute_timer()
-        _suppress_competing_playback()
-        _dismiss_official_speech_ui()
+        threading.Thread(
+            target=lambda: (_suppress_competing_playback(), None),
+            name="lx04-suppress",
+            daemon=True,
+        ).start()
 
-    # Kick /api/chat after mute so stock TTS is already suppressed.
     tavern_launched = maybe_open_tavern(text)
     payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
     chat_fut: Future = _CHAT_EXECUTOR.submit(
@@ -795,7 +837,7 @@ def handle_query(
             api_base=api_base,
         )
     )
-    log(f"chat submitted after fast-mute text={text[:40]}")
+    log(f"chat submitted after device+host mute text={text[:40]}")
 
     # Switch UI to LaoAi orb (clear stale captions first), then set thinking state with final text.
     show_orb(
@@ -829,8 +871,9 @@ def handle_query(
                 get_mute_guard().bump_watchdog(reason="before_our_tts_play")
             except Exception:
                 pass
+            _device_local_mute("before_our_tts")
             if mute_active:
-                log("Path B TTS: keeping master_mute (STREAM_ALARM playback)")
+                log("single_channel: device_mute+STREAM_ALARM (stock Speak held)")
             with _lock:
                 _device_speech_active = True
             set_orb("speaking", reply_text, api_base=api_base, user_text=payload, turn_source=asr_source)
@@ -1090,8 +1133,9 @@ def main(argv: list[str] | None = None) -> int:
                 if time.time() - _last_won > 1.2:
                     log(f"arbitration WON -> orb (asr_mode={asr_mode})")
                     if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
-                        # Mute at wake — before ASR final / official NLP TTS.
+                        # Device mute at wake (primary), host fast-mute backup.
                         try:
+                            _device_local_mute("arb_won")
                             get_mute_guard().acquire_fast(reason="arb_won")
                             _cancel_post_tts_unmute_timer()
                             adb(
@@ -1115,15 +1159,24 @@ def main(argv: list[str] | None = None) -> int:
                 in_wake_window = (time.time() - _last_won < 60.0) or _in_call
                 if not in_wake_window:
                     continue
+                global _last_scroll_suppress_at
+                now_sc = time.time()
+                if now_sc - _last_scroll_suppress_at < 3.0:
+                    continue
+                _last_scroll_suppress_at = now_sc
                 kind = "ScrollText" if SCROLL_TEXT_RE.search(line) else "Speak"
-                log(f"native {kind} observed in logcat -> fast-mute/suppress/dismiss")
+                log(f"native {kind} observed -> device+host mute (rate-limited)")
                 try:
+                    _device_local_mute(f"native_{kind.lower()}")
                     get_mute_guard().acquire_fast(reason=f"native_{kind.lower()}")
                     _cancel_post_tts_unmute_timer()
                 except Exception as exc:
                     log(f"native {kind} remute failed: {exc}")
-                _suppress_competing_playback()
-                _dismiss_official_speech_ui()
+                threading.Thread(
+                    target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui()),
+                    name="lx04-dismiss-scroll",
+                    daemon=True,
+                ).start()
 
             if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
                 log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
@@ -1175,3 +1228,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
+

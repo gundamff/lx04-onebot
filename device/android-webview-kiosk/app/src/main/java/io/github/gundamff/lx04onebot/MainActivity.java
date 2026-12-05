@@ -79,6 +79,8 @@ public class MainActivity extends Activity {
     public static final String EXTRA_REPLY_TEXT = "reply_text";
     public static final String ACTION_START_PHONEBOX_STANDBY = "io.github.gundamff.lx04onebot.ACTION_START_PHONEBOX_STANDBY";
     public static final String ACTION_RETURN_TO_ORB = "io.github.gundamff.lx04onebot.ACTION_RETURN_TO_ORB";
+    public static final String ACTION_AUDIO_MUTE = LocalAudioGate.ACTION_AUDIO_MUTE;
+    public static final String ACTION_AUDIO_RESTORE = LocalAudioGate.ACTION_AUDIO_RESTORE;
     public static final String ACTION_PLAY_TTS = "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS";
     public static final String ASR_MODE_AUDIORECORD = "audiorecord";
     public static final String ASR_MODE_OFFICIAL_INTERCEPT = "official_intercept";
@@ -307,7 +309,17 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (ACTION_AUDIO_MUTE.equals(action)) {
+            LocalAudioGate.get().muteAsync("intent_mute");
+            return;
+        }
+        if (ACTION_AUDIO_RESTORE.equals(action)) {
+            LocalAudioGate.get().restoreAsync("intent_restore");
+            return;
+        }
         if (ACTION_PLAY_TTS.equals(action) || (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty())) {
+            LocalAudioGate.get().muteAsync("play_tts");
+            LocalAudioGate.get().bumpAsync("play_tts");
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
             switchToOrbUi(false, true, false);
             if (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty()) {
@@ -327,6 +339,9 @@ public class MainActivity extends Activity {
             // Already being brought to front by this intent — only switch UI.
             // Calling returnToOrb()/startActivity here re-enters onNewIntent and storms.
             boolean skipWakeSpeech = isOfficialInterceptIntent(intent);
+            if (skipWakeSpeech) {
+                LocalAudioGate.get().muteAsync("return_to_orb");
+            }
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
             switchToOrbUi(false, skipWakeSpeech, true);
             return;
@@ -874,6 +889,8 @@ public class MainActivity extends Activity {
                 WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
             } else if (!prewarmOnly) {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi asr_mode=official_intercept -> skip WakeSpeechHelper");
+                // Device-local mute BEFORE UI/mic work (Goldloli AudioGate timing).
+                LocalAudioGate.get().muteAsync("switchToOrbUi");
                 WakeSpeechHelper.stop(MainActivity.this);
                 if (clearCaptionsOnSkip) {
                     WakeSpeechHelper.clearCaptionsOnly(webView, uiHandler, "listening", "我在");
