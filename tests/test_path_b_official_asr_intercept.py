@@ -281,7 +281,7 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
         assert res["handled"] is True
         assert res["audio_url"]
 
-        # Duplicate MICO.speech emission within 3s is deduped cleanly
+        # Duplicate MICO.speech emission (incl. delayed >3s while first still in-flight / within 20s) is deduped
         dup = device_wake_bridge.handle_query(
             "今天天气怎么样",
             use_adb=True,
@@ -291,6 +291,18 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
             asr_source="mico_speech",
         )
         assert dup is None
+
+        # Simulate second final arriving after 12s (past old 3s window) but while reply still "recent"
+        device_wake_bridge._last_at = __import__("time").time() - 12.0
+        delayed = device_wake_bridge.handle_query(
+            "今天天气怎么样。",
+            use_adb=True,
+            schedule_hangup=False,
+            api_base=base,
+            asr_mode="official_intercept",
+            asr_source="mico_speech",
+        )
+        assert delayed is None
 
         # Verify mute acquired on ASR final and released before our TTS plays
         assert mute_events == ["acquire:asr_final:mico_cap", "release:before_our_tts"]

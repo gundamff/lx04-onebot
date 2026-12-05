@@ -92,7 +92,10 @@ ASR_PATTERNS = [
     re.compile(r'"name"\s*:\s*"RecognizeResult".*"is_final"\s*:\s*true.*"text"\s*:\s*"(?P<text>[^"]+)"'),
 ]
 
+ASR_FINAL_DEDUP_SECONDS = 20.0  # mico_cap + mico_speech often arrive; second can wait on query lock
+_TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
+_query_in_flight_text = ""
 _device_speech_active = False
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
@@ -614,7 +617,7 @@ def handle_query(
     mute_hold_mode: str | None = None,
     asr_source: str = "official_asr",
 ) -> dict[str, Any] | None:
-    global _last_text, _last_at, _device_speech_active
+    global _last_text, _last_at, _device_speech_active, _query_in_flight_text
     text = text.strip().strip('"')
     if not text:
         return None
@@ -622,11 +625,26 @@ def handle_query(
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_hold = normalize_mute_hold_mode(mute_hold_mode) if mute_hold_mode is not None else get_mute_hold_mode()
     now = time.time()
+    # Normalize lightly so "今日天气" / "今日天气。" still collide.
+    dedup_key = _TRAILING_PUNCT_RE.sub("", text)
     with _lock:
-        if not bypass_dedup and text == _last_text and now - _last_at < 3.0:
-            log(f"ASR final deduped ({asr_source}): {text}")
-            return None
+        if not bypass_dedup:
+            same_recent = (
+                dedup_key
+                and dedup_key == _TRAILING_PUNCT_RE.sub("", _last_text)
+                and now - _last_at < ASR_FINAL_DEDUP_SECONDS
+            )
+            same_in_flight = bool(_query_in_flight_text) and dedup_key == _TRAILING_PUNCT_RE.sub(
+                "", _query_in_flight_text
+            )
+            if same_recent or same_in_flight:
+                log(
+                    f"ASR final deduped ({asr_source}): {text} "
+                    f"(recent={same_recent} in_flight={same_in_flight} window={ASR_FINAL_DEDUP_SECONDS:.0f}s)"
+                )
+                return None
         _last_text, _last_at = text, now
+        _query_in_flight_text = text
 
     log(f"ASR final ({asr_source}, mode={eff_mode}): {text}")
 
@@ -683,6 +701,9 @@ def handle_query(
         set_orb("error", err_msg, api_base=api_base, user_text="")
         res = {"handled": False, "error": err_msg, "user_text": text}
     finally:
+        with _lock:
+            if _query_in_flight_text == text:
+                _query_in_flight_text = ""
         if mute_active and not (eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url and eff_hold == MUTE_HOLD_UNTIL_TTS_DONE):
             get_mute_guard().release(reason="handle_query_done")
 
