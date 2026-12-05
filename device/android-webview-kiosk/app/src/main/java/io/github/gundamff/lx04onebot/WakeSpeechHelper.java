@@ -127,6 +127,50 @@ public final class WakeSpeechHelper {
         stopPlayerLocked();
     }
 
+    /**
+     * Clear dual orb captions in WebView without opening SpeechRecognizer or AudioRecord.
+     * Used by Path B (asr_mode=official_intercept) where host bridge drives ASR from logcat.
+     */
+    public static void clearCaptionsOnly(
+            final WebView webView,
+            final Handler uiHandler,
+            final String state,
+            final String subtitle
+    ) {
+        eval(webView, uiHandler, state, subtitle, "");
+    }
+
+    /**
+     * Play a host-generated TTS audio_url via Android MediaPlayer without starting AudioRecord capture.
+     * Used by Path B (asr_mode=official_intercept) when device_wake_bridge drives /api/chat.
+     */
+    public static synchronized void playExternalTts(
+            final MainActivity activity,
+            final WebView webView,
+            final Handler uiHandler,
+            final String serviceUrl,
+            final String audioUrl,
+            final String replyText,
+            final String userText
+    ) {
+        if (audioUrl == null || audioUrl.trim().isEmpty()) {
+            Log.i(TAG, "external_tts skipped: empty audioUrl");
+            return;
+        }
+        stop(activity);
+        final int mySession = ++sessionSeq;
+        activeSession = true;
+        final String origin = extractOrigin(serviceUrl);
+        final String cleanedAudio = audioUrl.trim();
+        final String safeReply = replyText != null ? replyText : "";
+        final String safeUser = userText != null ? userText : "";
+        Log.i(TAG, "external_tts start session=" + mySession + " origin=" + origin + " audio=" + cleanedAudio);
+        if (!safeReply.isEmpty() || !safeUser.isEmpty()) {
+            eval(webView, uiHandler, "speaking", safeReply, safeUser);
+        }
+        playTtsAudio(mySession, webView, uiHandler, origin, cleanedAudio, safeReply, safeUser);
+    }
+
     private static void stopRecognizerLocked() {
         try {
             if (recognizer != null) {
@@ -1249,7 +1293,9 @@ public final class WakeSpeechHelper {
                             activeSession = false;
                         }
                     }
-                    eval(webView, uiHandler, "idle", reply, userText);
+                    if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
+                        eval(webView, uiHandler, "idle", reply, userText);
+                    }
                 });
                 mp.setOnErrorListener((player, what, extra) -> {
                     Log.e(TAG, "tts_play error what=" + what + " extra=" + extra + " url=" + fullUrl);
@@ -1261,7 +1307,9 @@ public final class WakeSpeechHelper {
                             activeSession = false;
                         }
                     }
-                    eval(webView, uiHandler, "idle", reply, userText);
+                    if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
+                        eval(webView, uiHandler, "idle", reply, userText);
+                    }
                     return true;
                 });
                 mp.prepareAsync();

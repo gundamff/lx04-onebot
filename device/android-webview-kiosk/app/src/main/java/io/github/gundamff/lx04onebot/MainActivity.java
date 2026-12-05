@@ -72,8 +72,16 @@ public class MainActivity extends Activity {
     public static final String EXTRA_PHONEBOX_PACKAGE = "phonebox_package";
     public static final String EXTRA_PHONEBOX_ACTIVITY = "phonebox_activity";
     public static final String EXTRA_PHONEBOX_ENABLED = "phonebox_enabled";
+    public static final String EXTRA_ASR_MODE = "asr_mode";
+    public static final String EXTRA_SKIP_WAKE_SPEECH = "skip_wake_speech";
+    public static final String EXTRA_TTS_AUDIO_URL = "tts_audio_url";
+    public static final String EXTRA_USER_TEXT = "user_text";
+    public static final String EXTRA_REPLY_TEXT = "reply_text";
     public static final String ACTION_START_PHONEBOX_STANDBY = "io.github.gundamff.lx04onebot.ACTION_START_PHONEBOX_STANDBY";
     public static final String ACTION_RETURN_TO_ORB = "io.github.gundamff.lx04onebot.ACTION_RETURN_TO_ORB";
+    public static final String ACTION_PLAY_TTS = "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS";
+    public static final String ASR_MODE_AUDIORECORD = "audiorecord";
+    public static final String ASR_MODE_OFFICIAL_INTERCEPT = "official_intercept";
 
     private static final String PREFS = "lx04_kiosk";
     private static final String KEY_URL = "ui_url";
@@ -178,8 +186,11 @@ public class MainActivity extends Activity {
 
         String initialAction = launchIntent != null ? launchIntent.getAction() : null;
         String initialStage = launchIntent != null ? launchIntent.getStringExtra(EXTRA_STAGE) : null;
+        String initialTtsUrl = launchIntent != null ? launchIntent.getStringExtra(EXTRA_TTS_AUDIO_URL) : null;
+        boolean wantPlayTts = ACTION_PLAY_TTS.equals(initialAction)
+                || (initialTtsUrl != null && !initialTtsUrl.trim().isEmpty());
         String initialLoadUrl = withDeviceQuery(savedServiceUrl);
-        boolean wantOrb = ACTION_RETURN_TO_ORB.equals(initialAction) || "orb".equalsIgnoreCase(initialStage);
+        boolean wantOrb = ACTION_RETURN_TO_ORB.equals(initialAction) || wantPlayTts || "orb".equalsIgnoreCase(initialStage);
         boolean wantSettings = "settings".equalsIgnoreCase(initialStage);
         // Default idle path (null/cards/phonebox) launches official PhoneBox standby when installed.
         boolean launchPhoneBoxNow = ACTION_START_PHONEBOX_STANDBY.equals(initialAction)
@@ -206,9 +217,24 @@ public class MainActivity extends Activity {
             setIntent(launchIntent);
         }
 
-        if (wantOrb && !prewarmOnly) {
+        boolean officialIntercept = isOfficialInterceptIntent(launchIntent);
+        if (wantOrb && !prewarmOnly && !officialIntercept && !wantPlayTts) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate wantOrb -> WakeSpeechHelper.start");
             WakeSpeechHelper.start(this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
+        } else if (wantOrb && !prewarmOnly && (officialIntercept || wantPlayTts)) {
+            Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate asr_mode=official_intercept -> skip WakeSpeechHelper");
+            WakeSpeechHelper.stop(this);
+            if (initialTtsUrl != null && !initialTtsUrl.trim().isEmpty()) {
+                WakeSpeechHelper.playExternalTts(
+                        this,
+                        webView,
+                        uiHandler,
+                        extractOrigin(readPersistedServiceUrl()),
+                        initialTtsUrl.trim(),
+                        launchIntent != null ? launchIntent.getStringExtra(EXTRA_REPLY_TEXT) : "",
+                        launchIntent != null ? launchIntent.getStringExtra(EXTRA_USER_TEXT) : ""
+                );
+            }
         } else if (wantOrb) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate prewarm=true -> skip WakeSpeechHelper");
         }
@@ -261,6 +287,7 @@ public class MainActivity extends Activity {
 
         String action = intent != null ? intent.getAction() : null;
         String stage = intent != null ? intent.getStringExtra(EXTRA_STAGE) : null;
+        String externalTtsUrl = intent != null ? intent.getStringExtra(EXTRA_TTS_AUDIO_URL) : null;
         if (ACTION_START_PHONEBOX_STANDBY.equals(action) || "phonebox".equalsIgnoreCase(stage)) {
             showFallbackCardsInWebView();
             if (!startPhoneBoxStandby()) {
@@ -268,11 +295,28 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (ACTION_PLAY_TTS.equals(action) || (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty())) {
+            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
+            switchToOrbUi(false, true, false);
+            if (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty()) {
+                WakeSpeechHelper.playExternalTts(
+                        this,
+                        webView,
+                        uiHandler,
+                        extractOrigin(readPersistedServiceUrl()),
+                        externalTtsUrl.trim(),
+                        intent != null ? intent.getStringExtra(EXTRA_REPLY_TEXT) : "",
+                        intent != null ? intent.getStringExtra(EXTRA_USER_TEXT) : ""
+                );
+            }
+            return;
+        }
         if (ACTION_RETURN_TO_ORB.equals(action) || "orb".equalsIgnoreCase(stage)) {
             // Already being brought to front by this intent — only switch UI.
             // Calling returnToOrb()/startActivity here re-enters onNewIntent and storms.
+            boolean skipWakeSpeech = isOfficialInterceptIntent(intent);
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            switchToOrbUi(false);
+            switchToOrbUi(false, skipWakeSpeech, true);
             return;
         }
         if ("settings".equalsIgnoreCase(stage)) {
@@ -777,15 +821,31 @@ public class MainActivity extends Activity {
         return switchToOrbUi(fromJs);
     }
 
+    static boolean isOfficialInterceptIntent(Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        if (intent.getBooleanExtra(EXTRA_SKIP_WAKE_SPEECH, false)) {
+            return true;
+        }
+        String mode = intent.getStringExtra(EXTRA_ASR_MODE);
+        return mode != null && ASR_MODE_OFFICIAL_INTERCEPT.equalsIgnoreCase(mode.trim());
+    }
+
     /**
      * Switch WebView/UI to the monochrome orb without startActivity.
      * Safe to call from onNewIntent to avoid re-entrancy storms.
      */
     private boolean switchToOrbUi(final boolean fromJs) {
+        return switchToOrbUi(fromJs, false, true);
+    }
+
+    private boolean switchToOrbUi(final boolean fromJs, final boolean skipWakeSpeech, final boolean clearCaptionsOnSkip) {
         inPhoneBoxStandby = false;
         phoneBoxLaunchedAtMs = 0L;
         if (!fromJs) {
             boolean prewarmOnly = false;
+            boolean officialIntercept = skipWakeSpeech;
             try {
                 Intent it = getIntent();
                 prewarmOnly = it != null && it.getBooleanExtra("prewarm", false);
@@ -793,10 +853,19 @@ public class MainActivity extends Activity {
                     it.removeExtra("prewarm");
                     setIntent(it);
                 }
+                if (!officialIntercept) {
+                    officialIntercept = isOfficialInterceptIntent(it);
+                }
             } catch (Throwable ignored) {}
-            if (!prewarmOnly) {
+            if (!prewarmOnly && !officialIntercept) {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi -> WakeSpeechHelper.start");
                 WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
+            } else if (!prewarmOnly) {
+                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi asr_mode=official_intercept -> skip WakeSpeechHelper");
+                WakeSpeechHelper.stop(MainActivity.this);
+                if (clearCaptionsOnSkip) {
+                    WakeSpeechHelper.clearCaptionsOnly(webView, uiHandler, "listening", "我在");
+                }
             } else {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
             }

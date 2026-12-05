@@ -1,4 +1,15 @@
-"""LX04 wake bridge: MDSPPECH WAKEUP_NORMAL -> MainActivity orb; device speech monitor + ASR backup."""
+"""LX04 wake bridge: supports Path A (audiorecord) and Path B (official_intercept) with LaoAi orb.
+
+Feature switch:
+  LX04_ASR_MODE=audiorecord          (default, Path A: WakeSpeechHelper AudioRecord -> /api/asr/chat)
+  LX04_ASR_MODE=official_intercept   (Path B: official cloud ASR logcat -> mute native -> orb -> /api/chat -> device TTS)
+
+Path B safety invariants:
+  - Never installs Nabu and never changes HOME (MicoLauncher remains system HOME).
+  - Never sets stream volume to 0 and never mutes the microphone.
+  - Snapshots IAudioService mute state before muting and restores on TTS start/end or 25s watchdog.
+  - Never opens DSH tavern unless final ASR text truly contains "酒馆".
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,13 +26,66 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from lx04_audio_mute import AudioServiceMuteGuard  # noqa: E402
+
 ADB = os.environ.get("LX04_ADB", r"C:\Users\zhang\AppData\Local\Android\Sdk\platform-tools\adb.exe")
 SERIAL = os.environ.get("LX04_SERIAL", "21065/A9NJ92919")
 API = os.environ.get("LX04_API", "http://127.0.0.1:8875")
 DSH_START = Path(os.environ.get("DSH_START", r"D:\bots\dsh-tavern\start-dsh.ps1"))
 PHONEBOX = "net.oxog.phonebox.deskpanel/.MainActivity"
+
+ASR_MODE_AUDIORECORD = "audiorecord"
+ASR_MODE_OFFICIAL_INTERCEPT = "official_intercept"
+VALID_ASR_MODES = (ASR_MODE_AUDIORECORD, ASR_MODE_OFFICIAL_INTERCEPT)
+
+MUTE_HOLD_UNTIL_OUR_TTS = "until_our_tts"
+MUTE_HOLD_UNTIL_TTS_DONE = "until_tts_done"
+MUTE_HOLD_DISABLED = "disabled"
+VALID_MUTE_HOLD_MODES = (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE, MUTE_HOLD_DISABLED)
+
+
+def normalize_asr_mode(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    if val in VALID_ASR_MODES:
+        return val
+    return ASR_MODE_AUDIORECORD
+
+
+def get_asr_mode() -> str:
+    return normalize_asr_mode(os.environ.get("LX04_ASR_MODE", ASR_MODE_AUDIORECORD))
+
+
+def normalize_mute_hold_mode(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    if val in VALID_MUTE_HOLD_MODES:
+        return val
+    return MUTE_HOLD_UNTIL_OUR_TTS
+
+
+def get_mute_hold_mode() -> str:
+    return normalize_mute_hold_mode(os.environ.get("LX04_MUTE_HOLD_MODE", MUTE_HOLD_UNTIL_OUR_TTS))
+
+
 ARB_WON = re.compile(r"from\(1\)\s*=\s*MDSPPECH.*?WAKEUP_NORMAL|MDSPPECH.*?WAKEUP_NORMAL", re.I)
 WAKE_SPEECH_LINE = re.compile(r"Lx04WakeSpeech\s*:\s*(?P<msg>.+)$")
+NATIVE_SPEAK_RE = re.compile(
+    r"(?:MICO\.cap.*?SpeechSynthesizer\.Speak|\"namespace\"\s*:\s*\"SpeechSynthesizer\".*?\"name\"\s*:\s*\"Speak\")",
+    re.I,
+)
+
+# Official MICO logcat patterns (Goldloli-verified on LX04 2.42.118; probe on SP5.5 via probe_sp55_official_asr.py)
+_MICO_SPEECH_FINAL_RE = re.compile(r"MSG_ASR_FINAL_RESULT\s*[:=]\s*(?P<payload>.+)$")
+_MICO_SPEECH_FINAL_SPACE_RE = re.compile(r"MICO\.speech\b.*?MSG_ASR_FINAL_RESULT\s+(?P<payload>.+)$")
+_MICO_CAP_HINT_RE = re.compile(r"(?:MICO\.cap\b|SpeechRecognizer\.RecognizeResult|\"RecognizeResult\")")
+_IS_FINAL_TRUE_RE = re.compile(r'(?:"is_final"\s*:\s*true|\bis_final\s*=\s*true)\b', re.I)
+_IS_FINAL_FALSE_RE = re.compile(r'(?:"is_final"\s*:\s*false|\bis_final\s*=\s*false)\b', re.I)
+_JSON_TEXT_FIELD_RE = re.compile(r'"text"\s*:\s*"(?P<text>(?:\\.|[^"\\])+)"')
+_SAFE_AUDIO_URL_RE = re.compile(r"^[A-Za-z0-9_./:?&=%-]+$")
+
 ASR_PATTERNS = [
     re.compile(r"MSG_ASR_FINAL_RESULT:\s*(?P<text>.+)$"),
     re.compile(r'"name"\s*:\s*"RecognizeResult".*"is_final"\s*:\s*true.*"text"\s*:\s*"(?P<text>[^"]+)"'),
@@ -31,10 +95,14 @@ _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
 _device_speech_active = False
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
+_reassert_timer: threading.Timer | None = None
 _lock = threading.Lock()
+_query_lock = threading.Lock()
+_mute_guard: AudioServiceMuteGuard | None = None
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
+    "external_tts start",
     "AudioRecord fallback start",
     "AudioRecord opened",
     "AudioRecord calibrated",
@@ -83,6 +151,18 @@ def adb(*args: str) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
         errors="replace",
     )
+
+
+def get_mute_guard() -> AudioServiceMuteGuard:
+    global _mute_guard
+    if _mute_guard is None:
+        _mute_guard = AudioServiceMuteGuard(adb_runner=adb, log_fn=lambda m: log(f"audio-mute: {m}"))
+    return _mute_guard
+
+
+def set_mute_guard(guard: AudioServiceMuteGuard | None) -> None:
+    global _mute_guard
+    _mute_guard = guard
 
 
 def assert_takeover_ops() -> None:
@@ -174,6 +254,14 @@ def _cancel_hangup_timer() -> None:
             _hangup_timer = None
 
 
+def _cancel_reassert_timer() -> None:
+    global _reassert_timer
+    with _lock:
+        if _reassert_timer is not None:
+            _reassert_timer.cancel()
+            _reassert_timer = None
+
+
 def _schedule_hangup(
     delay_seconds: float = 12.0,
     *,
@@ -194,8 +282,58 @@ def _schedule_hangup(
         timer.start()
 
 
-def show_orb(*, use_adb: bool = True, api_base: str | None = None) -> None:
-    global _in_call
+def _launch_orb_activity(*, asr_mode: str = ASR_MODE_AUDIORECORD, tts_audio_url: str = "") -> None:
+    args: list[str] = [
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS"
+        if tts_audio_url
+        else "io.github.gundamff.lx04onebot.ACTION_RETURN_TO_ORB",
+        "-n",
+        "io.github.gundamff.lx04onebot/.MainActivity",
+        "--es",
+        "stage",
+        "orb",
+    ]
+    if normalize_asr_mode(asr_mode) == ASR_MODE_OFFICIAL_INTERCEPT:
+        args.extend(["--es", "asr_mode", ASR_MODE_OFFICIAL_INTERCEPT, "--ez", "skip_wake_speech", "true"])
+    if tts_audio_url:
+        args.extend(["--es", "tts_audio_url", tts_audio_url])
+    adb(*args)
+
+
+def _schedule_orb_front_reassert(delay_seconds: float = 0.4, *, asr_mode: str = ASR_MODE_OFFICIAL_INTERCEPT) -> None:
+    """Re-assert LaoAi orb to front shortly after ASR final so stock conversation UI never sticks on top."""
+    global _reassert_timer
+
+    def _reassert() -> None:
+        if not _in_call:
+            return
+        try:
+            _launch_orb_activity(asr_mode=asr_mode)
+        except Exception as exc:
+            log(f"orb foreground re-assert failed: {exc}")
+
+    with _lock:
+        if _reassert_timer is not None:
+            _reassert_timer.cancel()
+        timer = threading.Timer(delay_seconds, _reassert)
+        timer.daemon = True
+        _reassert_timer = timer
+        timer.start()
+
+
+def show_orb(
+    *,
+    use_adb: bool = True,
+    api_base: str | None = None,
+    asr_mode: str | None = None,
+    force_front: bool = False,
+) -> None:
+    global _in_call, _last_ops_assert_at
+    eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     _cancel_hangup_timer()
     _in_call = True
     # Clear stale captions on the server BEFORE bringing MainActivity to front
@@ -203,19 +341,26 @@ def show_orb(*, use_adb: bool = True, api_base: str | None = None) -> None:
     set_orb("listening", "我在", api_base=api_base)
     if use_adb:
         # Launch MainActivity orb IMMEDIATELY on wake (do not block on appops/pm grant before am start).
-        adb(
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "io.github.gundamff.lx04onebot.ACTION_RETURN_TO_ORB",
-            "-n",
-            "io.github.gundamff.lx04onebot/.MainActivity",
-            "--es",
-            "stage",
-            "orb",
-        )
+        _launch_orb_activity(asr_mode=eff_mode)
+        if force_front and (time.time() - _last_ops_assert_at >= 2.0):
+            _last_ops_assert_at = 0.0
         _assert_takeover_ops_async()
+
+
+def play_tts_on_device(
+    audio_url: str,
+    *,
+    use_adb: bool = True,
+    asr_mode: str = ASR_MODE_OFFICIAL_INTERCEPT,
+) -> bool:
+    """Bring LaoAi orb to front and play TTS audio_url via Android MediaPlayer (no AudioRecord)."""
+    cleaned = (audio_url or "").strip()
+    if not cleaned or not _SAFE_AUDIO_URL_RE.match(cleaned):
+        return False
+    if not use_adb:
+        return True
+    _launch_orb_activity(asr_mode=asr_mode, tts_audio_url=cleaned)
+    return True
 
 
 def hangup_to_standby(
@@ -230,8 +375,11 @@ def hangup_to_standby(
             log("hangup skipped: device speech session active")
             return False
     _cancel_hangup_timer()
+    _cancel_reassert_timer()
     _in_call = False
     _device_speech_active = False
+    if _mute_guard is not None:
+        _mute_guard.release(reason="hangup_to_standby")
     if use_adb:
         adb(
             "shell",
@@ -283,12 +431,16 @@ def handle_wake_speech_event(
     if any(marker in ws_msg for marker in _TTS_DONE_MARKERS):
         with _lock:
             _device_speech_active = False
+        if _mute_guard is not None:
+            _mute_guard.release(reason="tts_done")
         _schedule_hangup(6.0, use_adb=use_adb, api_base=api_base)
         return "completed_hangup"
 
     if any(marker in ws_msg for marker in _SPEECH_ERROR_MARKERS):
         with _lock:
             _device_speech_active = False
+        if _mute_guard is not None:
+            _mute_guard.release(reason="speech_error")
         if (
             "no audible speech detected" in ws_msg
             or "AudioRecord abort" in ws_msg
@@ -308,8 +460,9 @@ def handle_wake_speech_event(
 
 
 def maybe_open_tavern(text: str) -> bool:
+    """Launch DSH tavern ONLY when ASR text truly contains '酒馆'."""
     cleaned = (text or "").strip()
-    if not cleaned or not re.search(r"酒馆|tavern|DSH", cleaned, re.I):
+    if not cleaned or "酒馆" not in cleaned:
         return False
     if not DSH_START.is_file():
         return False
@@ -321,50 +474,114 @@ def maybe_open_tavern(text: str) -> bool:
     return True
 
 
-def handle_query(
-    text: str,
-    *,
-    use_adb: bool = True,
-    schedule_hangup: bool = True,
-    api_base: str | None = None,
-    bypass_dedup: bool = False,
-) -> dict[str, Any] | None:
-    global _last_text, _last_at
-    text = text.strip().strip('"')
-    if not text:
+def _extract_text_from_json_obj(obj: Any) -> str | None:
+    if not isinstance(obj, dict):
         return None
-    now = time.time()
-    with _lock:
-        if not bypass_dedup and text == _last_text and now - _last_at < 3:
-            return None
-        _last_text, _last_at = text, now
-    log(f"ASR final: {text}")
-    show_orb(use_adb=use_adb, api_base=api_base)
-    set_orb("thinking", text, api_base=api_base, user_text=text)
-    tavern_launched = maybe_open_tavern(text)
-    payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
-    res: dict[str, Any] | None = None
+    # Direct text field
+    if isinstance(obj.get("text"), str) and obj["text"].strip():
+        return obj["text"].strip()
+    # results: [{"text": "..."}]
+    results = obj.get("results")
+    if isinstance(results, list):
+        for item in results:
+            if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+                return item["text"].strip()
+    # Nested payload
+    payload = obj.get("payload")
+    if isinstance(payload, dict):
+        return _extract_text_from_json_obj(payload)
+    return None
+
+
+def _is_final_recognize_result_obj(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    header = obj.get("header")
+    payload = obj.get("payload")
+    if isinstance(header, dict):
+        name = str(header.get("name", ""))
+        if name and name != "RecognizeResult":
+            return False
+    elif "name" in obj and str(obj.get("name", "")) != "RecognizeResult":
+        return False
+
+    if isinstance(payload, dict) and "is_final" in payload:
+        return payload.get("is_final") is True
+    if "is_final" in obj:
+        return obj.get("is_final") is True
+    return False
+
+
+def _try_parse_embedded_json(line: str) -> dict[str, Any] | None:
+    start = line.find("{")
+    end = line.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    candidate = line[start : end + 1]
     try:
-        res = api_json(
-            "/api/chat",
-            {"text": payload, "play_on_host_speaker": False},
-            api_base=api_base,
-        )
-        log(
-            f"OneBot ok src={res.get('reply_source')} reply={(res.get('reply_text') or '')[:100]}"
-        )
-        set_orb("speaking", res.get("reply_text") or "", api_base=api_base, user_text=payload)
-    except Exception as exc:
-        err_msg = str(exc) or repr(exc)
-        log(f"chat failed: {err_msg}")
-        set_orb("error", err_msg, api_base=api_base, user_text="")
-        res = {"handled": False, "error": err_msg, "user_text": text}
-    if schedule_hangup:
-        _schedule_hangup(12.0, use_adb=use_adb)
-    return res
+        parsed = json.loads(candidate)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def extract_asr_event(line: str) -> tuple[str, str] | None:
+    """Extract (source, final_text) from official MICO.cap / MICO.speech logcat lines.
+
+    Supported official patterns:
+      1. MICO.speech: MSG_ASR_FINAL_RESULT: <text> (or = / space / JSON payload)
+      2. MICO.cap: SpeechRecognizer.RecognizeResult with is_final=true
+    Partial results (is_final=false) are strictly ignored.
+    """
+    if not line:
+        return None
+
+    # 1. MICO.speech MSG_ASR_FINAL_RESULT
+    m_sp = _MICO_SPEECH_FINAL_RE.search(line) or _MICO_SPEECH_FINAL_SPACE_RE.search(line)
+    if m_sp:
+        raw_payload = m_sp.group("payload").strip()
+        if raw_payload.startswith("{"):
+            parsed = _try_parse_embedded_json(raw_payload)
+            if parsed is not None:
+                extracted = _extract_text_from_json_obj(parsed)
+                if extracted:
+                    return ("mico_speech", extracted)
+        cleaned = raw_payload.strip().strip('"').strip("'")
+        if cleaned:
+            return ("mico_speech", cleaned)
+        return None
+
+    # 2. MICO.cap SpeechRecognizer.RecognizeResult with is_final=true
+    if _MICO_CAP_HINT_RE.search(line) and "RecognizeResult" in line:
+        parsed = _try_parse_embedded_json(line)
+        if parsed is not None:
+            if not _is_final_recognize_result_obj(parsed):
+                return None
+            extracted = _extract_text_from_json_obj(parsed)
+            if extracted:
+                return ("mico_cap", extracted)
+            return None
+
+        # Non-JSON / truncated line fallback (still requires explicit is_final=true)
+        if _IS_FINAL_FALSE_RE.search(line) or not _IS_FINAL_TRUE_RE.search(line):
+            return None
+        m_txt = _JSON_TEXT_FIELD_RE.search(line)
+        if m_txt:
+            raw_str = m_txt.group("text")
+            try:
+                decoded = json.loads(f'"{raw_str}"').strip()
+            except json.JSONDecodeError:
+                decoded = raw_str.strip()
+            if decoded:
+                return ("mico_cap", decoded)
+
+    return None
 
 
 def extract_text(line: str) -> str | None:
+    ev = extract_asr_event(line)
+    if ev is not None:
+        return ev[1]
     for pat in ASR_PATTERNS:
         m = pat.search(line)
         if m:
@@ -379,11 +596,99 @@ def extract_wake_speech_log(line: str) -> str | None:
     return m.group("msg").strip()
 
 
-def prewarm_orb() -> None:
+def handle_query(
+    text: str,
+    *,
+    use_adb: bool = True,
+    schedule_hangup: bool = True,
+    api_base: str | None = None,
+    bypass_dedup: bool = False,
+    asr_mode: str | None = None,
+    mute_hold_mode: str | None = None,
+    asr_source: str = "official_asr",
+) -> dict[str, Any] | None:
+    global _last_text, _last_at, _device_speech_active
+    text = text.strip().strip('"')
+    if not text:
+        return None
+
+    eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
+    eff_hold = normalize_mute_hold_mode(mute_hold_mode) if mute_hold_mode is not None else get_mute_hold_mode()
+    now = time.time()
+    with _lock:
+        if not bypass_dedup and text == _last_text and now - _last_at < 3.0:
+            log(f"ASR final deduped ({asr_source}): {text}")
+            return None
+        _last_text, _last_at = text, now
+
+    log(f"ASR final ({asr_source}, mode={eff_mode}): {text}")
+
+    # Path B: snapshot & mute native main playback immediately on final ASR to suppress barge-in.
+    mute_active = False
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
+        mute_res = get_mute_guard().acquire(reason=f"asr_final:{asr_source}")
+        mute_active = mute_res.ok
+
+    # Switch UI to LaoAi orb (clear stale captions first), then set thinking state with final text.
+    show_orb(
+        use_adb=use_adb,
+        api_base=api_base,
+        asr_mode=eff_mode,
+        force_front=(eff_mode == ASR_MODE_OFFICIAL_INTERCEPT),
+    )
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
+        _schedule_orb_front_reassert(0.4, asr_mode=eff_mode)
+
+    set_orb("thinking", text, api_base=api_base, user_text=text, turn_source=asr_source)
+    tavern_launched = maybe_open_tavern(text)
+    payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
+    res: dict[str, Any] | None = None
+    audio_url = ""
+    try:
+        res = api_json(
+            "/api/chat",
+            {"text": payload, "play_on_host_speaker": False},
+            api_base=api_base,
+        )
+        reply_text = str(res.get("reply_text") or "")
+        audio_url = str(res.get("audio_url") or "").strip()
+        log(f"OneBot ok src={res.get('reply_source')} reply={reply_text[:100]} audio={audio_url or 'none'}")
+
+        if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
+            if mute_active and eff_hold == MUTE_HOLD_UNTIL_OUR_TTS:
+                # Restore master/stream playback mute right before OUR MediaPlayer TTS starts
+                # (com.xiaomi.micolauncher PLAY_AUDIO ignore stays enforced to keep stock silent).
+                get_mute_guard().release(reason="before_our_tts")
+                mute_active = False
+            with _lock:
+                _device_speech_active = True
+            set_orb("speaking", reply_text, api_base=api_base, user_text=payload, turn_source=asr_source)
+            play_tts_on_device(audio_url, use_adb=use_adb, asr_mode=eff_mode)
+            if schedule_hangup:
+                # Safety fallback if tts_play completed logcat line isn't seen (e.g., WebView fallback).
+                _schedule_hangup(25.0, use_adb=use_adb, api_base=api_base)
+            return res
+
+        set_orb("speaking", reply_text, api_base=api_base, user_text=payload, turn_source=asr_source)
+    except Exception as exc:
+        err_msg = str(exc) or repr(exc)
+        log(f"chat failed: {err_msg}")
+        set_orb("error", err_msg, api_base=api_base, user_text="")
+        res = {"handled": False, "error": err_msg, "user_text": text}
+    finally:
+        if mute_active and not (eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url and eff_hold == MUTE_HOLD_UNTIL_TTS_DONE):
+            get_mute_guard().release(reason="handle_query_done")
+
+    if schedule_hangup:
+        _schedule_hangup(12.0, use_adb=use_adb, api_base=api_base)
+    return res
+
+
+def prewarm_orb(*, asr_mode: str = ASR_MODE_AUDIORECORD) -> None:
     """Cold-start MainActivity/WebView once, then bounce back to PhoneBox so first wake is warm."""
     try:
-        log("prewarm: launch orb activity")
-        adb(
+        log(f"prewarm: launch orb activity (asr_mode={asr_mode})")
+        args = [
             "shell",
             "am",
             "start",
@@ -395,7 +700,10 @@ def prewarm_orb() -> None:
             "--ez",
             "prewarm",
             "true",
-        )
+        ]
+        if normalize_asr_mode(asr_mode) == ASR_MODE_OFFICIAL_INTERCEPT:
+            args.extend(["--es", "asr_mode", ASR_MODE_OFFICIAL_INTERCEPT, "--ez", "skip_wake_speech", "true"])
+        adb(*args)
         time.sleep(2.5)
         # Return to PhoneBox without showing 老爱桌面 pill
         adb("shell", "am", "start", "-n", PHONEBOX)
@@ -406,8 +714,32 @@ def prewarm_orb() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     global _last_won, API
-    parser = argparse.ArgumentParser(description="LX04 mode2 wake bridge")
+    parser = argparse.ArgumentParser(description="LX04 mode2 wake bridge (Path A audiorecord / Path B official_intercept)")
     parser.add_argument("--api", default=API, help="lx04-onebot HTTP base URL (default: LX04_API)")
+    parser.add_argument(
+        "--asr-mode",
+        default=get_asr_mode(),
+        choices=VALID_ASR_MODES,
+        help="ASR mode: audiorecord (Path A default) or official_intercept (Path B)",
+    )
+    parser.add_argument(
+        "--mute-backend",
+        default=os.environ.get("LX04_AUDIO_MUTE_BACKEND", "auto"),
+        choices=("auto", "master_mute", "stream_music_mute", "disabled"),
+        help="IAudioService playback mute backend for Path B (default: auto)",
+    )
+    parser.add_argument(
+        "--mute-hold-mode",
+        default=get_mute_hold_mode(),
+        choices=VALID_MUTE_HOLD_MODES,
+        help="When to unmute in Path B: until_our_tts (default), until_tts_done, or disabled",
+    )
+    parser.add_argument(
+        "--mute-watchdog",
+        type=float,
+        default=float(os.environ.get("LX04_MUTE_WATCHDOG_SEC", "25")),
+        help="Max seconds to hold IAudioService mute before automatic restore (default: 25)",
+    )
     parser.add_argument(
         "--simulate-asr",
         default="",
@@ -420,6 +752,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     API = args.api.rstrip("/")
+    asr_mode = normalize_asr_mode(args.asr_mode)
+    mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
+    require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
+
+    set_mute_guard(
+        AudioServiceMuteGuard(
+            adb_runner=adb,
+            backend=args.mute_backend,
+            watchdog_seconds=args.mute_watchdog,
+            log_fn=lambda m: log(f"audio-mute: {m}"),
+        )
+    )
 
     if args.simulate_asr:
         res = handle_query(
@@ -428,6 +772,9 @@ def main(argv: list[str] | None = None) -> int:
             schedule_hangup=False,
             api_base=API,
             bypass_dedup=True,
+            asr_mode=asr_mode,
+            mute_hold_mode=mute_hold_mode,
+            asr_source="simulate_asr",
         )
         if not res or res.get("error") or not res.get("handled", False):
             log(f"simulate-asr FAILED: {res}")
@@ -435,9 +782,12 @@ def main(argv: list[str] | None = None) -> int:
         log(f"simulate-asr OK: reply={(res.get('reply_text') or '')[:120]}")
         return 0
 
-    log(f"wake bridge start serial={SERIAL} api={API}")
+    log(
+        f"wake bridge start serial={SERIAL} api={API} asr_mode={asr_mode} "
+        f"mute_backend={args.mute_backend} mute_hold={mute_hold_mode} watchdog={args.mute_watchdog:.0f}s"
+    )
     assert_takeover_ops()
-    prewarm_orb()
+    prewarm_orb(asr_mode=asr_mode)
     proc = subprocess.Popen(
         [ADB, "-s", SERIAL, "logcat", "-v", "threadtime"],
         stdout=subprocess.PIPE,
@@ -448,23 +798,65 @@ def main(argv: list[str] | None = None) -> int:
         bufsize=1,
     )
     assert proc.stdout
+
+    def _dispatch_query(q_text: str, q_source: str) -> None:
+        with _query_lock:
+            handle_query(
+                q_text,
+                use_adb=True,
+                schedule_hangup=True,
+                api_base=API,
+                asr_mode=asr_mode,
+                mute_hold_mode=mute_hold_mode,
+                asr_source=q_source,
+            )
+
     try:
         for line in proc.stdout:
             if ARB_WON.search(line):
                 if time.time() - _last_won > 1.2:
-                    log("arbitration WON -> orb")
-                    show_orb(use_adb=True, api_base=API)
+                    log(f"arbitration WON -> orb (asr_mode={asr_mode})")
+                    show_orb(use_adb=True, api_base=API, asr_mode=asr_mode)
                 _last_won = time.time()
+
+            if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and NATIVE_SPEAK_RE.search(line):
+                log("native SpeechSynthesizer.Speak observed in logcat (suppressed by Path B)")
+
             ws_msg = extract_wake_speech_log(line)
             if ws_msg:
                 handle_wake_speech_event(ws_msg, use_adb=True, api_base=API)
-            text = extract_text(line)
-            if text and (time.time() - _last_won < 60 or _in_call):
-                handle_query(text, use_adb=True, schedule_hangup=True, api_base=API)
+
+            asr_ev = extract_asr_event(line)
+            if asr_ev:
+                src_tag, text = asr_ev
+                in_wake_window = (time.time() - _last_won < 60.0) or _in_call
+                if in_wake_window or not require_arb_won:
+                    if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+                        threading.Thread(
+                            target=_dispatch_query,
+                            args=(text, src_tag),
+                            name="lx04-path-b-query",
+                            daemon=True,
+                        ).start()
+                    else:
+                        handle_query(
+                            text,
+                            use_adb=True,
+                            schedule_hangup=True,
+                            api_base=API,
+                            asr_mode=asr_mode,
+                            mute_hold_mode=mute_hold_mode,
+                            asr_source=src_tag,
+                        )
+                else:
+                    log(f"ignored official ASR ({src_tag}) outside wake window: {text}")
     except KeyboardInterrupt:
         log("stopped")
     finally:
         _cancel_hangup_timer()
+        _cancel_reassert_timer()
+        if _mute_guard is not None:
+            _mute_guard.release(reason="bridge_exit")
         proc.kill()
     return 0
 
