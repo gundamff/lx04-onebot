@@ -1,4 +1,4 @@
-# 参考项目、开源谱系与技术路线对照
+﻿# 参考项目、开源谱系与技术路线对照
 
 > **边界与合规声明**：
 > - 本项目**不反编译、不修改**任何闭源签名 APK（包括 Nabu 官方 APK）；
@@ -37,3 +37,25 @@
 | [getgithubx/xiaoai-hermes](https://github.com/getgithubx/xiaoai-hermes) | 开源对照 | 小爱接入 Hermes 实时语音思路对照，可供模式 3 实时语音后端与 Hermes 插件设计参考。 |
 | [yihong0618/xiaogpt](https://github.com/yihong0618/xiaogpt) | MIT | 免 root、走小米云接口的小爱 LLM 桥接工具；LX04 实机通常需要 `--use_command`。**可作为明天主路径未就绪时的临时备用验通路**，不是本项目主架构。 |
 | [Giton22/kyllene](https://github.com/Giton22/kyllene) | 开源对照 | 小爱触屏音箱改造与系统行为的公开背景参考。 |
+
+---
+
+## 4. 易混淆同名项目（不是 LX04 Nabu）
+
+| 项目 | 说明 |
+| :--- | :--- |
+| [mewmix/nabu](https://github.com/mewmix/nabu) | 安卓本地 TTS/LLM 试验台（Kokoro、Supertonic、Gemma 等），协议 GPL-3.0。**只是与 Nabu 重名**，与小爱音箱、表情球、LX04 上的 Nabu 助手无关。LX04 Nabu 请只看 [huacao59109/deploy-nabu-lx04](https://github.com/huacao59109/deploy-nabu-lx04)。 |
+
+## 5. 与现网 Path B 的流程对照（2026-12-05）
+
+现网 Path B（`LX04_ASR_MODE=official_intercept`）：官方云 ASR → 主机 logcat 截流 → 表情球 UI → `master_mute` 压官方播报 → OneBot/AstrBot → 设备 TTS。
+
+| 维度 | Goldloli | deploy-nabu-lx04（公开材料） | 我们 Path B |
+| :--- | :--- | :--- | :--- |
+| 唤醒 | 原厂「小爱同学」 | 共存/接管版差异见部署说明；应用源码不公开 | 原厂唤醒 |
+| ASR | 官方 ASR，logcat 旁路 | 公开材料无法确认内部 binder/logcat 细节 | 官方 ASR，主机截 `MICO.cap`/`MICO.speech` |
+| 官方能力 | **未整个关掉**；规则分流原生 vs DeepSeek | 偏桌面/实时语音助手部署 | 截流增强，不关官方 ASR |
+| 压官方播报 | DeepSeek 分支临时主播放静音 | 源码不公开，无法从公开材料确认 | `IAudioService`/`master_mute`；曾因 mute 太晚叠音 |
+| UI | 沿用原生对话体验为主 | Nabu 通话/桌面 UI（APK 闭源） | PhoneBox 待机 + Aora 表情球 |
+| 已知差距 | — | — | mute 时机、出球冷启动、OneBot≈11s、官方先出声；见 [open-issues-2026-12-05-path-b.md](open-issues-2026-12-05-path-b.md) |
+
