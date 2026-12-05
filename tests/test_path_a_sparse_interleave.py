@@ -15,7 +15,7 @@ from lx04_onebot.asr.host_stt import (
     _decode_pcm16_mono_wav,
 )
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "asr_20261205_191904_521_p3771_sr16000.wav"
+FIXTURE = Path(__file__).resolve().parent / "testdata" / "asr_20261205_191904_521_p3771_sr16000.wav"
 
 
 @pytest.mark.skipif(not FIXTURE.exists(), reason="live wake fixture missing")
