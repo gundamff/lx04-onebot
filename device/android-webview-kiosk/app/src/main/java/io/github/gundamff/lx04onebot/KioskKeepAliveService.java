@@ -48,6 +48,7 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_RETURN_TO_ORB = MainActivity.ACTION_RETURN_TO_ORB;
     public static final String ACTION_AUDIO_MUTE = LocalAudioGate.ACTION_AUDIO_MUTE;
     public static final String ACTION_AUDIO_RESTORE = LocalAudioGate.ACTION_AUDIO_RESTORE;
+    public static final String ACTION_PLAY_TTS = MainActivity.ACTION_PLAY_TTS;
     public static final String ACTION_SHOW_CONVERSATION_OVERLAY =
             "io.github.gundamff.lx04onebot.action.SHOW_CONVERSATION_OVERLAY";
     public static final String ACTION_HIDE_CONVERSATION_OVERLAY =
@@ -188,6 +189,20 @@ public class KioskKeepAliveService extends Service {
             LocalAudioGate.get().muteAsync("keepalive_mute");
         } else if (ACTION_AUDIO_RESTORE.equals(action)) {
             LocalAudioGate.get().restoreAsync("keepalive_restore");
+        } else if (ACTION_PLAY_TTS.equals(action)) {
+            // PhoneBox Page mode: play TTS directly on STREAM_ALARM inside this foreground service
+            // without launching an overlay Activity over PhoneBox!
+            LocalAudioGate.get().muteAsync("service_play_tts");
+            LocalAudioGate.get().bumpAsync("service_play_tts");
+            String audioUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_TTS_AUDIO_URL) : null;
+            String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
+            if (startUrl == null || startUrl.trim().isEmpty()) {
+                startUrl = getSharedPreferences("lx04_kiosk", MODE_PRIVATE)
+                        .getString("ui_url", BuildConfig.DEFAULT_UI_URL);
+            }
+            if (audioUrl != null && !audioUrl.trim().isEmpty()) {
+                WakeSpeechHelper.playExternalTtsService(this, startUrl, audioUrl.trim());
+            }
         } else if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
             hideReopenBubble();

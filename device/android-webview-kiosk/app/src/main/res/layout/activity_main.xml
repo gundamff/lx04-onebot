@@ -173,7 +173,7 @@
             android:background="#26344E" />
     </LinearLayout>
 
-    <!-- Tiny discreet corner gear: tap -> /settings (or back to /orb) -->
+    <!-- Hidden by default: formal settings moved to PC PhoneBox admin (:8765 / :8875) -->
     <ImageButton
         android:id="@+id/shellCornerBtn"
         android:layout_width="28dp"
@@ -186,5 +186,6 @@
         android:contentDescription="@string/shell_corner_desc"
         android:padding="6dp"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_shell_gear" />
+        android:src="@drawable/ic_shell_gear"
+        android:visibility="gone" />
 </FrameLayout>

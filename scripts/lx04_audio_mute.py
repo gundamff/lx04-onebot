@@ -471,6 +471,20 @@ class AudioServiceMuteGuard:
                     detail="mute guard disabled",
                 )
             if self._active:
+                # Re-verify actual device mute state on re-entry: another process (MicoLauncher
+                # or device LocalAudioGate watchdog) may have cleared master_mute since last turn.
+                if self._active_backend == "master_mute":
+                    ok_q, val_q, _ = self._service_call([str(self.tx_is_master_mute)])
+                    if not ok_q or val_q is not True:
+                        ok_re, detail_re = self._call_set_master_mute(True)
+                        if ok_re:
+                            self._was_already_muted = False
+                            self._muted_at = time.time()
+                            self._log(f"re-asserted master_mute on re-entry reason={reason}")
+                        else:
+                            self._log(f"re-assert master_mute failed ({reason}): {detail_re}")
+                elif self._active_backend == "stream_music_mute":
+                    self._call_adjust_stream_music_mute(True)
                 self._arm_watchdog_locked()
                 return MuteAcquireResult(
                     ok=True,

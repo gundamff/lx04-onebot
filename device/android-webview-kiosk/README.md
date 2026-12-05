@@ -8,7 +8,7 @@
 
 | Gradle 模块 | `applicationId` | 应用图标名称 | 职责 |
 | :--- | :--- | :--- | :--- |
-| `:app` | `io.github.gundamff.lx04onebot` | **老爱桌面**（`MAIN+LAUNCHER`）<br>（`.HomeLauncherAlias` 默认 `enabled="false"`，不抢默认桌面） | 800×480 横屏**全屏**薄 WebView 壳（隐藏常驻顶栏与地址栏，左下角微缩按钮切换 `/settings`；通过 `window.Lx04KioskShell` 桥接支持在 Web `/settings` 中配置电脑服务地址、显示名以及官方 PhoneBox `package`/`activity` 与待机开关）；WebView 138 + 已装官方 PhoneBox APK 时，待机态经 `startPhoneBoxStandby` 以用户态 `Intent` 拉起 PhoneBox（未装或 WV 未达标自动降级自家卡片待机），语音唤醒/返回入口经 `returnToOrb`（或 `ACTION_RETURN_TO_ORB`）回 Aora/黑白表情球；`stopWithTask=false` 前台保活通知与辅助悬浮入口 **「老爱桌面」**；向 `:reopen` 发送含 `focused` 状态的心跳。**不设默认 HOME、不装 Nabu、不改 app-op，不在 Java 内重做 OneBot / TTS / 唤醒 / ASR。** |
+| `:app` | `io.github.gundamff.lx04onebot` | **老爱桌面**（`MAIN+LAUNCHER`）<br>（`.HomeLauncherAlias` 默认 `enabled="false"`，不抢默认桌面） | 后台服务与过渡薄 WebView 壳：`KioskKeepAliveService` 支持 `ACTION_PLAY_TTS` 直接在后台 `STREAM_ALARM` 播报 TTS 并配合 `LocalAudioGate` 执行设备侧静音（配合官方 PhoneBox `laoai-orb` 页面使用时无需拉起 `MainActivity` 盖住 PhoneBox）；4 寸屏侧已隐藏左下角设置按钮，正式配置统一在电脑端 `http://<电脑IP>:8875/phonebox/settings` 完成；旧壳 `startPhoneBoxStandby` + `returnToOrb` 覆盖层保留为过渡兼容路径（见 [`docs/phonebox-companion.md`](../../docs/phonebox-companion.md)）；`stopWithTask=false` 前台保活通知并向 `:reopen` 发送含 `focused` 状态的心跳。**不设默认 HOME、不装 Nabu、不改 app-op，不在 Java 内重做 OneBot / TTS / 唤醒 / ASR。** |
 | `:reopen` | `io.github.gundamff.lx04onebot.reopen` | **老爱桌面·看护**（`MAIN+LAUNCHER`） | **独立 UID 看护与稳定返回入口**：开机自启（`BOOT_COMPLETED`）+ 周期检测主包 `ApplicationInfo.FLAG_STOPPED`、心跳超时与前后台焦点状态；主包切回 MicoLauncher 或被遮挡时持续保留并每 4 秒校验重绘跨 UID 悬浮胶囊 **「打开老爱桌面」**（仅在主包前台获焦时隐藏）；主包被强停时按冷却间隔尝试拉起主包 `MainActivity`。 |
 
 > 关于 MicoLauncher 第二页精选网格白名单风险、SP5.5 第三方应用落位（英语绘本 / 开发工具→第三方应用）以及 X1 ADB 排查命令，请详见 **[MICOLAUNCHER-ENTRY.md](MICOLAUNCHER-ENTRY.md)**。
@@ -52,7 +52,7 @@ Android Studio：Open `device/android-webview-kiosk` → Sync → Build `:app` �
 
 ## 安装到 LX04（请同时安装主包 + 看护包 · 刷机与安装脚本位于 `lx04-flash`）
 
-1. 电脑端启动 `python -m lx04_onebot --serve --host 0.0.0.0 --port 8765`，记下电脑局域网 IP，例如 `http://192.168.x.x:8765/orb`。
+1. 电脑端启动 `python -m lx04_onebot --serve --host 0.0.0.0 --port 8875`（避开 PhoneBox 电脑管理页占用的 `:8765`），记下电脑局域网 IP，例如 `http://192.168.x.x:8875/phonebox/orb`。
 2. 在 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 仓库中按顺序完成 `-DryRun` 演练、底标 **LX04** 确认（拒绝 `X08E`）、刷前备份与社区官改 **SP5.5** 刷机。
 3. 安装 **主壳 APK** 并授权（建议先加 `-DryRun` 演练）：
 
@@ -71,10 +71,11 @@ adb shell appops set io.github.gundamff.lx04onebot.reopen SYSTEM_ALERT_WINDOW al
 ```
 
 5. 首次打开 **「老爱桌面·看护」** 一次以激活看护服务（会自动拉起 **「老爱桌面」**），或直接打开 **「老爱桌面」**。
-   - 若首次连接失败，点击错误页 **「更改服务地址」**填写电脑局域网地址（如 `http://<电脑局域网IP>:8765/orb`）；
-   - 连上后，可在 **设置 (`/settings`)** 中修改并保存 **电脑服务地址**、**显示名**（默认 **老爱桌面**）以及 **官方 PhoneBox 包名/Activity 与待机开关**（默认实机包名 `net.oxog.phonebox.deskpanel`，支持改为 `com.ersinkoc.phonebox` 等其他构建包名，写入 APK `SharedPreferences`）。
-6. 待机与降级路径（阶段 A WebView 138 → 阶段 B 用户态装官方 PhoneBox APK → 阶段 C 壳切换）：
-   - **WebView 138 + 已装官方 PhoneBox APK**：待机态通过 `startPhoneBoxStandby` 以用户态 `Intent` 拉起官方 PhoneBox 卡片（**最终额度卡走 PhoneBox**），语音唤醒或点按悬浮入口通过 `returnToOrb`（`ACTION_RETURN_TO_ORB`）回到 Aora / 黑白表情球；
+   - 若首次连接失败，点击错误页 **「更改服务地址」**填写电脑局域网地址（如 `http://<电脑局域网IP>:8875/orb`）；
+   - 音箱 4 寸屏不再提供正式配置录入；正式配置（两个正交下拉：对话模式 × 唤醒来源、PhoneBox 页面一键注册）请统一在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings` 完成。
+6. 待机与降级路径（阶段 A WebView 138 → 阶段 B 用户态装官方 PhoneBox APK → 阶段 C PhoneBox 页面化）：
+   - **主路线（PhoneBox 页面）**：在电脑管理页或 `python scripts/phonebox_sync.py --install` 将表情球注册为官方 PhoneBox 的 `laoai-orb` 页面；唤醒切页、后台 `KioskKeepAliveService` 播报 TTS、播完走 PhoneBox 空闲/公开 API 自动回主页；
+   - **过渡兼容路径（覆盖层壳）**：`startPhoneBoxStandby` + `returnToOrb`（`ACTION_RETURN_TO_ORB`）仅保留用于 PhoneBox Agent 不可达时的降级兼容，不再作为长期覆盖层方案；
    - **WebView 未达标（如 Chromium 61）或未装 PhoneBox APK**：自动降级为本机卡片待机（`#standbyHome`）与 CSS 降级表情球，**不代表**唤醒旁路已在 SP5.5 跑通。
    - 严守红线：**不设默认 HOME**、**不装 Nabu**、**不改 app-op**、**不整仓合并 PhoneBox 源码或提交 APK**。
 

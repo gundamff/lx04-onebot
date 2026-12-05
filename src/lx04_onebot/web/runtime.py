@@ -7,9 +7,11 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
+import time
 from collections import deque
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,8 +27,10 @@ from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
     AppConfig,
     ConfigError,
+    PHONEBOX_RESERVED_PORT,
     config_to_basic_settings_dict,
     load_config,
+    normalize_conversation_mode,
     save_config_toml,
     save_local_secrets,
     validate_config,
@@ -45,10 +49,16 @@ from lx04_onebot.onebot import (
     create_onebot_gateway,
     test_onebot_connectivity,
 )
+from lx04_onebot.phonebox import (
+    PhoneBoxClient,
+    build_custom_html_orb_snippet,
+    build_exportable_pages_bundle,
+    build_orb_page_config,
+)
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
 from lx04_onebot.realtime import create_realtime_backend
-from lx04_onebot.tts import create_tts_provider, list_system_voices
+from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +292,11 @@ class PreviewRuntime:
         self._caption_ai: str = ""
         self._last_turn_source: str = ""
         self._last_audio_url: str | None = None
+        self._tts_active: bool = False
+        self._tts_seq: int = 0
+        self._tts_started_at_ms: int = 0
+        self._tts_duration_ms: int = 0
+        self._spectrum_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._last_connection_check: dict[str, Any] = {
             "ok": None,
             "mode": "",
@@ -467,6 +482,13 @@ class PreviewRuntime:
                     self.config,
                     secrets_file=self.secrets_path,
                 ),
+                "web": {
+                    "host": self.config.web.host,
+                    "port": self.config.web.port,
+                    "phonebox_reserved_port": PHONEBOX_RESERVED_PORT,
+                    "port_conflict": self.config.web.port == PHONEBOX_RESERVED_PORT,
+                },
+                "phonebox": asdict(self.config.phonebox),
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
@@ -504,7 +526,36 @@ class PreviewRuntime:
             disp = payload.get("display", {})
             maint = payload.get("maintenance", {})
 
-            new_conv_mode = str(conv.get("mode", cfg.conversation.mode))
+            new_conv_mode = normalize_conversation_mode(str(conv.get("mode", cfg.conversation.mode)))
+            raw_wake_source = wake.get("wake_source", conv.get("wake_source", cfg.pipeline.wake_source))
+            new_wake_source = str(raw_wake_source).strip().lower() or cfg.pipeline.wake_source
+            # Keep matrix valid when switching to stock_xiaoai without explicitly passing wake_source.
+            if new_conv_mode == "stock_xiaoai" and "wake_source" not in wake and "wake_source" not in conv:
+                new_wake_source = "native_xiaoai"
+            pb_in = payload.get("phonebox", {})
+            if not isinstance(pb_in, dict):
+                pb_in = {}
+            new_phonebox = replace(
+                cfg.phonebox,
+                enabled=bool(pb_in.get("enabled", cfg.phonebox.enabled)),
+                agent_url=str(pb_in.get("agent_url", cfg.phonebox.agent_url)).strip().rstrip("/")
+                or cfg.phonebox.agent_url,
+                orb_page_id=str(pb_in.get("orb_page_id", cfg.phonebox.orb_page_id)).strip()
+                or cfg.phonebox.orb_page_id,
+                orb_page_title=str(pb_in.get("orb_page_title", cfg.phonebox.orb_page_title)).strip()
+                or cfg.phonebox.orb_page_title,
+                orb_page_icon=str(pb_in.get("orb_page_icon", cfg.phonebox.orb_page_icon)).strip()
+                or cfg.phonebox.orb_page_icon,
+                home_page=str(pb_in.get("home_page", cfg.phonebox.home_page)).strip()
+                or cfg.phonebox.home_page,
+                idle_return_seconds=int(pb_in.get("idle_return_seconds", cfg.phonebox.idle_return_seconds)),
+                public_base_url=str(pb_in.get("public_base_url", cfg.phonebox.public_base_url)).strip().rstrip("/"),
+            )
+            new_wake_word = (
+                "小爱同学"
+                if new_wake_source == "native_xiaoai"
+                else (str(wake.get("wake_word", cfg.pipeline.wake_word)).strip() or cfg.pipeline.wake_word)
+            )
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -527,7 +578,8 @@ class PreviewRuntime:
                 ),
                 pipeline=replace(
                     cfg.pipeline,
-                    wake_word="小爱同学",  # Fixed stock wake word
+                    wake_source=new_wake_source,
+                    wake_word=new_wake_word,
                     takeover_on_arbitration_won=bool(
                         wake.get("takeover_on_arbitration_won", cfg.pipeline.takeover_on_arbitration_won)
                     ),
@@ -599,6 +651,7 @@ class PreviewRuntime:
                     log_level=str(maint.get("log_level", cfg.maintenance.log_level)),
                 ),
                 web=cfg.web,
+                phonebox=new_phonebox,
                 daily_management_bridge=cfg.daily_management_bridge,
             )
             validate_config(new_cfg)
@@ -626,7 +679,7 @@ class PreviewRuntime:
             self._log(
                 "INFO",
                 f"基础设置已保存至 {self.local_config_path}（对话模式={new_cfg.conversation.mode}, "
-                f"OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
+                f"唤醒来源={new_cfg.pipeline.wake_source}, OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
             )
             return self.get_basic_settings_payload()
 
@@ -725,9 +778,15 @@ class PreviewRuntime:
         user_text: str | None = None,
         clear_captions: bool = False,
         turn_source: str | None = None,
+        audio_url: str | None = None,
+        tts_started_at_ms: int | None = None,
+        tts_duration_ms: int | None = None,
+        tts_done: bool = False,
     ) -> dict[str, Any]:
         state = OrbDisplayState(state_name)
+        now_ms = int(time.time() * 1000)
         with self._lock:
+            prev_state = self._orb_state
             self._orb_state = state
             if clear_captions:
                 self._caption_user = ""
@@ -761,10 +820,92 @@ class PreviewRuntime:
                     self._caption_ai = subtitle
             if turn_source is not None:
                 self._last_turn_source = turn_source
+            if isinstance(audio_url, str) and audio_url.strip():
+                self._last_audio_url = audio_url.strip()
+
+            if state == OrbDisplayState.SPEAKING and not tts_done:
+                self._tts_active = True
+                if tts_started_at_ms is not None and tts_started_at_ms > 0:
+                    self._tts_started_at_ms = int(tts_started_at_ms)
+                    self._tts_seq += 1
+                elif prev_state != OrbDisplayState.SPEAKING or (isinstance(audio_url, str) and audio_url.strip()):
+                    self._tts_started_at_ms = now_ms
+                    self._tts_seq += 1
+                if tts_duration_ms is not None and tts_duration_ms >= 0:
+                    self._tts_duration_ms = int(tts_duration_ms)
+                elif self._last_audio_url:
+                    spec = self._spectrum_for_audio_url_locked(self._last_audio_url)
+                    if spec:
+                        self._tts_duration_ms = int(spec.get("duration_ms") or 0)
+            else:
+                self._tts_active = False
+                if tts_done or state in (OrbDisplayState.IDLE, OrbDisplayState.LISTENING, OrbDisplayState.THINKING):
+                    self._tts_started_at_ms = 0
         return self.get_orb_snapshot()
+
+    def mark_tts_done(self, *, audio_url: str | None = None, reason: str = "tts_done") -> dict[str, Any]:
+        """Record that device/client TTS playback completed and transition orb cleanly to idle."""
+        with self._lock:
+            self._tts_active = False
+            self._tts_started_at_ms = 0
+            if self._orb_state == OrbDisplayState.SPEAKING:
+                self._orb_state = OrbDisplayState.IDLE
+            if audio_url:
+                self._last_audio_url = audio_url
+        self._log("INFO", f"TTS 播报完成（reason={reason}, audio={audio_url or self._last_audio_url or '-'}）")
+        return self.get_orb_snapshot()
+
+    def _spectrum_for_audio_url_locked(self, audio_url: str | None) -> dict[str, Any] | None:
+        if not audio_url or not audio_url.startswith("/api/audio/"):
+            return None
+        fname = audio_url[len("/api/audio/") :].split("?", 1)[0]
+        return self.get_audio_spectrum(fname)
+
+    def get_audio_spectrum(self, filename: str) -> dict[str, Any] | None:
+        """Compute and cache a real 5-band PCM spectrum envelope for a generated audio file."""
+        audio_file = self.resolve_audio_file(filename)
+        if audio_file is None:
+            return None
+        try:
+            st = audio_file.stat()
+            cache_key = str(audio_file.resolve())
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+        with self._lock:
+            cached = self._spectrum_cache.get(cache_key)
+            if cached and cached[0] == sig:
+                return cached[1]
+        if audio_file.suffix.lower() != ".wav":
+            return {
+                "frame_ms": 50,
+                "fps": 20.0,
+                "sample_rate": 0,
+                "duration_ms": 0,
+                "peak_rms": 0.0,
+                "active_frame_ratio": 0.0,
+                "bands": 5,
+                "frames": [],
+                "unsupported_format": audio_file.suffix.lower(),
+            }
+        try:
+            spec = extract_wav_spectrum_file(audio_file)
+        except Exception as exc:
+            self._log("WARN", f"提取音频频谱失败 ({filename})：{exc}")
+            return None
+        with self._lock:
+            if len(self._spectrum_cache) > 64:
+                self._spectrum_cache.clear()
+            self._spectrum_cache[cache_key] = (sig, spec)
+        return spec
 
     def get_orb_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            audio_spectrum_url = (
+                f"{self._last_audio_url}/spectrum"
+                if (self._last_audio_url and self._last_audio_url.startswith("/api/audio/"))
+                else None
+            )
             return {
                 "orb_state": self._orb_state.value,
                 "subtitle": self._subtitle,
@@ -773,9 +914,22 @@ class PreviewRuntime:
                 "caption_ai": self._caption_ai,
                 "last_turn_source": self._last_turn_source,
                 "last_audio_url": self._last_audio_url,
+                "audio_spectrum_url": audio_spectrum_url,
+                "tts_active": self._tts_active,
+                "tts_seq": self._tts_seq,
+                "tts_started_at_ms": self._tts_started_at_ms,
+                "tts_duration_ms": self._tts_duration_ms,
                 "conversation_mode": self.config.conversation.mode,
+                "wake_source": self.config.pipeline.wake_source,
                 "onebot_mode": self.config.onebot.mode,
                 "tts_provider": self.config.tts.provider,
+                "phonebox": {
+                    "enabled": self.config.phonebox.enabled,
+                    "agent_url": self.config.phonebox.agent_url,
+                    "orb_page_id": self.config.phonebox.orb_page_id,
+                    "home_page": self.config.phonebox.home_page,
+                    "idle_return_seconds": self.config.phonebox.idle_return_seconds,
+                },
                 "display": config_to_basic_settings_dict(
                     self.config,
                     secrets_file=self.secrets_path,
@@ -906,8 +1060,13 @@ class PreviewRuntime:
             }
 
         audio_url: str | None = None
+        audio_duration_ms = 0
         if record.audio_path:
-            audio_url = f"/api/audio/{Path(record.audio_path).name}"
+            audio_name = Path(record.audio_path).name
+            audio_url = f"/api/audio/{audio_name}"
+            spec = self.get_audio_spectrum(audio_name)
+            if spec:
+                audio_duration_ms = int(spec.get("duration_ms") or 0)
 
         item = {
             "time": _now_iso(),
@@ -919,12 +1078,15 @@ class PreviewRuntime:
             "spoken": record.spoken,
             "audio_path": record.audio_path,
             "audio_url": audio_url,
+            "audio_spectrum_url": f"{audio_url}/spectrum" if audio_url else None,
+            "audio_duration_ms": audio_duration_ms,
             "tts_provider": record.tts_provider,
             "tts_detail": record.tts_detail,
             "orb_state": OrbDisplayState.IDLE.value,
         }
         with self._lock:
             self._last_audio_url = audio_url
+            self._tts_duration_ms = audio_duration_ms
             self._subtitle = record.reply_text
             self._caption_user = record.user_text
             self._caption_ai = record.reply_text
@@ -1156,3 +1318,168 @@ class PreviewRuntime:
         if candidate.is_file():
             return candidate
         return None
+
+    # ==================== Official PhoneBox Public-API Integration ====================
+
+    @staticmethod
+    def _guess_lan_ip() -> str:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.168.1.1", 80))
+                ip = s.getsockname()[0]
+                if ip and not ip.startswith("127."):
+                    return ip
+        except OSError:
+            pass
+        return "127.0.0.1"
+
+    def resolve_public_base_url(
+        self,
+        *,
+        request_host: str | None = None,
+        override_url: str | None = None,
+    ) -> str:
+        if override_url and override_url.strip():
+            return override_url.strip().rstrip("/")
+        if self.config.phonebox.public_base_url:
+            return self.config.phonebox.public_base_url.rstrip("/")
+        if request_host and request_host.strip():
+            host = request_host.strip()
+            if not host.startswith(("http://", "https://")):
+                return f"http://{host}".rstrip("/")
+            return host.rstrip("/")
+        ip = self._guess_lan_ip()
+        return f"http://{ip}:{self.config.web.port}"
+
+    def get_phonebox_status(self, *, request_host: str | None = None) -> dict[str, Any]:
+        pb = self.config.phonebox
+        client = PhoneBoxClient(pb.agent_url, timeout=2.0)
+        probe = client.probe(orb_page_id=pb.orb_page_id)
+        base = self.resolve_public_base_url(request_host=request_host)
+        return {
+            "config": asdict(pb),
+            "lx04_base_url": base,
+            "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
+            "admin_settings_url": f"{base}/phonebox/settings",
+            "phonebox_admin_url": f"{pb.agent_url}/settings",
+            "web_port": self.config.web.port,
+            "phonebox_reserved_port": PHONEBOX_RESERVED_PORT,
+            "port_conflict": self.config.web.port == PHONEBOX_RESERVED_PORT,
+            "probe": probe,
+        }
+
+    def get_phonebox_page_bundle(
+        self,
+        *,
+        request_host: str | None = None,
+        public_base_url: str | None = None,
+        use_url_widget: bool = True,
+    ) -> dict[str, Any]:
+        pb = self.config.phonebox
+        base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
+        bundle = build_exportable_pages_bundle(
+            base,
+            page_id=pb.orb_page_id,
+            title=pb.orb_page_title,
+            icon=pb.orb_page_icon,
+            home_page=pb.home_page,
+            idle_return_seconds=pb.idle_return_seconds,
+            use_url_widget=use_url_widget,
+        )
+        page = build_orb_page_config(
+            base,
+            page_id=pb.orb_page_id,
+            title=pb.orb_page_title,
+            icon=pb.orb_page_icon,
+            home_page=pb.home_page,
+            idle_return_seconds=pb.idle_return_seconds,
+            use_url_widget=use_url_widget,
+        )
+        snippet = build_custom_html_orb_snippet(
+            base,
+            home_page=pb.home_page,
+            idle_return_seconds=pb.idle_return_seconds,
+        )
+        return {
+            "bundle": bundle,
+            "page": page,
+            "custom_html": snippet,
+            "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
+            "admin_settings_url": f"{base}/phonebox/settings",
+        }
+
+    def update_phonebox_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            pb = self.config.phonebox
+            new_pb = replace(
+                pb,
+                enabled=bool(payload.get("enabled", pb.enabled)),
+                agent_url=str(payload.get("agent_url", pb.agent_url)).strip().rstrip("/") or pb.agent_url,
+                orb_page_id=str(payload.get("orb_page_id", pb.orb_page_id)).strip() or pb.orb_page_id,
+                orb_page_title=str(payload.get("orb_page_title", pb.orb_page_title)).strip() or pb.orb_page_title,
+                orb_page_icon=str(payload.get("orb_page_icon", pb.orb_page_icon)).strip() or pb.orb_page_icon,
+                home_page=str(payload.get("home_page", pb.home_page)).strip() or pb.home_page,
+                idle_return_seconds=int(payload.get("idle_return_seconds", pb.idle_return_seconds)),
+                public_base_url=str(payload.get("public_base_url", pb.public_base_url)).strip().rstrip("/"),
+            )
+            new_cfg = replace(self.config, phonebox=new_pb)
+            validate_config(new_cfg)
+            save_config_toml(new_cfg, self.local_config_path)
+            self.config = new_cfg
+            self._log(
+                "INFO",
+                f"PhoneBox 集成配置已更新（agent={new_pb.agent_url}, page={new_pb.orb_page_id}, idle={new_pb.idle_return_seconds}s）",
+            )
+            return asdict(new_pb)
+
+    def install_phonebox_page(
+        self,
+        *,
+        request_host: str | None = None,
+        agent_url: str | None = None,
+        public_base_url: str | None = None,
+        page_id: str | None = None,
+        title: str | None = None,
+        icon: str | None = None,
+        home_page: str | None = None,
+        idle_return_seconds: int | None = None,
+        use_url_widget: bool = True,
+        include_admin_page: bool = True,
+    ) -> dict[str, Any]:
+        pb = self.config.phonebox
+        eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
+        eff_base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
+        eff_page_id = (page_id or pb.orb_page_id).strip() or pb.orb_page_id
+        eff_title = (title or pb.orb_page_title).strip() or pb.orb_page_title
+        eff_icon = (icon or pb.orb_page_icon).strip() or pb.orb_page_icon
+        eff_home = (home_page or pb.home_page).strip() or pb.home_page
+        eff_idle = pb.idle_return_seconds if idle_return_seconds is None else int(idle_return_seconds)
+
+        client = PhoneBoxClient(eff_agent, timeout=4.0)
+        res = client.install_orb_page(
+            eff_base,
+            page_id=eff_page_id,
+            title=eff_title,
+            icon=eff_icon,
+            home_page=eff_home,
+            idle_return_seconds=eff_idle,
+            use_url_widget=use_url_widget,
+            include_admin_page=include_admin_page,
+        )
+        self._log("INFO", res.detail)
+        return asdict(res)
+
+    def phonebox_goto(
+        self,
+        page: str,
+        *,
+        countdown: int = 0,
+        agent_url: str | None = None,
+    ) -> dict[str, Any]:
+        pb = self.config.phonebox
+        eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
+        target = (page or pb.home_page or "1").strip()
+        client = PhoneBoxClient(eff_agent, timeout=3.0)
+        resp = client.goto_page(target, countdown=countdown)
+        self._log("INFO", f"PhoneBox 切页：POST /api/goto/{target}?countdown={countdown}")
+        return {"ok": True, "agent_url": eff_agent, "page": target, "countdown": countdown, "response": resp}

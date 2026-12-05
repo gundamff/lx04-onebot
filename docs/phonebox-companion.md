@@ -10,18 +10,30 @@
 
 要把社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT）和 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）都吸收进来：前者界面、版式和交互完成度更好，后者对这台机器的功能更全面。落地**不是把两个 App 缝成一个，也不整仓合并任何一方**。
 
-## 表情球页面化与管理页配置（2026-12-05 新增，今晚落地）
+## 表情球页面化与管理页配置（2026-12-05 已落地）
 
 ### 为什么改
 
 用户明确：精灵球应作为 PhoneBox 的一个页面；配置也集成到 PhoneBox；音箱小屏不再做配置，要从电脑管理页做。判定：**可行**，且正好对齐「播完不回待机 / 表情球死滞」——用 PhoneBox 自带空闲回主页，而不是我们自己盖一层 Activity 再猜何时退场。
 
-### 怎么做
+### 已落地实现
 
-1. **页面**：在 PhoneBox 增加表情球页（Custom HTML 指向本仓托管的 orb UI，或网页地址组件）。本仓 orb 资源仍可由 `lx04-onebot` Web 服务提供，端口用 **8875**（或其它非 8765 端口）。
-2. **切页**：唤醒时由桥接/规则调用 PhoneBox 公开 API 切到表情球页；TTS 结束后触发空闲回主页（对齐会话收尾）。
-3. **配置**：在电脑打开 PhoneBox 管理页完成两个下拉与连接项。不能往 PhoneBox 原生设置列表硬塞一级菜单（插件系统仍在路线图）；用 add-on / 自定义页面 / `PUT /api/settings` 把配置做进管理侧。
-4. **废弃路径**：老爱桌面壳里「`startPhoneBoxStandby` + `returnToOrb` 覆盖层切回」可暂留兼容，但文档标明为过渡；长期以 PhoneBox 页面为准。
+1. **PhoneBox 表情球页面（`GET /phonebox/orb`，端口默认 `:8875`）**：
+   - `src/lx04_onebot/web/static/phonebox-orb.html`：专供 PhoneBox `html` 组件（12×6 全屏，`options.url` 或内联 `options.html` 降级）加载；具备四寸圆角屏安全边距、长回复提词自动滚动 + 触控暂停、问句 2.2s 自动收起、真实 5 段 PCM WAV 音频频谱（`/api/audio/<name>/spectrum`，静音严格归零）、会眨眼/张嘴的活表情球，以及 TTS 结束自动 `phonebox.goto("1")` / `POST /api/phonebox/goto` 回待机主页。**页面零配置表单**。
+2. **PhoneBox 电脑管理配置页（`GET /phonebox/settings`）**：
+   - `src/lx04_onebot/web/static/phonebox-settings.html`：提供两个正交下拉（**维度 A · 对话模式** `stock_xiaoai` / `onebot (turn_based)` / `realtime_voice` × **维度 B · 唤醒来源** `native_xiaoai` / `custom_kws`，并自带矩阵护栏禁止 `stock_xiaoai + custom_kws`）、端口冲突检测（`:8875` 避开 PhoneBox `:8765`）、一键 `PUT /api/settings` 写入 PhoneBox 页面（`laoai-orb` 启用、`laoai-settings` 设为 `enabled: false` 不出现在音箱轮播页、同时注册 `laoai-settings` 电脑侧快捷入口）、切页测试按钮与官方格式导入导出 JSON（`{"phonebox":"pages","version":1,"pages":[...]}`）。
+   - 音箱 4 寸屏访问 `/settings?device=1` 时自动隐藏配置表单，仅显示「请在电脑 PhoneBox 管理页配置」提示卡；Android 壳布局 `activity_main.xml` 也隐藏了左下角设置齿轮按钮。
+3. **官方公开 HTTP API 客户端与同步 CLI（`src/lx04_onebot/phonebox/client.py`、`scripts/phonebox_sync.py`）**：
+   - 仅调用 PhoneBox 公开端点：`GET/PUT /api/settings`、`POST /api/goto/<page>?countdown=0`、`POST /api/push/<key>`，并由本仓 Web 服务提供 `/api/phonebox/status`、`/api/phonebox/page-json`、`/api/phonebox/config`、`/api/phonebox/install`、`/api/phonebox/goto` 及跨端口 CORS。
+   - 命令行快速同步示例：
+     ```powershell
+     python scripts/phonebox_sync.py --phonebox-url http://127.0.0.1:8765 --lx04-url http://<电脑局域网IP>:8875 --install --goto laoai-orb
+     ```
+4. **唤醒切页 + 后台服务播报 + 播完回主页（`scripts/device_wake_bridge.py` + `KioskKeepAliveService`）**：
+   - `device_wake_bridge.py` 新增 `--ui-mode`（`auto` / `phonebox_page` / `kiosk_activity`，默认 `auto` 优先走 PhoneBox 页面）。
+   - 唤醒获选（`ARB_WON`）时调用 `POST /api/goto/laoai-orb?countdown=0` 切到 PhoneBox 表情球页；收到我方回答后通过 `KioskKeepAliveService` 的 `ACTION_PLAY_TTS` 在后台 `STREAM_ALARM` 直接播放 TTS（不再拉起 `MainActivity` 盖住 PhoneBox）；播放结束调用 `/api/orb/tts-done` 并触发 `POST /api/goto/1?countdown=0` 回到 PhoneBox 待机主页（配合页面 `idleSec: 15` 双保险）。
+5. **废弃 / 过渡路径**：
+   - 老爱桌面壳内「`startPhoneBoxStandby` + `MainActivity` `returnToOrb` 覆盖层」已标记为**过渡兼容路径**（`--ui-mode kiosk_activity` 或 PhoneBox Agent 不可达时降级使用）；长期主路线为 **PhoneBox 页面 + `KioskKeepAliveService` 后台服务**。
 
 ### 明确不做
 

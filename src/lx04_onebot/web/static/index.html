@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>老爱桌面</title>
+  <meta name="application-name" content="LX04-OneBot" />
+  <title>老爱桌面 · LX04-OneBot</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='32%25' cy='30%25' r='70%25'%3E%3Cstop offset='0%25' stop-color='%2367e8f9'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/vendor/swiper/swiper-bundle.min.css" />
   <link rel="stylesheet" href="/static/app.css" />
@@ -129,7 +130,9 @@
 
             <div id="orbDialogCaptions" class="orb-dialog-captions" aria-live="polite">
               <div id="orbUserLine" class="orb-line user" hidden></div>
-              <div id="orbAiLine" class="orb-line ai" hidden></div>
+              <div id="orbAiScrollBox" class="orb-ai-scroll-box">
+                <div id="orbAiLine" class="orb-line ai" hidden></div>
+              </div>
             </div>
             <div id="orbSubtitle" class="orb-subtitle">说出「小爱同学」，或在下方输入文字测试 OneBot → TTS</div>
 
@@ -226,13 +229,23 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 2: UNIFIED BASIC SETTINGS ==================== -->
+    <!-- ==================== TAB 2: UNIFIED BASIC SETTINGS (PC ADMIN ONLY) ==================== -->
     <section id="tab-settings" class="tab-panel">
       <p class="standby-settings-back-wrap"><button type="button" id="standbyBackFromSettingsBtn" class="btn btn-ghost btn-xs">返回桌面</button></p>
+      <div id="deviceSettingsRedirectCard" class="card device-settings-redirect hidden">
+        <h3>请在电脑 PhoneBox 管理页完成配置</h3>
+        <p class="muted">音箱 4 寸屏不再承担配置录入（仅显示表情球页面与点按）。请在电脑浏览器打开：</p>
+        <ul style="margin:8px 0 12px 18px;font-size:12.5px;color:#cbd5e1;">
+          <li>PhoneBox 电脑管理页：<code>http://127.0.0.1:8765/settings</code></li>
+          <li>老爱桌面管理配置页：<code>http://&lt;电脑IP&gt;:8875/phonebox/settings</code>（两个下拉：对话模式 × 唤醒来源）</li>
+        </ul>
+        <button type="button" id="deviceSettingsBackOrbBtn" class="btn btn-primary btn-sm">返回表情球 / PhoneBox</button>
+      </div>
       <div class="banner banner-info">
-        <strong>音箱与电脑浏览器同一套基础设置页：</strong>
-        仅包含让音箱完成唤醒、显示、播报与连接电脑的设置；电脑浏览器编辑可避免在 4 寸屏上输入长令牌。
-        所有密钥与 Token 仅保存于本机/设备本地文件（已加入 <code>.gitignore</code>），绝不写入仓库。
+        <strong>电脑端基础配置页（对接 PhoneBox 管理侧 · 音箱 4 寸屏不再做配置录入）：</strong>
+        本服务默认端口 <code>:8875</code>（绝不抢占 PhoneBox 默认 <code>:8765</code>）；
+        <a class="inline-link" href="/phonebox/settings">打开 PhoneBox 专用集成配置页 →</a>
+        所有密钥与 Token 仅保存于本机本地文件（已加入 <code>.gitignore</code>），绝不写入仓库。
         <span class="muted">（不包含各平台模型/API 密钥、额度看板、智能家居或插件私有选项。）</span>
       </div>
 
@@ -249,7 +262,7 @@
       <div class="card card-full" id="settingsGeneralCard">
         <div class="panel-section-head"><div class="panel-section-title-wrap"><span class="section-kicker">通用</span><h3>显示、服务与官方 PhoneBox 待机</h3></div></div>
         <label class="field"><span>显示名</span><input id="displayNameInput" type="text" maxlength="32" placeholder="老爱桌面" /></label>
-        <label class="field"><span>电脑服务地址</span><input id="serviceUrlInput" type="url" placeholder="http://192.168.x.x:8765/orb" /></label>
+        <label class="field"><span>电脑服务地址（默认 :8875，避开 PhoneBox :8765）</span><input id="serviceUrlInput" type="url" placeholder="http://192.168.x.x:8875/orb" /></label>
         <div class="phonebox-settings-box">
           <div class="subgroup-label">官方 PhoneBox 待机集成（WebView 138 推荐 · 用户态 APK）</div>
           <label class="checkbox-inline"><input type="checkbox" id="phoneBoxEnabledInput" checked /><span>待机态优先 Intent 拉起官方 PhoneBox 卡片（未装或 WebView 未达标时自动降级本机卡片待机）</span></label>
@@ -277,38 +290,36 @@
         <label class="checkbox-inline"><input type="checkbox" id="takeoverMuteOemOverlay" /><span>将来压制原厂建议浮层（需 ADB/app-op，本版不执行）</span></label>
       </div>
 
-        <!-- 1. 对话模式 -->
+        <!-- 1. 对话模式与唤醒来源（两个正交维度） -->
         <div class="card card-full settings-section-card" data-section="mode" data-mode-panel="all">
           <div class="panel-section-head">
             <div class="panel-section-title-wrap">
               <span class="section-kicker">01 · MODE</span>
-              <h3>对话模式</h3>
+              <h3>对话模式与唤醒来源（两个正交维度）</h3>
             </div>
-            <span id="settingsModeSummary" class="pill pill-accent">模式 2 · OneBot</span>
+            <span id="settingsModeSummary" class="pill pill-accent">轮次对话 · 原生唤醒</span>
           </div>
-          <div class="mode-cards">
-            <label class="mode-card">
-              <input type="radio" name="conversation_mode" value="stock_xiaoai" />
-              <div class="mode-card-body">
-                <div class="mode-card-title">模式 1 · 官方原版小爱</div>
-                <div class="mode-card-desc">不接管问答，唤醒后仍走原厂小爱；<strong>此模式下绝不停用米家</strong>。</div>
-              </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>维度 A · 对话模式</span>
+              <select id="convModeSelect" name="conversation_mode">
+                <option value="stock_xiaoai">模式 1 · 官方原版小爱 (stock_xiaoai · 保留米家)</option>
+                <option value="onebot" selected>模式 2 · 轮次对话 (turn_based / onebot · Path B 主路)</option>
+                <option value="realtime_voice">模式 3 · 实时对话 (realtime_voice · 预留最后做)</option>
+              </select>
             </label>
-            <label class="mode-card">
-              <input type="radio" name="conversation_mode" value="onebot" checked />
-              <div class="mode-card-body">
-                <div class="mode-card-title">模式 2 · OneBot 协议后端</div>
-                <div class="mode-card-desc">小爱唤醒并获选后接手，识别文本走标准 OneBot 发给电脑机器人再 TTS 播报（一问一答，插话弱于实时全双工）。</div>
-              </div>
-            </label>
-            <label class="mode-card">
-              <input type="radio" name="conversation_mode" value="realtime_voice" />
-              <div class="mode-card-body">
-                <div class="mode-card-title">模式 3 · 双向实时语音 / 双向 TTS 后端</div>
-                <div class="mode-card-desc">对接 OpenAI Realtime、Gemini Live、豆包 Seeduplex 或 Hermes 等实时语音接口；唤醒仍可由小爱交接，对话本身<strong>不走 OneBot</strong>（第一版预留配置与接口）。</div>
-              </div>
+            <label class="field">
+              <span>维度 B · 唤醒来源</span>
+              <select id="wakeSourceSelect" name="wake_source">
+                <option value="native_xiaoai" selected>原生「小爱同学」（推荐 · 多设备仲裁 + 官方截流）</option>
+                <option value="custom_kws">自定义 KWS（预留 · 尚未完整实现）</option>
+              </select>
             </label>
           </div>
+          <p id="settingsMatrixHint" class="hint">
+            维度 A 与维度 B 为正交矩阵：官方原版小爱仅允许原生唤醒且绝不停用米家；轮次对话（Path B 官方 ASR 截流）与实时对话均独立于唤醒来源。
+            <a class="inline-link" href="/phonebox/settings">在 PhoneBox 电脑管理配置页一键写入表情球页 →</a>
+          </p>
 
           <!-- Realtime Voice Backend Sub-panel (only for Mode 3) -->
           <div id="realtimeSettingsBox" class="subpanel hidden">

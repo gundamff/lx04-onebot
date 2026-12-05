@@ -214,6 +214,19 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
                 snapshot=lx04_audio_mute.AudioMuteSnapshot(master_mute=False, stream_music_volume=9, raw_ok=True),
             )
 
+        def acquire_fast(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            mute_events.append(f"acquire_fast:{reason}")
+            return lx04_audio_mute.MuteAcquireResult(
+                ok=True,
+                backend_used="master_mute",
+                muted_by_us=True,
+                was_already_muted=False,
+                snapshot=lx04_audio_mute.AudioMuteSnapshot(master_mute=False, stream_music_volume=9, raw_ok=True),
+            )
+
+        def bump_watchdog(self, *, reason: str = "") -> None:
+            mute_events.append(f"bump:{reason}")
+
         def release(self, *, reason: str = "") -> bool:
             mute_events.append(f"release:{reason}")
             return True
@@ -229,9 +242,14 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
     assert adb_calls
     assert "skip_wake_speech" not in " ".join(adb_calls[-1])
 
-    # Path B show_orb passes asr_mode=official_intercept & skip_wake_speech=true
+    # Path B show_orb (legacy kiosk_activity mode) passes asr_mode=official_intercept & skip_wake_speech=true
     adb_calls.clear()
-    device_wake_bridge.show_orb(use_adb=True, api_base="http://127.0.0.1:8875", asr_mode="official_intercept")
+    device_wake_bridge.show_orb(
+        use_adb=True,
+        api_base="http://127.0.0.1:8875",
+        asr_mode="official_intercept",
+        ui_mode="kiosk_activity",
+    )
     cmd_b = " ".join(adb_calls[-1])
     assert "ACTION_RETURN_TO_ORB" in cmd_b
     assert "asr_mode official_intercept" in cmd_b
@@ -276,12 +294,13 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
             asr_mode="official_intercept",
             mute_hold_mode="until_our_tts",
             asr_source="mico_cap",
+            ui_mode="kiosk_activity",
         )
         assert res is not None
         assert res["handled"] is True
         assert res["audio_url"]
 
-        # Duplicate MICO.speech emission (incl. delayed >3s while first still in-flight / within 20s) is deduped
+        # Duplicate MICO.speech emission (incl. delayed >3s while first still in-flight / within 45s) is deduped
         dup = device_wake_bridge.handle_query(
             "今天天气怎么样",
             use_adb=True,
@@ -289,10 +308,11 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
             api_base=base,
             asr_mode="official_intercept",
             asr_source="mico_speech",
+            ui_mode="kiosk_activity",
         )
         assert dup is None
 
-        # Simulate second final arriving after 12s (past old 3s window) but while reply still "recent"
+        # Simulate second final arriving after 12s (past old 3s window) in same wake epoch
         device_wake_bridge._last_at = __import__("time").time() - 12.0
         delayed = device_wake_bridge.handle_query(
             "今天天气怎么样。",
@@ -301,11 +321,12 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
             api_base=base,
             asr_mode="official_intercept",
             asr_source="mico_speech",
+            ui_mode="kiosk_activity",
         )
         assert delayed is None
 
-        # Verify mute acquired on ASR final and released before our TTS plays
-        assert mute_events == ["acquire:asr_final:mico_cap", "release:before_our_tts"]
+        # Path B single-channel keeps master_mute held through STREAM_ALARM TTS (bumps watchdog before play)
+        assert mute_events == ["acquire_fast:asr_final:mico_cap", "bump:before_our_tts_play"]
 
         # Verify orb returned to front AND ACTION_PLAY_TTS sent with audio_url and skip_wake_speech
         joined = [" ".join(c) for c in adb_calls]

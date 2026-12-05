@@ -14,11 +14,18 @@ def utc_now() -> datetime:
 
 
 class ConversationMode(str, Enum):
-    """Three parallel conversation modes selectable in Basic Settings."""
+    """Dimension A: three orthogonal conversation modes selectable in Settings."""
 
     STOCK_XIAOAI = "stock_xiaoai"
-    ONEBOT = "onebot"
+    ONEBOT = "onebot"  # turn_based (輪次對話)
     REALTIME_VOICE = "realtime_voice"
+
+
+class WakeSource(str, Enum):
+    """Dimension B: wake-word source selectable independently from conversation mode."""
+
+    NATIVE_XIAOAI = "native_xiaoai"
+    CUSTOM_KWS = "custom_kws"
 
 
 class PipelineState(str, Enum):

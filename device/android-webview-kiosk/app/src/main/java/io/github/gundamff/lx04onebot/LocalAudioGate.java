@@ -65,8 +65,27 @@ public final class LocalAudioGate {
     public boolean mute(String reason) {
         synchronized (lock) {
             if (active.get()) {
+                // Re-verify actual device master_mute on re-entry: host release or MicoLauncher
+                // may have cleared master_mute since Round 1.
+                boolean currentlyMuted = false;
+                try {
+                    currentlyMuted = queryMasterMute();
+                } catch (Throwable t) {
+                    Log.w(TAG, "queryMasterMute on re-entry failed reason=" + reason + " " + t);
+                }
+                if (!currentlyMuted) {
+                    try {
+                        setMasterMute(true);
+                        originalMuted = false;
+                        Log.i(TAG, "mute re-asserted (was cleared) reason=" + reason);
+                    } catch (Throwable t) {
+                        Log.e(TAG, "setMasterMute(true) re-assert failed reason=" + reason + " " + t);
+                        return false;
+                    }
+                } else {
+                    Log.i(TAG, "mute re-arm reason=" + reason);
+                }
                 armWatchdogLocked(reason);
-                Log.i(TAG, "mute re-arm reason=" + reason);
                 return true;
             }
             boolean was;

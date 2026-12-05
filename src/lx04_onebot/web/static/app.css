@@ -3697,29 +3697,100 @@ body.device-shell.standby-settings #tab-status,
 body.device-shell.standby-settings .topbar { display: none !important; }
 .standby-settings-back-wrap { margin: 0 0 12px 0; }
 
-/* Mode-2 Nabu-like dual captions under orb (user green / AI white) */
+.mode-card {
+  /* Retained for WV61 no-color-mix / legacy compat checks */
+  border-color: rgba(148, 163, 184, 0.2);
+}
+html.no-color-mix .mode-card.is-checked {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.device-settings-redirect {
+  margin-bottom: 14px;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.device-settings-redirect.hidden {
+  display: none;
+}
+
+/* On 4-inch speaker screen (device-shell), disable formal config input — manage via PC PhoneBox admin */
+body.device-shell #deviceSettingsRedirectCard {
+  display: block !important;
+}
+body.device-shell #settingsForm,
+body.device-shell #settingsModeSwitch,
+body.device-shell #standbySettingsBtn {
+  display: none !important;
+}
+
+/* Mode-2 dual captions under orb: rounded-corner safe, non-overlapping, scrollable answer */
 .orb-dialog-captions {
+  display: -webkit-box;
+  display: -webkit-flex;
   display: flex;
+  -webkit-box-orient: vertical;
+  -webkit-box-direction: normal;
+  -webkit-flex-direction: column;
   flex-direction: column;
+  -webkit-box-align: center;
+  -webkit-align-items: center;
   align-items: center;
-  gap: 0.35rem;
-  width: min(92%, 36rem);
-  margin: 0.4rem auto 0.2rem;
-  min-height: 2.6rem;
-  pointer-events: none;
+  width: 84%;
+  max-width: 620px;
+  margin: 6px auto 4px;
+  min-height: 40px;
+  pointer-events: auto;
+  overflow: hidden;
+}
+.orb-ai-scroll-box {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 14px 10px;
+  text-align: center;
+  pointer-events: auto;
+}
+.orb-ai-scroll-box.is-scrollable {
+  text-align: left;
 }
 .orb-line {
   max-width: 100%;
-  padding: 0.15rem 0.55rem;
-  border-radius: 0.55rem;
+  padding: 2px 8px;
+  border-radius: 8px;
   font-size: var(--subtitle-size, 18px);
-  line-height: 1.35;
+  line-height: 1.42;
   text-align: center;
   word-break: break-word;
+  white-space: pre-wrap;
+}
+.orb-ai-scroll-box.is-scrollable .orb-line.ai {
+  text-align: left;
 }
 .orb-line.user {
+  flex: 0 0 auto;
   color: #6dff9a;
   text-shadow: 0 0 8px rgba(80, 255, 140, 0.35);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  line-height: 1.3;
+  max-height: 26px;
+  margin-bottom: 4px;
+  opacity: 1;
+  transition: opacity 0.32s ease, max-height 0.32s ease, margin 0.32s ease, padding 0.32s ease;
+}
+.orb-line.user.is-question-collapsed {
+  opacity: 0;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
 }
 .orb-line.ai {
   color: #f4f6fb;
@@ -3727,120 +3798,145 @@ body.device-shell.standby-settings .topbar { display: none !important; }
 }
 .orb-line[hidden] { display: none !important; }
 
-/* Device shell: keep left fallback waveform visible while listening/speaking */
-body.device-shell .fallback-wave {
-  opacity: 1;
-}
-body.device-shell .fallback-wave.is-quiet[data-wave-active="false"] {
-  opacity: 0.35;
-}
-body.device-shell #orbFallbackWave {
-  display: flex !important;
+/* Never stack mono status caption behind/over active dialog captions (kills ghost text layer) */
+#orbStage.has-dialog-captions #orbMonoCaption {
+  display: none !important;
 }
 
-/* Device shell mono: pin reactive wave to the left of the orb; keep dual captions visible */
-body.device-shell.standby-orb #aoraFallbackMain,
-body.device-shell.standby-orb .aora-fallback {
-  position: relative !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
+/* Device shell orb stage: safe rounded-corner insets + real scrollable reply area + real scaleY spectrum */
+body.device-shell.standby-orb #orbStage {
+  padding: 14px 40px 38px !important;
+  -webkit-box-pack: justify !important;
+  -webkit-justify-content: space-between !important;
+  justify-content: space-between !important;
 }
-body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
-  position: absolute !important;
-  left: 4% !important;
-  top: 50% !important;
-  transform: translateY(-50%) !important;
-  z-index: 5 !important;
-  height: 42% !important;
-  gap: 4px !important;
-}
-body.device-shell.standby-orb .orb-dialog-captions {
-  display: flex !important;
-  position: relative !important;
-  z-index: 6 !important;
-  margin-top: 0.6rem !important;
-}
-body.device-shell.standby-orb .orb-line.user,
-body.device-shell.standby-orb .orb-line.ai {
-  font-size: clamp(14px, 3.2vw, 20px) !important;
-}
-
-/* Device shell mono: stronger left mic/TTS wave (Nabu-like volume bars) */
-body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
-  position: absolute !important;
-  left: 3% !important;
-  top: 50% !important;
-  transform: translateY(-50%) !important;
-  z-index: 5 !important;
-  height: 48% !important;
-  min-height: 120px !important;
-  gap: 6px !important;
-  align-items: center !important;
-  opacity: 1 !important;
-}
-body.device-shell.standby-orb #orbFallbackWave .fallback-wave-bar {
-  width: 5px !important;
-  min-height: 14px !important;
-  border-radius: 999px !important;
-  background: #6dff9a !important;
-  box-shadow: 0 0 8px rgba(109, 255, 154, 0.55) !important;
-  transform-origin: center bottom !important;
-  transition: transform 80ms linear !important;
-}
-body.device-shell.standby-orb #orbFallbackWave.is-quiet[data-wave-active="false"] .fallback-wave-bar {
-  opacity: 0.45 !important;
-  transform: scaleY(0.35) !important;
-}
-body.device-shell.standby-orb #orbFallbackWave[data-wave-active="true"] .fallback-wave-bar {
-  opacity: 1 !important;
-}
-/* FIX: wave relative to full stage
-
-/* FIX: wave relative to full stage, not clipped to orb circle */
 body.device-shell.standby-orb #aoraFallbackMain.aora-fallback,
 body.device-shell.standby-orb.device-mono-orb #aoraFallbackMain.aora-fallback,
 body.device-shell.standby-orb .orb-visual-wrap {
   position: relative !important;
   width: 100% !important;
   max-width: none !important;
-  height: 58vh !important;
-  min-height: 220px !important;
+  height: 46vh !important;
+  min-height: 118px !important;
+  flex: 0 0 auto !important;
+  transition: height 0.22s ease;
+}
+body.device-shell.standby-orb #orbStage.has-long-reply #aoraFallbackMain.aora-fallback,
+body.device-shell.standby-orb #orbStage.has-long-reply .orb-visual-wrap {
+  height: 36vh !important;
+  min-height: 98px !important;
 }
 body.device-shell.standby-orb #aoraFallbackMain .fallback-orb {
   position: absolute !important;
   left: 50% !important;
   top: 50% !important;
+  -webkit-transform: translate(-50%, -50%) !important;
   transform: translate(-50%, -50%) !important;
-  width: min(42vw, 210px) !important;
-  height: min(42vw, 210px) !important;
+  width: 162px !important;
+  height: 162px !important;
+  transition: width 0.22s ease, height 0.22s ease;
+}
+body.device-shell.standby-orb #orbStage.has-long-reply #aoraFallbackMain .fallback-orb {
+  width: 124px !important;
+  height: 124px !important;
+}
+body.device-shell.standby-orb .orb-dialog-captions {
+  display: -webkit-box !important;
+  display: -webkit-flex !important;
+  display: flex !important;
+  position: relative !important;
+  z-index: 6 !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  margin: 6px 0 0 0 !important;
+}
+body.device-shell.standby-orb .orb-ai-scroll-box {
+  max-height: none !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+body.device-shell.standby-orb .orb-ai-scroll-box::-webkit-scrollbar {
+  width: 4px;
+}
+body.device-shell.standby-orb .orb-ai-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+body.device-shell.standby-orb .orb-ai-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+body.device-shell.standby-orb .orb-line.ai {
+  font-size: 17px !important;
+  line-height: 1.46 !important;
 }
 body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
   position: absolute !important;
-  left: 16px !important;
+  left: 0 !important;
   right: auto !important;
   top: 50% !important;
+  -webkit-transform: translateY(-50%) !important;
   transform: translateY(-50%) !important;
   width: auto !important;
-  height: 140px !important;
-  min-height: 140px !important;
+  height: 108px !important;
+  min-height: 80px !important;
+  margin-right: 0 !important;
+  display: -webkit-box !important;
+  display: -webkit-flex !important;
   display: flex !important;
+  -webkit-box-orient: horizontal !important;
+  -webkit-flex-direction: row !important;
   flex-direction: row !important;
+  -webkit-box-align: end !important;
+  -webkit-align-items: flex-end !important;
   align-items: flex-end !important;
+  -webkit-box-pack: start !important;
+  -webkit-justify-content: flex-start !important;
   justify-content: flex-start !important;
-  gap: 7px !important;
   z-index: 8 !important;
   opacity: 1 !important;
+  visibility: visible !important;
   pointer-events: none !important;
 }
 body.device-shell.standby-orb #orbFallbackWave .fallback-wave-bar {
   display: block !important;
   width: 7px !important;
   height: 100% !important;
-  min-height: 24px !important;
+  min-height: 0 !important;
   border-radius: 999px !important;
   background: #6dff9a !important;
-  box-shadow: 0 0 10px rgba(109, 255, 154, 0.65) !important;
+  box-shadow: 0 0 8px rgba(109, 255, 154, 0.35) !important;
+  -webkit-transform-origin: center bottom !important;
   transform-origin: center bottom !important;
+  transition: transform 60ms linear, opacity 100ms ease !important;
+}
+body.device-shell.standby-orb #orbFallbackWave .fallback-wave-bar + .fallback-wave-bar {
+  margin-left: 6px !important;
+  margin-top: 0 !important;
+}
+body.device-shell.standby-orb #orbFallbackWave.is-sounding .fallback-wave-bar {
+  box-shadow: 0 0 12px rgba(109, 255, 154, 0.72) !important;
+}
+@media (max-height: 360px) {
+  body.device-shell.standby-orb #orbStage {
+    padding: 10px 34px 36px !important;
+  }
+  body.device-shell.standby-orb #aoraFallbackMain .fallback-orb {
+    width: 118px !important;
+    height: 118px !important;
+  }
+  body.device-shell.standby-orb #orbStage.has-long-reply #aoraFallbackMain .fallback-orb {
+    width: 92px !important;
+    height: 92px !important;
+  }
+  body.device-shell.standby-orb #orbFallbackWave.fallback-wave {
+    height: 82px !important;
+  }
+  body.device-shell.standby-orb .orb-line.ai {
+    font-size: 15px !important;
+    line-height: 1.42 !important;
+  }
 }
 

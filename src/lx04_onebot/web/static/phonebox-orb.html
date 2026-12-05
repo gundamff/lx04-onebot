@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>老爱表情球 · PhoneBox 页面</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      color: #f4f6fb;
+      overflow: hidden;
+      font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    /* Safe-inset stage designed for 4-inch 800x480 rounded LX04 bezel */
+    .pb-stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: -webkit-box;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-box-orient: vertical;
+      -webkit-box-direction: normal;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-box-align: center;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-box-pack: justify;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      padding: 16px 44px 26px;
+      background: #000000;
+    }
+
+    .pb-orb-zone {
+      position: relative;
+      width: 100%;
+      height: 50%;
+      min-height: 132px;
+      display: -webkit-box;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-box-align: center;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-box-pack: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: height 0.24s ease;
+    }
+
+    .pb-stage.has-long-reply .pb-orb-zone {
+      height: 40%;
+      min-height: 112px;
+    }
+
+    /* Alive monochrome orb — never frozen on a dead pause face */
+    .pb-orb {
+      position: relative;
+      width: 168px;
+      height: 168px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 0 30px rgba(255, 255, 255, 0.12), inset 0 -6px 14px rgba(0, 0, 0, 0.07);
+      animation: pbBreathe 3.2s ease-in-out infinite;
+      cursor: pointer;
+      transition: width 0.24s ease, height 0.24s ease, box-shadow 0.24s ease;
+    }
+
+    .pb-stage.has-long-reply .pb-orb {
+      width: 132px;
+      height: 132px;
+    }
+
+    .pb-orb-face {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      animation: pbIdleDrift 6.4s ease-in-out infinite;
+    }
+
+    .pb-eye {
+      position: absolute;
+      top: 34%;
+      width: 12.5%;
+      height: 19%;
+      border-radius: 999px;
+      background: #0a0a0c;
+      -webkit-transform-origin: center center;
+      transform-origin: center center;
+      animation: pbBlink 3.8s ease-in-out infinite;
+      transition: top 0.2s ease, height 0.2s ease, width 0.2s ease, border-radius 0.2s ease;
+    }
+    .pb-eye.left { left: 30%; }
+    .pb-eye.right { right: 30%; }
+
+    .pb-mouth {
+      position: absolute;
+      left: 50%;
+      top: 60%;
+      width: 18%;
+      height: 8%;
+      margin-left: -9%;
+      border-bottom: 4px solid #0a0a0c;
+      border-radius: 0 0 999px 999px;
+      opacity: 0.72;
+      transition: all 0.2s ease;
+    }
+
+    /* State animations */
+    .pb-stage.state-listening .pb-orb {
+      box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.45), 0 0 36px rgba(74, 222, 128, 0.24);
+      animation: pbListenPulse 1.3s ease-in-out infinite;
+    }
+    .pb-stage.state-listening .pb-orb-face { animation: none; }
+    .pb-stage.state-listening .pb-eye {
+      top: 30%;
+      height: 25%;
+      width: 12%;
+      animation: pbBlink 4.6s ease-in-out infinite;
+    }
+    .pb-stage.state-listening .pb-mouth {
+      width: 14%;
+      margin-left: -7%;
+      height: 6%;
+      opacity: 0.85;
+    }
+
+    .pb-stage.state-thinking .pb-orb {
+      box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.38), 0 0 32px rgba(167, 139, 250, 0.2);
+      animation: pbThinkFloat 2.1s ease-in-out infinite;
+    }
+    .pb-stage.state-thinking .pb-orb-face { animation: pbThinkGaze 2.4s ease-in-out infinite; }
+    .pb-stage.state-thinking .pb-eye {
+      top: 34%;
+      height: 15%;
+      width: 13%;
+      animation: none;
+    }
+    .pb-stage.state-thinking .pb-mouth {
+      width: 11%;
+      margin-left: -5.5%;
+      height: 0;
+      top: 62%;
+      border-bottom: 4px solid #0a0a0c;
+      border-radius: 999px;
+      opacity: 0.55;
+    }
+
+    .pb-stage.state-speaking .pb-orb {
+      box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.36), 0 0 34px rgba(74, 222, 128, 0.22);
+      animation: pbSpeakBob 0.58s ease-in-out infinite;
+    }
+    .pb-stage.state-speaking .pb-orb-face { animation: none; }
+    .pb-stage.state-speaking .pb-eye {
+      top: 32%;
+      height: 20%;
+      width: 12.5%;
+      animation: pbSpeakEye 0.58s ease-in-out infinite;
+    }
+    .pb-stage.state-speaking .pb-mouth {
+      width: 18%;
+      margin-left: -9%;
+      height: 12%;
+      top: 58%;
+      border: none;
+      background: #0a0a0c;
+      border-radius: 999px;
+      opacity: 0.9;
+      animation: pbSpeakMouth 0.38s ease-in-out infinite;
+    }
+
+    .pb-stage.state-error .pb-orb {
+      box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.5), 0 0 28px rgba(251, 113, 133, 0.24);
+      animation: none;
+    }
+    .pb-stage.state-error .pb-eye {
+      width: 15%;
+      height: 5%;
+      top: 40%;
+      animation: none;
+    }
+    .pb-stage.state-error .pb-mouth { opacity: 0.35; }
+
+    /* Left 5-band real audio-reactive spectrum bars */
+    .pb-wave {
+      position: absolute;
+      left: 0;
+      top: 50%;
+      -webkit-transform: translateY(-50%);
+      transform: translateY(-50%);
+      height: 112px;
+      display: -webkit-box;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-box-align: end;
+      -webkit-align-items: flex-end;
+      align-items: flex-end;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    .pb-wave-bar {
+      display: block;
+      width: 7px;
+      height: 100%;
+      border-radius: 999px;
+      background: #4ade80;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.28);
+      -webkit-transform-origin: center bottom;
+      transform-origin: center bottom;
+      -webkit-transform: scaleY(0.06);
+      transform: scaleY(0.06);
+      opacity: 0.28;
+      transition: transform 60ms linear, opacity 100ms ease, box-shadow 120ms ease;
+    }
+
+    .pb-wave-bar + .pb-wave-bar {
+      margin-left: 6px;
+    }
+
+    .pb-wave.is-sounding .pb-wave-bar {
+      box-shadow: 0 0 12px rgba(74, 222, 128, 0.72);
+    }
+
+    /* Strictly non-overlapping, rounded-corner-safe scrollable captions */
+    .pb-captions {
+      width: 100%;
+      max-width: 640px;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: -webkit-box;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-box-orient: vertical;
+      -webkit-box-direction: normal;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-box-align: center;
+      -webkit-align-items: center;
+      align-items: center;
+      overflow: hidden;
+      margin-top: 8px;
+      padding: 0 8px;
+    }
+
+    .pb-user-line {
+      flex: 0 0 auto;
+      max-width: 100%;
+      font-size: 15px;
+      line-height: 1.3;
+      color: #6dff9a;
+      text-shadow: 0 0 8px rgba(80, 255, 140, 0.35);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 2px 10px;
+      margin-bottom: 6px;
+      max-height: 28px;
+      opacity: 1;
+      transition: opacity 0.32s ease, max-height 0.32s ease, margin 0.32s ease, padding 0.32s ease;
+    }
+
+    .pb-user-line.is-collapsed,
+    .pb-user-line[hidden] {
+      opacity: 0;
+      max-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden;
+    }
+
+    .pb-ai-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+    }
+    .pb-ai-scroll::-webkit-scrollbar { width: 4px; }
+    .pb-ai-scroll::-webkit-scrollbar-track { background: transparent; }
+    .pb-ai-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.32); border-radius: 999px; }
+    .pb-ai-scroll {
+      padding: 4px 12px 14px;
+      text-align: center;
+      pointer-events: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+    }
+
+    .pb-ai-scroll.is-scrollable {
+      text-align: left;
+    }
+
+    .pb-ai-line {
+      font-size: 18px;
+      line-height: 1.48;
+      color: #f8fafc;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+
+    .pb-home-btn {
+      position: absolute;
+      right: 18px;
+      bottom: 8px;
+      z-index: 20;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.62);
+      color: rgba(226, 232, 240, 0.82);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    @media (max-height: 360px) {
+      .pb-stage { padding: 10px 36px 20px; }
+      .pb-orb { width: 124px; height: 124px; }
+      .pb-stage.has-long-reply .pb-orb { width: 96px; height: 96px; }
+      .pb-wave { height: 86px; }
+      .pb-wave-bar { width: 6px; }
+      .pb-wave-bar + .pb-wave-bar { margin-left: 5px; }
+      .pb-user-line { font-size: 13px; }
+      .pb-ai-line { font-size: 15px; line-height: 1.42; }
+    }
+
+    @keyframes pbBreathe {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.032); }
+    }
+    @keyframes pbIdleDrift {
+      0%, 100% { transform: translate(0, 0); }
+      35% { transform: translate(3px, -2px); }
+      70% { transform: translate(-3px, 1px); }
+    }
+    @keyframes pbBlink {
+      0%, 88%, 100% { transform: scaleY(1); }
+      94% { transform: scaleY(0.12); }
+    }
+    @keyframes pbListenPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.045); }
+    }
+    @keyframes pbThinkFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-5px); }
+    }
+    @keyframes pbThinkGaze {
+      0%, 100% { transform: translateX(0); }
+      30% { transform: translateX(-6px); }
+      70% { transform: translateX(6px); }
+    }
+    @keyframes pbSpeakBob {
+      0%, 100% { transform: scale(1) translateY(0); }
+      50% { transform: scale(1.03) translateY(-2px); }
+    }
+    @keyframes pbSpeakEye {
+      0%, 100% { transform: scaleY(1); }
+      50% { transform: scaleY(0.84); }
+    }
+    @keyframes pbSpeakMouth {
+      0%, 100% { transform: scaleY(0.45); }
+      50% { transform: scaleY(1.05); }
+    }
+  </style>
+</head>
+<body>
+  <div id="pbStage" class="pb-stage state-idle" data-orb-state="idle">
+    <div class="pb-orb-zone">
+      <div id="pbWave" class="pb-wave is-quiet" data-wave-active="false" data-wave-source="none" aria-hidden="true">
+        <span class="pb-wave-bar"></span>
+        <span class="pb-wave-bar"></span>
+        <span class="pb-wave-bar"></span>
+        <span class="pb-wave-bar"></span>
+        <span class="pb-wave-bar"></span>
+      </div>
+      <div id="pbOrb" class="pb-orb" role="button" tabindex="0" aria-label="老爱表情球">
+        <div class="pb-orb-face">
+          <div class="pb-eye left"></div>
+          <div class="pb-eye right"></div>
+          <div class="pb-mouth"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="pbCaptions" class="pb-captions" aria-live="polite">
+      <div id="pbUserLine" class="pb-user-line" hidden></div>
+      <div id="pbAiScroll" class="pb-ai-scroll">
+        <div id="pbAiLine" class="pb-ai-line"></div>
+      </div>
+    </div>
+
+    <button id="pbHomeBtn" class="pb-home-btn" type="button">返回待机</button>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function qs(name) {
+        try {
+          var m = new RegExp("[?&]" + name + "=([^&]*)").exec(window.location.search);
+          return m ? decodeURIComponent(m[1]) : "";
+        } catch (_) {
+          return "";
+        }
+      }
+
+      var HOME_PAGE = qs("home") || "1";
+      var AUTO_RETURN_MS = Math.max(1200, Number(qs("return_ms")) || 2000);
+      var POLL_MS = Math.max(200, Number(qs("poll_ms")) || 400);
+
+      var stageEl = document.getElementById("pbStage");
+      var waveEl = document.getElementById("pbWave");
+      var barEls = waveEl ? waveEl.querySelectorAll(".pb-wave-bar") : [];
+      var userEl = document.getElementById("pbUserLine");
+      var scrollBoxEl = document.getElementById("pbAiScroll");
+      var aiEl = document.getElementById("pbAiLine");
+      var homeBtnEl = document.getElementById("pbHomeBtn");
+      var orbEl = document.getElementById("pbOrb");
+
+      var state = {
+        orbState: "idle",
+        lastAiText: "",
+        lastUserText: "",
+        lastTtsSeq: -1,
+        spectrumUrl: "",
+        spectrumData: null,
+        ttsStartedAtMs: 0,
+        ttsDurationMs: 0,
+        waveSource: "none",
+        waveBands: [0, 0, 0, 0, 0],
+        smoothedBands: [0, 0, 0, 0, 0],
+        isSounding: false,
+        questionTimer: null,
+        returnTimer: null,
+        autoScrollStartAt: 0,
+        autoScrollLastTick: 0,
+        userScrollPauseUntil: 0,
+        returnedHomeCount: 0,
+      };
+
+      function applyBars(bands, source, sounding) {
+        state.waveSource = source || "none";
+        state.isSounding = !!sounding;
+        if (waveEl) {
+          var active = source !== "none";
+          waveEl.classList.toggle("is-active", active);
+          waveEl.classList.toggle("is-quiet", !active);
+          waveEl.classList.toggle("is-sounding", active && !!sounding);
+          waveEl.setAttribute("data-wave-active", active ? "true" : "false");
+          waveEl.setAttribute("data-wave-source", state.waveSource);
+        }
+        for (var i = 0; i < barEls.length; i++) {
+          var v = Math.max(0, Math.min(1, Number(bands[i]) || 0));
+          state.waveBands[i] = v;
+          var sc = 0.06 + 0.94 * v;
+          barEls[i].style.webkitTransform = "scaleY(" + sc.toFixed(3) + ")";
+          barEls[i].style.transform = "scaleY(" + sc.toFixed(3) + ")";
+          barEls[i].style.opacity = (0.28 + 0.72 * v).toFixed(2);
+        }
+      }
+
+      function resetBarsQuiet() {
+        state.smoothedBands = [0, 0, 0, 0, 0];
+        applyBars([0, 0, 0, 0, 0], "none", false);
+      }
+
+      function goHome(reason) {
+        clearTimeout(state.returnTimer);
+        state.returnTimer = null;
+        state.returnedHomeCount += 1;
+        try {
+          if (window.phonebox && typeof window.phonebox.goto === "function") {
+            window.phonebox.goto(HOME_PAGE);
+            return true;
+          }
+        } catch (_) {}
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: "phonebox:goto", page: HOME_PAGE, reason: reason || "tts_done" }, "*");
+          }
+        } catch (_) {}
+        try {
+          fetch("/api/phonebox/goto", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ page: HOME_PAGE, countdown: 0 }),
+          }).catch(function () {});
+        } catch (_) {}
+        return true;
+      }
+
+      function scheduleAutoReturnHome(delayMs) {
+        clearTimeout(state.returnTimer);
+        state.returnTimer = setTimeout(function () {
+          if (state.orbState !== "idle") return;
+          if (Date.now() < state.userScrollPauseUntil) {
+            scheduleAutoReturnHome(2500);
+            return;
+          }
+          goHome("auto_post_tts");
+        }, delayMs || AUTO_RETURN_MS);
+      }
+
+      function loadSpectrum(url, startedMs, ttsSeq) {
+        if (!url) return;
+        state.ttsStartedAtMs = startedMs || Date.now();
+        if (url === state.spectrumUrl && state.spectrumData && ttsSeq === state.lastTtsSeq) {
+          return;
+        }
+        state.spectrumUrl = url;
+        state.lastTtsSeq = ttsSeq;
+        state.spectrumData = null;
+        fetch(url)
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (data && Array.isArray(data.frames) && state.spectrumUrl === url) {
+              state.spectrumData = data;
+              if (data.duration_ms && !state.ttsDurationMs) {
+                state.ttsDurationMs = data.duration_ms;
+              }
+            }
+          })
+          .catch(function () {});
+      }
+
+      function pauseAutoScrollForUser() {
+        state.userScrollPauseUntil = Date.now() + 8000;
+      }
+
+      if (scrollBoxEl) {
+        ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {
+          scrollBoxEl.addEventListener(ev, pauseAutoScrollForUser, { passive: true });
+        });
+      }
+
+      if (homeBtnEl) {
+        homeBtnEl.addEventListener("click", function () { goHome("manual_btn"); });
+      }
+      if (orbEl) {
+        orbEl.addEventListener("click", function () {
+          if (state.orbState === "idle") goHome("orb_tap");
+        });
+      }
+
+      function updateCaptionLayout(st, userText, aiText) {
+        var cleanUser = (userText || "").trim();
+        var cleanAi = (aiText || "").trim();
+        var aiChanged = cleanAi !== state.lastAiText;
+
+        if (userEl) {
+          if (!cleanUser) {
+            userEl.textContent = "";
+            userEl.setAttribute("hidden", "");
+            userEl.classList.add("is-collapsed");
+          } else {
+            userEl.textContent = cleanUser;
+            userEl.removeAttribute("hidden");
+            if (st === "listening" || st === "thinking" || !cleanAi) {
+              clearTimeout(state.questionTimer);
+              userEl.classList.remove("is-collapsed");
+            }
+          }
+        }
+
+        if (aiEl && aiChanged) {
+          state.lastAiText = cleanAi;
+          aiEl.textContent = cleanAi;
+          if (scrollBoxEl) {
+            scrollBoxEl.scrollTop = 0;
+          }
+          state.autoScrollStartAt = Date.now() + 1300;
+          state.autoScrollLastTick = 0;
+
+          clearTimeout(state.questionTimer);
+          if (cleanAi && cleanUser && (st === "speaking" || st === "idle")) {
+            // Let the user glance at their question briefly, then collapse so it never covers the answer.
+            state.questionTimer = setTimeout(function () {
+              if (userEl && state.lastAiText) {
+                userEl.classList.add("is-collapsed");
+              }
+            }, 2200);
+          }
+        }
+
+        state.lastUserText = cleanUser;
+
+        if (scrollBoxEl && stageEl) {
+          var isLong = cleanAi.length > 42 || (scrollBoxEl.scrollHeight > scrollBoxEl.clientHeight + 4);
+          stageEl.classList.toggle("has-long-reply", !!isLong);
+          var overflow = scrollBoxEl.scrollHeight > scrollBoxEl.clientHeight + 4;
+          scrollBoxEl.classList.toggle("is-scrollable", overflow);
+        }
+      }
+
+      function applySnapshot(snap) {
+        if (!snap || typeof snap !== "object") return;
+        var prev = state.orbState;
+        var next = snap.orb_state || "idle";
+        state.orbState = next;
+        if (snap.phonebox && snap.phonebox.home_page) {
+          HOME_PAGE = String(snap.phonebox.home_page);
+        }
+        if (stageEl) {
+          var keepLong = stageEl.classList.contains("has-long-reply");
+          stageEl.className = "pb-stage state-" + next + (keepLong ? " has-long-reply" : "");
+          stageEl.setAttribute("data-orb-state", next);
+        }
+
+        var uText = typeof snap.caption_user === "string"
+          ? snap.caption_user
+          : (typeof snap.user_text === "string" ? snap.user_text : "");
+        var aiText = typeof snap.caption_ai === "string"
+          ? snap.caption_ai
+          : (typeof snap.subtitle === "string" ? snap.subtitle : "");
+        updateCaptionLayout(next, uText, aiText);
+
+        if (next === "speaking" && snap.audio_spectrum_url) {
+          clearTimeout(state.returnTimer);
+          state.ttsDurationMs = Number(snap.tts_duration_ms) || 0;
+          loadSpectrum(snap.audio_spectrum_url, Number(snap.tts_started_at_ms) || Date.now(), Number(snap.tts_seq) || 0);
+        } else if (next !== "speaking") {
+          resetBarsQuiet();
+          if (prev === "speaking" && next === "idle") {
+            scheduleAutoReturnHome(AUTO_RETURN_MS);
+          } else if (next === "listening" || next === "thinking") {
+            clearTimeout(state.returnTimer);
+          }
+        }
+      }
+
+      function animationTick(now) {
+        var nowMs = Date.now();
+        // 1. Real 5-band PCM spectrum playback synchronized to actual TTS audio timeline.
+        if (state.orbState === "speaking" && state.spectrumData && state.spectrumData.frames && state.spectrumData.frames.length) {
+          var frameMs = state.spectrumData.frame_ms || 50;
+          var elapsed = nowMs - (state.ttsStartedAtMs || nowMs);
+          var idx = Math.floor(elapsed / frameMs);
+          if (idx >= 0 && idx < state.spectrumData.frames.length) {
+            var target = state.spectrumData.frames[idx];
+            var maxVal = 0;
+            for (var i = 0; i < 5; i++) {
+              var tv = Number(target[i]) || 0;
+              var cur = state.smoothedBands[i];
+              var nv = cur + (tv - cur) * (tv > cur ? 0.55 : 0.28);
+              if (nv < 0.005) nv = 0;
+              state.smoothedBands[i] = nv;
+              if (nv > maxVal) maxVal = nv;
+            }
+            applyBars(state.smoothedBands, "spectrum", maxVal > 0.04);
+          } else {
+            resetBarsQuiet();
+          }
+        } else if (state.waveSource !== "none") {
+          resetBarsQuiet();
+        }
+
+        // 2. Smooth hands-free vertical teleprompter scroll for long replies.
+        if (scrollBoxEl && state.lastAiText && nowMs >= state.autoScrollStartAt && nowMs >= state.userScrollPauseUntil) {
+          var maxScroll = scrollBoxEl.scrollHeight - scrollBoxEl.clientHeight;
+          if (maxScroll > 4) {
+            scrollBoxEl.classList.add("is-scrollable");
+            if (state.autoScrollLastTick > 0 && scrollBoxEl.scrollTop < maxScroll) {
+              var dtSec = Math.min(0.1, (nowMs - state.autoScrollLastTick) / 1000);
+              var speedPxPerSec = 32;
+              if (state.ttsDurationMs > 2500) {
+                var availSec = Math.max(2.0, (state.ttsDurationMs - 1400) / 1000);
+                speedPxPerSec = Math.max(22, Math.min(72, maxScroll / availSec));
+              }
+              scrollBoxEl.scrollTop = Math.min(maxScroll, scrollBoxEl.scrollTop + speedPxPerSec * dtSec);
+            }
+            state.autoScrollLastTick = nowMs;
+          }
+        }
+        requestAnimationFrame(animationTick);
+      }
+
+      requestAnimationFrame(animationTick);
+
+      function pollOnce() {
+        fetch("/api/orb")
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (snap) { if (snap) applySnapshot(snap); })
+          .catch(function () {});
+      }
+
+      if (window.phonebox && typeof window.phonebox.on === "function") {
+        window.phonebox.on("push", function (p) {
+          if (p && p.laoai) applySnapshot(p.laoai);
+        });
+      }
+
+      pollOnce();
+      setInterval(pollOnce, POLL_MS);
+
+      window.Lx04PhoneBoxOrb = {
+        applySnapshot: applySnapshot,
+        goHome: goHome,
+        getStatus: function () {
+          return {
+            orbState: state.orbState,
+            waveSource: state.waveSource,
+            isSounding: state.isSounding,
+            bands: state.waveBands.slice(),
+            returnedHomeCount: state.returnedHomeCount,
+            questionCollapsed: userEl ? (userEl.hasAttribute("hidden") || userEl.classList.contains("is-collapsed")) : true,
+            scrollTop: scrollBoxEl ? scrollBoxEl.scrollTop : 0,
+            scrollHeight: scrollBoxEl ? scrollBoxEl.scrollHeight : 0,
+            clientHeight: scrollBoxEl ? scrollBoxEl.clientHeight : 0,
+          };
+        },
+      };
+    })();
+  </script>
+</body>
+</html>

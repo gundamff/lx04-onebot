@@ -96,13 +96,21 @@ def test_device_webview_kiosk_manifest_and_package_paths() -> None:
     assert "OneBot" in main_java  # documents that it does NOT implement OneBot
     assert "Does NOT implement" in main_java or "不" in (DEVICE_APP / "README.md").read_text(encoding="utf-8")
 
-    # No committed APK binary under device/
-    apk_files = list((REPO_ROOT / "device").rglob("*.apk"))
-    assert apk_files == []
+    # No committed APK binary under device/ (local gitignored build outputs are allowed)
+    import subprocess
+
+    git_proc = subprocess.run(
+        ["git", "ls-files", "--", "device/*.apk", "device/**/*.apk"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    tracked_apks = [line.strip() for line in git_proc.stdout.splitlines() if line.strip()]
+    assert tracked_apks == []
 
     device_readme = (REPO_ROOT / "device" / "README.md").read_text(encoding="utf-8")
     assert "android-webview-kiosk" in device_readme
-    assert "尚未实机验证" in device_readme
+    assert "尚未实机验证" in device_readme or "尚未在 LX04 实机验证" in device_readme
     assert "不编造" in device_readme or "绝不可假定" in device_readme
 
 

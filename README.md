@@ -263,12 +263,16 @@ $env:PYTHONPATH = "src"
 python -m lx04_onebot --serve
 ```
 
-在浏览器中打开：
+在浏览器中打开（本仓默认端口 **`:8875`**，避开 PhoneBox 电脑管理页默认 **`:8765`**）：
 
-- **表情角色（Powered by Aora Bot）& 实时文字对话联调**：`http://127.0.0.1:8875/orb`（或配置端口；勿与 PhoneBox 8765 冲突）
+- **PhoneBox 表情球页面（音箱侧，主路线）**：`http://127.0.0.1:8875/phonebox/orb`
+  - 作为官方 PhoneBox 的 `laoai-orb` 页面承载（`Pages` + `Custom HTML` / 网页地址组件）；支持圆角安全边距长文本自动滚动、问句自动收起、真实 5 段音频频谱与播报完自动回 PhoneBox 主页；页面内**不含任何配置表单**。
+- **PhoneBox 电脑管理配置页（两个正交下拉）**：`http://127.0.0.1:8875/phonebox/settings`
+  - 供电脑端从 PhoneBox 管理页（`http://127.0.0.1:8765/settings`）侧配置 **维度 A · 对话模式** × **维度 B · 唤醒来源**，并支持一键 `PUT /api/settings` 写入 PhoneBox `laoai-orb` 页面或导出页面 JSON（也可用命令行 `python scripts/phonebox_sync.py --install`）。
+- **表情角色（Powered by Aora Bot）& 实时文字对话联调**：`http://127.0.0.1:8875/orb`（勿与 PhoneBox 8765 冲突）
   - 已接入 MIT 主线 [sam70361/aora-bot](https://github.com/sam70361/aora-bot)（`@aora-bot/element@0.3.0`）`<aora-bot>` Web Component，映射空闲 `idle` / 聆听 `listening` / 思考 `thinking` / 说话 `dictating`；在老 WebView 上自动走 CSS 表情球降级（[`docs/webview-compat.md`](docs/webview-compat.md)）。
   - 右上角支持 **「4 寸屏预览 (800×480)」**。
-- **统一基础设置页（音箱与浏览器同套页面）**：`http://127.0.0.1:8765/settings`
+- **电脑端完整基础设置页**：`http://127.0.0.1:8875/settings`（音箱 4 寸屏访问时自动锁定为只读跳转提示，引导至电脑管理页）
   - 保存仅写入本地忽略文件 `config/config.local.toml` 与 `config/secrets.local.json`，不污染仓库。
 - **编码与额度状态看板预览（额外能力，非基础配置）**：`http://127.0.0.1:8875/status`
   - 基于 **Swiper (MIT)** + **Chart.js (MIT)** + **Lucide (ISC)**（老 WebView 下自动降级 CSS 轮播与条形图）；
@@ -294,7 +298,7 @@ python -m lx04_onebot --collect-status
 
 1. 前往 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 按顺序完成 `-DryRun` → 底标确认与设备检查 → 备份 → 刷入社区官改 SP5.5。
 2. 在本仓库 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 使用本机 Android SDK 同时构建薄 Kiosk 主壳与跨 UID 看护 Debug APK（`:app:assembleDebug` + `:reopen:assembleDebug`），或从 [GitHub Actions](https://github.com/gundamff/lx04-onebot/actions/workflows/build-kiosk-apk.yml) 下载 `app-debug` 与 `reopen-debug` 两个调试 APK（仓库不提交 `*.apk` 与 `gradle-wrapper.jar`）。
-3. 使用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装主壳 APK（图标名 **老爱桌面**）并授予权限，再一并安装 `reopen-debug.apk`（独立包 `io.github.gundamff.lx04onebot.reopen`，图标名 **老爱桌面·看护**，用于在切回 MicoLauncher 或主包被强停时保留返回悬浮入口并尝试跨 UID 拉起；若两包均被强停则需手动重进）。随后在音箱端打开 **老爱桌面**，在设置页或长按左下角将电脑服务地址指向电脑局域网 IP（如 `http://<电脑局域网IP>:8765/orb`，并在 `/orb` / `/settings` / `/status` 间切换；入口说明见 [`device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md`](device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md)）。
+3. 使用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装主壳 APK（图标名 **老爱桌面**，负责后台 `KioskKeepAliveService` TTS 播报与设备侧 `LocalAudioGate` 静音保活）并授予权限，再一并安装 `reopen-debug.apk`（独立包 `io.github.gundamff.lx04onebot.reopen`，图标名 **老爱桌面·看护**）。表情球显示优先通过电脑端 `http://127.0.0.1:8875/phonebox/settings` 或 `python scripts/phonebox_sync.py --install` 注册为官方 PhoneBox 页面（`http://<电脑局域网IP>:8875/phonebox/orb`）；旧壳内 `/orb` 覆盖层仅作过渡兼容（入口说明见 [`device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md`](device/android-webview-kiosk/MICOLAUNCHER-ENTRY.md)）。
 4. 使用 `lx04-flash` 的 `scripts/05-capture-logcat-sp55.ps1` 抓取实机 `logcat` 核对 Goldloli 唤醒/获选/ASR 路径（Goldloli 仅在原厂 `2.42.118` 上验证过），脱敏后再将实测正则填入本机 `config/config.local.toml`。
 
 详见 [`docs/hardware-notes.md`](docs/hardware-notes.md) 与 [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)。
@@ -323,10 +327,11 @@ lx04-onebot/
 │   ├── wake/ / asr/                     # 唤醒/ASR 接口与 Path B 官方 logcat 截流（`MICO.cap`/`MICO.speech` 已实机验证）
 │   ├── onebot/                          # OneBot v11 编解码 + 正/反向 WS + 纯标准库 WS + 本地回声
 │   ├── realtime/                        # 模式 3 实时对话中立接口 + adapter 骨架 + PC local_loopback
-│   ├── tts/                             # 真实 TTS（Windows SAPI/macOS/Linux/edge-tts/WAV 兜底）
+│   ├── phonebox/                        # 官方 PhoneBox 公开 HTTP API 客户端与页面/Custom HTML 构建器（不碰 APK）
+│   ├── tts/                             # 真实 TTS（Windows SAPI/macOS/Linux/edge-tts/WAV 兜底）+ 5 段真实 PCM 频谱提取
 │   ├── plugins/                         # 宿主插件加载注册器（支持仓内与外部独立仓库路径加载）
 │   ├── bridge/                          # OneBot -> 日常管理转发桥接口契约与 Stub
-│   └── web/                             # 统一 Web 服务（/orb + /settings + /status + 老 WebView 降级）
+│   └── web/                             # 统一 Web 服务（:8875；/phonebox/orb + /phonebox/settings + /orb + /settings + /status）
 ├── plugins/                             # 仓内保留插件与外部仓库指针
 │   ├── README.md
 │   ├── plugin-manifest.schema.json

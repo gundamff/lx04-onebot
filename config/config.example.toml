@@ -30,11 +30,10 @@ tts_card_regex = "TtsCard"
 asr_final_regex = ""
 
 [conversation]
-# 基础配置三选一对话模式：
-# - "stock_xiaoai"   : 模式 1 官方原版小爱（不接管问答，唤醒后走原厂小爱；此模式下绝不停用米家）
-# - "onebot"         : 模式 2 OneBot 协议后端（一问一答：原厂唤醒/ASR -> OneBot -> 电脑机器人 -> TTS）
-# - "realtime_voice" : 模式 3 双向实时语音 / 双向 TTS 后端（OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes）
-#                      模式 3 的对话本身不走 OneBot，第一版先留好配置与抽象接口
+# 维度 A · 对话模式（与维度 B 唤醒来源正交；配置在电脑 PhoneBox 管理页完成）：
+# - "stock_xiaoai"   : 官方原版小爱（不接管问答，唤醒后走原厂小爱；此模式下绝不停用米家）
+# - "onebot"         : 轮次对话（turn_based / onebot，现网 Path B 官方 ASR 截流主路 -> OneBot -> TTS）
+# - "realtime_voice" : 实时对话（双向实时语音；OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes，最后做）
 mode = "onebot"
 # 模式 1 红线保护：官方原版小爱模式下绝不可停用米家（若为 true 校验会直接拒绝）
 disable_mijia_in_stock_mode = false
@@ -55,7 +54,11 @@ handoff_after_xiaoai_wake = true
 auto_reconnect = true
 
 [pipeline]
-# 唤醒词固定沿用原厂「小爱同学」，不做自定义唤醒词
+# 维度 B · 唤醒来源（与维度 A 对话模式正交）：
+# - "native_xiaoai" : 原生「小爱同学」唤醒与多设备就近仲裁（推荐，Path B 官方截流已实机跑通）
+# - "custom_kws"    : 自定义 KWS 关键词检测（预留，尚未完整实现；官方原版模式下不可选）
+wake_source = "native_xiaoai"
+# 唤醒词（原生模式下固定沿用「小爱同学」）
 wake_word = "小爱同学"
 # 本机赢得多设备就近仲裁（获选）后是否接手对话
 takeover_on_arbitration_won = true
@@ -170,13 +173,26 @@ settings_pin_env = "LX04_SETTINGS_PIN"
 log_level = "INFO"
 
 [web]
-# 统一本地 Web 服务（提供与音箱一致的基础设置页、表情球预览、以及额外的额度/编码状态页预览）
+# 统一本地 Web 服务（默认端口 8875，刻意避开 PhoneBox 电脑管理页默认 8765 端口）
 host = "127.0.0.1"
-port = 8765
+port = 8875
 # 额度看板属于额外能力（不在基础配置内），默认读取示例数据；
 # 运行 `python3 -m lx04_onebot --collect-status` 后会写入被忽略的 config/status.local.json 并自动优先加载。
 # 采集源配置见 config/status.sources.example.toml → 复制为 config/status.sources.local.toml
 status_data_file = "config/status.sample.json"
+
+[phonebox]
+# 官方 PhoneBox 公开接口集成（仅走 Pages + Custom HTML / Web 网页地址 / GET & PUT /api/settings / POST /api/goto）
+# 绝不反编译、不 fork、不 vendor PhoneBox APK；PhoneBox 电脑管理页常用 http://127.0.0.1:8765/settings
+enabled = true
+agent_url = "http://127.0.0.1:8765"
+orb_page_id = "laoai-orb"
+orb_page_title = "老爱表情球"
+orb_page_icon = "⚪"
+home_page = "1"
+idle_return_seconds = 15
+# 可选：供音箱 PhoneBox 页面访问本仓的局域网地址（例如 http://192.168.31.161:8875；留空自动按请求 Host 推导）
+public_base_url = ""
 
 # ---------------------------------------------------------------------------
 # 插件连接项（不属于基础设置页）：请复制对应 example 为 *.local.toml（已被 gitignore）

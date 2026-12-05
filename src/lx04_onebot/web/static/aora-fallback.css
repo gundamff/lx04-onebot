@@ -66,33 +66,44 @@
   bottom: 0;
   left: 0;
   z-index: 2;
+  animation: fallback-idle-drift 6.2s ease-in-out infinite;
 }
 
-/* Two vertical black rounded bars (pause-icon proportion), centered slightly above middle */
+/* Alive rounded oval eyes + calm smile in idle (never frozen pause bars) */
 .fallback-eye {
   position: absolute;
-  top: 31%;
-  width: 9.5%;
-  height: 24%;
+  top: 34%;
+  width: 12%;
+  height: 19%;
   border-radius: 999px;
   background: #0a0a0c;
   -webkit-transform-origin: center center;
   transform-origin: center center;
-  animation: fallback-blink 5.4s ease-in-out infinite;
+  animation: fallback-blink 3.8s ease-in-out infinite;
   transition: height 0.18s ease, top 0.18s ease, width 0.18s ease, border-radius 0.18s ease;
 }
 
 .fallback-eye.left {
-  left: 32.5%;
+  left: 30%;
 }
 
 .fallback-eye.right {
-  right: 32.5%;
+  right: 30%;
 }
 
-/* Minimalist monochrome face keeps mouth hidden (node retained for DOM compat) */
+/* Subtle expressive mouth so orb always feels alive across idle/speaking/thinking */
 .fallback-mouth {
-  display: none;
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 60%;
+  width: 18%;
+  height: 8%;
+  margin-left: -9%;
+  border-bottom: 4px solid #0a0a0c;
+  border-radius: 0 0 999px 999px;
+  opacity: 0.72;
+  transition: all 0.18s ease;
 }
 
 /* ==================== LEFT VERTICAL GREEN AUDIO-REACTIVE WAVEFORM ==================== */
@@ -103,28 +114,29 @@
   position: absolute;
   right: 100%;
   top: 50%;
-  margin-right: 28px;
-  width: 10px;
+  margin-right: 24px;
+  width: auto;
+  height: 96px;
   min-height: 56px;
   display: -webkit-box;
   display: -webkit-flex;
   display: flex;
-  -webkit-box-orient: vertical;
+  -webkit-box-orient: horizontal;
   -webkit-box-direction: normal;
-  -webkit-flex-direction: column;
-  flex-direction: column;
-  -webkit-box-align: center;
-  -webkit-align-items: center;
-  align-items: center;
+  -webkit-flex-direction: row;
+  flex-direction: row;
+  -webkit-box-align: end;
+  -webkit-align-items: flex-end;
+  align-items: flex-end;
   -webkit-box-pack: center;
   -webkit-justify-content: center;
   justify-content: center;
   -webkit-transform: translateY(-50%);
   transform: translateY(-50%);
   pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.22s ease, visibility 0.22s ease;
+  opacity: 0.35;
+  visibility: visible;
+  transition: opacity 0.18s ease;
 }
 
 .fallback-wave.is-active {
@@ -133,28 +145,29 @@
 }
 
 .fallback-wave.is-quiet {
-  opacity: 0;
-  visibility: hidden;
+  opacity: 0.32;
+  visibility: visible;
 }
 
 .fallback-wave-bar {
   display: block;
   width: 6px;
-  height: 4px;
-  margin-left: auto;
-  margin-right: auto;
+  height: 100%;
   border-radius: 999px;
   background: #22c55e;
   box-shadow: none;
-  opacity: 0.22;
-  -webkit-transform-origin: center center;
-  transform-origin: center center;
-  transition: background 0.18s ease, opacity 0.12s ease, box-shadow 0.16s ease;
+  opacity: 0.3;
+  -webkit-transform-origin: center bottom;
+  transform-origin: center bottom;
+  -webkit-transform: scaleY(0.06);
+  transform: scaleY(0.06);
+  transition: transform 60ms linear, background 0.18s ease, opacity 0.12s ease, box-shadow 0.16s ease;
 }
 
 /* Use margin instead of flex gap for WV61 */
 .fallback-wave-bar + .fallback-wave-bar {
-  margin-top: 5px;
+  margin-left: 5px;
+  margin-top: 0;
 }
 
 .fallback-wave.is-active .fallback-wave-bar {
@@ -269,8 +282,38 @@
 
 .aora-fallback.state-speaking .fallback-eye {
   height: 20%;
-  top: 33%;
-  animation: fallback-speak-eye 0.62s ease-in-out infinite;
+  top: 32%;
+  animation: fallback-speak-eye 0.58s ease-in-out infinite;
+}
+
+.aora-fallback.state-speaking .fallback-face {
+  animation: none;
+}
+
+.aora-fallback.state-speaking .fallback-mouth {
+  width: 18%;
+  height: 12%;
+  margin-left: -9%;
+  top: 58%;
+  border: none;
+  background: #0a0a0c;
+  border-radius: 999px;
+  opacity: 0.9;
+  animation: fallback-speak-mouth 0.38s ease-in-out infinite;
+}
+
+.aora-fallback.state-thinking .fallback-face {
+  animation: none;
+}
+
+.aora-fallback.state-thinking .fallback-mouth {
+  width: 11%;
+  margin-left: -5.5%;
+  height: 0;
+  top: 62%;
+  border-bottom: 4px solid #0a0a0c;
+  border-radius: 999px;
+  opacity: 0.55;
 }
 
 /* Error: muted rose rim + horizontal flat bars (waveform stays quiet) */
@@ -304,12 +347,23 @@
 /* ==================== KEYFRAMES ==================== */
 @keyframes fallback-breathe {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.022); }
+  50% { transform: scale(1.03); }
+}
+
+@keyframes fallback-idle-drift {
+  0%, 100% { transform: translate(0, 0); }
+  35% { transform: translate(3px, -2px); }
+  70% { transform: translate(-3px, 1px); }
 }
 
 @keyframes fallback-blink {
-  0%, 91%, 100% { transform: scaleY(1); }
-  95% { transform: scaleY(0.1); }
+  0%, 88%, 100% { transform: scaleY(1); }
+  94% { transform: scaleY(0.12); }
+}
+
+@keyframes fallback-speak-mouth {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(1.05); }
 }
 
 @keyframes fallback-pulse {
@@ -465,20 +519,22 @@ body.device-shell:not(.force-aora-orb) #orbMonoCaption:not(.hidden):not(.state-i
 @media (max-height: 360px) {
   body.device-shell .fallback-wave,
   html.kiosk-mode .fallback-wave {
-    margin-right: 20px;
-    width: 8px;
-    min-height: 38px;
+    margin-right: 16px;
+    width: auto;
+    height: 70px;
+    min-height: 54px;
   }
 
   body.device-shell .fallback-wave-bar,
   html.kiosk-mode .fallback-wave-bar {
     width: 5px;
-    height: 3px;
+    height: 100%;
   }
 
   body.device-shell .fallback-wave-bar + .fallback-wave-bar,
   html.kiosk-mode .fallback-wave-bar + .fallback-wave-bar {
-    margin-top: 4px;
+    margin-left: 4px;
+    margin-top: 0;
   }
 
   body.device-shell #orbMonoCaption,
@@ -501,6 +557,7 @@ body.device-shell:not(.force-aora-orb) #orbMonoCaption:not(.hidden):not(.state-i
   body.device-shell .fallback-wave,
   html.kiosk-mode .fallback-wave {
     margin-right: 12px;
-    width: 6px;
+    width: auto;
+    height: 64px;
   }
 }

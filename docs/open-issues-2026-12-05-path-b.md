@@ -1,6 +1,6 @@
 # 2026-12-05 Path B 未收完问题（Asia/Hong_Kong）
 
-> 分支：`feat/path-b-official-asr-intercept`（当前安装尖端 **`c5d7359`**，含设备侧 `LocalAudioGate`）。
+> 分支：`feat/path-b-official-asr-intercept`（21:46 实机基线 **`c5d7359`**；今晚已在同分支完成 #7–#11 代码实现、70 项 pytest 回归、Chrome 800×480 / 533×320 实测截图与 Debug APK 构建；待家网实机安装验证）。
 > 本页记录当天实机仍未收完的问题、已做修复与待验证项，并对照公开参考项目。
 > **边界**：不反编译、不安装 Nabu；不改 HOME；不把官方截流主路换成自建云端 ASR；模式 3 最后做。
 > 同步：[Issue #3](https://github.com/gundamff/lx04-onebot/issues/3)、[`overnight-goal-2026-12-05.md`](overnight-goal-2026-12-05.md)、[`phonebox-companion.md`](phonebox-companion.md)。
@@ -57,38 +57,61 @@
 - **已做**：`97c175c` 挂断前 remute。
 - **仍待验证**：完整一轮对话结束后是否还会第二段播报。与第 9 条可能相关。
 
-### 7) 长回复文字被裁切，应做滚动 — P1（今晚目标）
+### 7) 长回复文字被裁切，应做滚动 — P1（已代码修复 + 本地 Chrome 800×480 / 533×320 验证，待实机复测）
 
 - **现状（21:46，「讲个笑话」截图，安装 `c5d7359`）**：笑话正文左右被屏幕圆角切掉；绿色问句「讲个笑话」叠在白色答句上方；底层隐约还有一层更淡的字。没有横向或区域内滚动。
-- **要求**：文字显示做成滚动（可验收：长句完整可读、不裁切、不永久叠问句）。
+- **今晚已做**：
+  - `phonebox-orb.html` 与 `index.html` / `app.css` / `app.js` 均重构字幕区为带圆角安全边距（左右留白 ≥34–40px、底部避让胶囊）的可滚动提词框（`#pbAiScroll` / `#orbAiScrollBox`），支持自动平滑滚动与触控暂停；
+  - 绿色问句在答句到达约 2.2s 后自动淡出收起（`is-collapsed` / `is-question-collapsed`），不再永久挡住答案；
+  - `#orbStage.has-dialog-captions #orbMonoCaption { display: none !important; }` 彻底消除底层残影叠字。
+- **本地验证（Chrome 无头实测）**：`800×480`（`scrollHeight=417 > clientHeight=255`，`scrollTop=105`，`boxLeft=88 / boxRight=712`，`question_collapsed=true`）与 LX04 hdpi `533×320`（`scrollHeight=378 > clientHeight=153`，`scrollTop=154`，`ghost_mono_display=none`）均通过截图与 DOM 核验。
 
-### 8) 播完不回待机，表情球停住 — P1（今晚目标）
+### 8) 播完不回待机，表情球停住 — P1（已定位根因 + 代码修复 + 本地验证，待实机复测）
 
 - **现状**：TTS 结束后仍停在表情球，未自动回到 PhoneBox 官方待机；球脸停在「暂停条」，不再动画。
-- **要求**：语音输出完自动切回 PhoneBox 待机；表情球不再死滞。落地优先走 PhoneBox 空闲回主页，而不是长期覆盖层 Activity。
+- **今晚定位到的根因**：
+  1. `scripts/device_wake_bridge.py` 中 `global _last_scroll_suppress_at` **未在模块顶层初始化**，一遇到 `ScrollTextActivity` / `SpeechSynthesizer.Speak` 就抛 `NameError` 把桥接主循环直接打崩，导致后续 `tts_play completed` 与挂断回 PhoneBox 彻底失效；
+  2. `app.js` 450ms 轮询误判 `typeof window.renderOrbView === "function"`（在 IIFE 内部恒为 `false`），导致页面永远不更新表情球状态；
+  3. 表情球空闲样式像两条静止暂停杠（`||`）。
+- **今晚已做**：
+  - 初始化 `_last_scroll_suppress_at = 0.0`，抽离 `process_logcat_line()` 并包裹 `try/except` 保证桥接永不崩溃；
+  - 修复 `app.js` 轮询调用 `window.Lx04WebApp.setOrbState`，在 `aora-fallback.css` 与 `phonebox-orb.html` 为表情球加入自然眨眼、漂移与说话口型；
+  - TTS 播报结束三路协同回主页：`WakeSpeechHelper` 与桥接上报 `POST /api/orb/tts-done`、`device_wake_bridge.py` 调 PhoneBox `POST /api/goto/1?countdown=0`、`phonebox-orb.html` 自动触发 `phonebox.goto("1")` + PhoneBox `idleSec: 15` 兜底；安全超时挂断改用 `force=True` 破除 `_device_speech_active` 死锁；旧壳 `MainActivity` 亦补 `scheduleAutoStandbyAfterTts()`。
+- **本地验证**：Mock PhoneBox HTTP 服务 + Chrome 实测收到 `POST /api/goto/1?countdown=0` 且 `returnedHomeCount >= 1`。
 
-### 9) 停在表情球时再次唤醒：无我方输出，稍后官方自己出声 — P0（今晚目标）
+### 9) 停在表情球时再次唤醒：无我方输出，稍后官方自己出声 — P0（已定位根因 + 代码修复 + 单测验证，待实机复测）
 
 - **现状**：第二轮能唤醒、有界面反应，但没有我方 TTS；过一会官方原生播报自己出来。
-- **初步怀疑**：挂断后 mute / 会话状态 / 音频焦点未复位。
-- **要求**：该状态下再次唤醒能正常我方输出，不要等官方自己冒出来。
+- **今晚定位到的复合根因**：
+  1. 上述 `_last_scroll_suppress_at` `NameError` 崩溃后，第二轮日志根本无人处理，官方小爱顺理成章自己出声；
+  2. 新一轮 `ARB_WON` 未清空 45s 去重窗口（`_last_text` / `_last_at`）及 `_device_speech_active` 脏状态，同句（如再次说「讲个笑话」）会被静默吞掉；
+  3. `AudioServiceMuteGuard.acquire_fast()` 与 `LocalAudioGate.acquire()` 看到内存 `active=true` 时跳过真实 `isMasterMute` 检查，外部清静音后未重申 `setMasterMute(true)`；
+  4. `_dismiss_official_speech_ui()` 误发 `KEYCODE_BACK` 会把自家界面退掉；`WakeSpeechHelper` 播完未释放 AudioFocus，且旧壳在 `official_intercept` 下仍误调 `startLevelMeterOnly()` 抢占麦克风。
+- **今晚已做**：
+  - `on_arbitration_won()` 引入 `_wake_epoch`，每次新唤醒强制重置 `_last_text` / `_last_at` / `_device_speech_active` 并取消陈旧定时器；
+  - `AudioServiceMuteGuard.acquire_fast()` 与 `LocalAudioGate.acquire()` 重入时强制查真实 `isMasterMute`，若被外部清掉立刻重申 `setMasterMute(true)`；
+  - 移除 `_dismiss_official_speech_ui()` 中的 `KEYCODE_BACK`；`WakeSpeechHelper` 补 `abandonAudioFocusLocked()`；`MainActivity` 在 `official_intercept` 模式下不再启动 `startLevelMeterOnly()`。
+- **本地验证**：`test_wake_bridge_no_nameerror_and_round2_same_utterance_produces_our_tts` 与 `test_audio_mute_guard_reasserts_when_external_unmute_happens` 全绿（模拟卡在表情球 + 外部清静音 + 10s 后同句「讲个笑话」第二轮完整输出我方第 2 轮回复与 `ACTION_PLAY_TTS`）。
 
-### 10) 频谱条仍是假的 — P2（今晚目标）
+### 10) 频谱条仍是假的 — P2（已代码修复 + 本地 WAV/Chrome 验证，待实机复测）
 
-- **已做**：`5b3592d` / `9f8926d` 曾改为「真实频谱」。
-- **现状**：实机仍不像跟音频走；21:46 截图左侧也看不到波形。
-- **要求**：频谱跟真实音频走（可验收：播 TTS 时条动、静音时基本不动）。
+- **现状（早）**：`app.css` 存在 `height: 100% !important` 覆盖 JS `style.height`，`aora-fallback.css` 在 `is-quiet` 下 `visibility: hidden` 且 `@media (max-height: 360px)` 把波形压成 `8×3px`，同时 Path B TTS 由 Android `MediaPlayer` 播放，WebView 根本拿不到音频数据。
+- **今晚已做**：
+  - 新增纯标准库 5 段真实 PCM WAV Goertzel 频谱提取器（`src/lx04_onebot/tts/spectrum.py`，20fps / 50ms，220/520/1050/2100/3600 Hz，严格 `SILENCE_RMS_GATE = 0.005`，静音严格输出 `[0,0,0,0,0]`）；
+  - 服务端暴露 `GET /api/audio/<name>/spectrum` 并在 `/api/orb` 下发 `audio_spectrum_url` + `tts_started_at_ms` + `tts_duration_ms`；
+  - `phonebox-orb.html`、`app.js`、Android `WakeSpeechHelper.startTtsSpectrumSync()` 全部改用 `scaleY` 驱动真实 5 段频谱，移除所有假 `listening-fallback` 装饰动画，修复 `max-height: 360px` 媒体查询。
+- **本地验证**：纯静音 WAV 严格全零、低/中/静音停顿/高频多段 WAV 准确对应各频段；Chrome 实测静音 `[0,0,0,0,0]` vs 播报 `[0.36,0.37,1.0,0.90,0.30]` → `[0.28,1.0,0.29,0.28,1.0]` 动态起伏。
 
-### 11) 表情球作为 PhoneBox 页面 + 配置进管理页 — P0（今晚目标，新增）
+### 11) 表情球作为 PhoneBox 页面 + 配置进管理页 — P0（已落地 + Mock PhoneBox/Chrome/APK 构建验证，待实机配对测试）
 
-- **用户原话**：希望精灵球作为 PhoneBox 的一个页面出现，配置页也集成到 PhoneBox；音箱小屏不再做配置，要配置从 PhoneBox 管理页做。
-- **落地口径**（已判定可行）：
-  - 不反编译、不 fork、不 vendor PhoneBox APK；官方仓仅作接口参考。
-  - 表情球 = PhoneBox 页面（Pages + Custom HTML 或网页地址组件）；唤醒切页；播完走 PhoneBox 空闲回主页。
-  - 配置在电脑 PhoneBox 管理页（常见 `http://127.0.0.1:8765/settings`）；两个下拉（维度 A/B）；不往原生设置列表硬塞一级菜单。
-  - 本仓预览现网 `:8875`，**勿抢 PhoneBox 8765**。
-  - 截流/mute/TTS/保活仍在本仓服务；页面只显示与点按。
-  - 不做：装 Nabu、改 HOME、模式 3 全面实现、伴随屏塞进基础终端、用自建云端 ASR 推掉官方截流。
+- **今晚已落地**（详见 [`phonebox-companion.md`](phonebox-companion.md)）：
+  - **PhoneBox 页面**：`/phonebox/orb` + `src/lx04_onebot/phonebox/client.py` + `scripts/phonebox_sync.py`（公开 `GET/PUT /api/settings`、`POST /api/goto/<page>?countdown=0`、`POST /api/push/<key>`，**绝不反编译/fork/vendor PhoneBox APK**）；
+  - **电脑管理配置页 + 两个正交下拉**：`/phonebox/settings` 与 `/settings` 改为「维度 A · 对话模式 × 维度 B · 唤醒来源」两个下拉并校验矩阵（`stock_xiaoai + custom_kws` 拒绝）；音箱 4 寸屏 `/settings?device=1` 与 Android 布局锁定只读，不提供配置录入；
+  - **端口分离**：本仓默认端口改为 **`:8875`**（`DEFAULT_WEB_PORT = 8875`），**永不抢占 PhoneBox `:8765`**；启用跨端口 CORS；
+  - **后台服务播报**：`KioskKeepAliveService` 支持 `ACTION_PLAY_TTS` 直接由 `WakeSpeechHelper.playExternalTtsService` 播报，在 `phonebox_page` 模式下无需拉起 `MainActivity` 盖住 PhoneBox（旧覆盖层已降级标为过渡兼容）。
+- **外部阻塞（诚实记录，留待明早家网实机核验）**：
+  - 今晚运行环境位于公司网段（`192.168.0.197`），无法直连家中 LX04（`192.168.31.80:5555`，序列号 `21065/A9NJ92919`），因此 **APK 安装与真实 LX04 / PhoneBox 硬件闭环尚未实机跑过**。
+  - Debug APK（`:app:assembleDebug` + `:reopen:assembleDebug`）已在本机 Gradle 构建成功；明早在家里电脑上执行安装、PhoneBox 页面同步并跑 2 轮实机语音冒烟即可闭环验收。
 
 ## 相关提交（Path B，节选）
 

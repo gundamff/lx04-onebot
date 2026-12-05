@@ -52,17 +52,14 @@ import java.util.Locale;
 /**
  * Fullscreen landscape WebView shell for 老爱桌面 on 800x480 LX04 panels.
  *
- * - On WebView >= 138 with official PhoneBox APK installed in user-space (configurable package/activity,
- *   default net.oxog.phonebox.deskpanel), standby launches PhoneBox via user-space Intent
- *   (startPhoneBoxStandby); voice wake / return brings 老爱桌面 back to the Aora / monochrome Orb
- *   (returnToOrb). If PhoneBox is not installed or WebView is not upgraded, degrades cleanly to
- *   the built-in card standby page.
- * - Exposes window.Lx04KioskShell JS bridge so Web /settings can read & persist the service URL,
- *   display name, PhoneBox package/activity/toggle, and Mode-1 wake preference toggles directly
- *   into Android SharedPreferences (prefs only; never executes appops / setprop / force-stop).
- * - A discreet bottom-left corner gear switches cleanly to Web /settings (and back to /orb).
- *   The native service-address panel is hidden by default and only reachable from the load-error
- *   recovery overlay or explicitly from Web Settings -> 高级 / 排障.
+ * Architectural note (2026-12-05):
+ * - Preferred direction: the orb lives as an official PhoneBox page (/phonebox/orb) and
+ *   configuration lives in PC PhoneBox admin (:8765/settings -> :8875/phonebox/settings);
+ *   KioskKeepAliveService handles on-device mute (LocalAudioGate) and background STREAM_ALARM TTS
+ *   without covering PhoneBox with an overlay Activity.
+ * - Legacy compatibility path retained here: startPhoneBoxStandby + returnToOrb.
+ * - Does NOT implement OneBot or /status directly on-device; only hosts thin WebView routes
+ *   (/orb, /settings redirect notice, /status preview when explicitly requested) on :8875.
  * - Keeps MAIN+LAUNCHER as the entry; HomeLauncherAlias stays disabled so MicoLauncher remains
  *   the system HOME (preserving OEM arbitration/audio). Never installs Nabu or modifies app-ops.
  */
@@ -113,6 +110,7 @@ public class MainActivity extends Activity {
     private volatile boolean inPhoneBoxStandby = false;
     private volatile long phoneBoxLaunchedAtMs = 0L;
     private static final long PHONEBOX_LAUNCH_GRACE_MS = 1200L;
+    private Runnable pendingAutoStandbyTask = null;
 
     private final Runnable focusVerifyTask = new Runnable() {
         @Override
@@ -235,9 +233,7 @@ public class MainActivity extends Activity {
         } else if (wantOrb && !prewarmOnly && (officialIntercept || wantPlayTts)) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate asr_mode=official_intercept -> skip WakeSpeechHelper");
             WakeSpeechHelper.stop(this);
-            if (officialIntercept && !wantPlayTts) {
-                WakeSpeechHelper.startLevelMeterOnly(this, webView, uiHandler);
-            }
+            // Path B: do NOT open AudioRecord(MIC) here so official Xiaoai ASR has uncontested mic access.
             if (initialTtsUrl != null && !initialTtsUrl.trim().isEmpty()) {
                 WakeSpeechHelper.playExternalTts(
                         this,
@@ -318,10 +314,13 @@ public class MainActivity extends Activity {
             return;
         }
         if (ACTION_PLAY_TTS.equals(action) || (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty())) {
+            cancelPendingAutoStandby();
             LocalAudioGate.get().muteAsync("play_tts");
             LocalAudioGate.get().bumpAsync("play_tts");
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            switchToOrbUi(false, true, false);
+            // Show orb stage WITHOUT calling returnToOrb(true) (which would clobber reply captions to "我在")
+            // and WITHOUT opening AudioRecord(MIC).
+            switchToOrbForTts();
             if (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty()) {
                 WakeSpeechHelper.playExternalTts(
                         this,
@@ -336,6 +335,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (ACTION_RETURN_TO_ORB.equals(action) || "orb".equalsIgnoreCase(stage)) {
+            cancelPendingAutoStandby();
             // Already being brought to front by this intent — only switch UI.
             // Calling returnToOrb()/startActivity here re-enters onNewIntent and storms.
             boolean skipWakeSpeech = isOfficialInterceptIntent(intent);
@@ -777,13 +777,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    public void cancelPendingAutoStandby() {
+        uiHandler.post(() -> {
+            if (pendingAutoStandbyTask != null) {
+                uiHandler.removeCallbacks(pendingAutoStandbyTask);
+                pendingAutoStandbyTask = null;
+            }
+        });
+    }
+
     /**
+     * Automatically return to PhoneBox standby after legacy Activity TTS completes,
+     * unless a newer wake/TTS session has superseded this sessionSeq.
+     */
+    public void scheduleAutoStandbyAfterTts(final int ttsSessionSeq, final long delayMs) {
+        uiHandler.post(() -> {
+            if (pendingAutoStandbyTask != null) {
+                uiHandler.removeCallbacks(pendingAutoStandbyTask);
+                pendingAutoStandbyTask = null;
+            }
+            final long waitMs = Math.max(800L, delayMs);
+            pendingAutoStandbyTask = () -> {
+                pendingAutoStandbyTask = null;
+                if (isFinishing() || WakeSpeechHelper.currentSessionSeq() != ttsSessionSeq) {
+                    return;
+                }
+                Log.i(WakeSpeechHelper.TAG, "auto_standby after TTS session=" + ttsSessionSeq + " -> PhoneBox");
+                startPhoneBoxStandby();
+            };
+            uiHandler.postDelayed(pendingAutoStandbyTask, waitMs);
+        });
+    }
+
+    /**
+     * Legacy overlay standby transition (deprecated in favor of PhoneBox page /phonebox/orb + idleSec).
      * Launch the configured official PhoneBox APK in user-space for standby.
      * Returns true when PhoneBox was launched; returns false (so caller degrades to the
      * built-in card standby) when disabled, uninstalled, or unresolvable.
      * Never sets default HOME, never installs Nabu, and never modifies app-ops.
      */
     public boolean startPhoneBoxStandby() {
+        cancelPendingAutoStandby();
         WakeSpeechHelper.stop(this);
         try {
             Intent hide = new Intent(this, KioskKeepAliveService.class);
@@ -867,7 +901,33 @@ public class MainActivity extends Activity {
         return switchToOrbUi(fromJs, false, true);
     }
 
+    /**
+     * Ensure orb stage is visible for TTS playback WITHOUT resetting captions to "我在"
+     * and WITHOUT opening AudioRecord(MIC).
+     */
+    private void switchToOrbForTts() {
+        inPhoneBoxStandby = false;
+        phoneBoxLaunchedAtMs = 0L;
+        uiHandler.post(() -> {
+            setUrlOverlayVisible(false);
+            enterImmersiveFullscreen();
+            if (webView != null && !mainFrameLoadError) {
+                webView.evaluateJavascript(
+                        "(function(){if(window.LaoAiStage&&typeof window.LaoAiStage.showOrb==='function'){window.LaoAiStage.showOrb();return 'ok';}return 'fallback';})()",
+                        value -> {
+                            if (value == null || !value.contains("ok")) {
+                                navigateToRoute("/orb?device=1&stage=orb");
+                            }
+                        }
+                );
+            } else {
+                navigateToRoute("/orb?device=1&stage=orb");
+            }
+        });
+    }
+
     private boolean switchToOrbUi(final boolean fromJs, final boolean skipWakeSpeech, final boolean clearCaptionsOnSkip) {
+        cancelPendingAutoStandby();
         inPhoneBoxStandby = false;
         phoneBoxLaunchedAtMs = 0L;
         if (!fromJs) {
@@ -889,14 +949,13 @@ public class MainActivity extends Activity {
                 WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
             } else if (!prewarmOnly) {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi asr_mode=official_intercept -> skip WakeSpeechHelper");
-                // Device-local mute BEFORE UI/mic work (Goldloli AudioGate timing).
+                // Device-local mute BEFORE UI work (Goldloli AudioGate timing).
                 LocalAudioGate.get().muteAsync("switchToOrbUi");
                 WakeSpeechHelper.stop(MainActivity.this);
                 if (clearCaptionsOnSkip) {
                     WakeSpeechHelper.clearCaptionsOnly(webView, uiHandler, "listening", "我在");
                 }
-                // Listen-only mic RMS for left green bars (official ASR still from logcat).
-                WakeSpeechHelper.startLevelMeterOnly(MainActivity.this, webView, uiHandler);
+                // Path B: keep AudioRecord closed while official Xiaoai captures speech (no mic contention on Round 2).
             } else {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
             }
@@ -1127,20 +1186,9 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (webView != null) {
-            webView.evaluateJavascript(
-                    "(function(){if(window.Lx04WebApp&&typeof window.Lx04WebApp.toggleSettings==='function'){window.Lx04WebApp.toggleSettings();return 'ok';}return 'fallback';})()",
-                    value -> {
-                        if (value == null || !value.contains("ok")) {
-                            String currentUrl = webView.getUrl();
-                            boolean onSettings = currentUrl != null && currentUrl.toLowerCase(Locale.US).contains("/settings");
-                            navigateToRoute(onSettings ? "/orb" : "/settings");
-                        }
-                    }
-            );
-        } else {
-            navigateToRoute("/settings");
-        }
+        // Formal configuration moved to PC PhoneBox admin (:8765/settings -> :8875/phonebox/settings);
+        // the 4-inch speaker screen no longer hosts configuration entry.
+        Toast.makeText(this, "请在电脑 PhoneBox 管理页配置 (:8765 / :8875)", Toast.LENGTH_SHORT).show();
     }
 
     private void clearUrlFocus() {
@@ -1175,9 +1223,9 @@ public class MainActivity extends Activity {
         loadUrlIntoWebView(withDeviceQuery(normalized));
     }
 
-        private String ensureDeviceFlag(String url) {
+    private String ensureDeviceFlag(String url) {
         if (url == null || url.length() == 0) {
-            return "http://127.0.0.1:8765/orb?device=1";
+            return "http://127.0.0.1:8875/orb?device=1";
         }
         if (url.contains("device=") || url.contains("kiosk=")) {
             return url;

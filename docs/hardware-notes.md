@@ -17,7 +17,7 @@
 | :--- | :--- | :--- |
 | 设备底标确认、刷前备份、SP5.5 刷机指南、ROM 风险表 | **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** | 含 `scripts/01`、`02`、`04`、`05` 与 `docs/03-flash-sp55-guide.md`、`docs/hardware-notes.md` |
 | Kiosk APK 源码构建（`device/android-webview-kiosk/`） | 本仓库 **`lx04-onebot`** | 本机 Android SDK 构建 Debug APK（不提交 `*.apk` 与 `gradle-wrapper.jar`） |
-| 音箱主体逻辑、Web UI (`/orb` `/settings` `/status`)、OneBot、TTS、logcat 解析器契约 | 本仓库 **`lx04-onebot`** | 刷好 SP5.5 并装上 Kiosk APK 后，将 UI 指向电脑局域网 IP（`http://<电脑局域网IP>:8765/orb`） |
+| 音箱主体逻辑、Web UI (`/phonebox/orb` `/phonebox/settings` `/orb` `/settings` `/status`)、OneBot、TTS、logcat 解析器契约 | 本仓库 **`lx04-onebot`** | 刷好 SP5.5 并装上 Kiosk APK 后，使用电脑局域网 IP `:8875`（避开 PhoneBox `:8765`），推荐在 PhoneBox 注册 `http://<电脑局域网IP>:8875/phonebox/orb` 页面 |
 | AstrBot 伴随插件 | **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)** | 安装到 AstrBot 的 `data/plugins/` 或由 `lx04-onebot` 按路径加载 |
 
 ---

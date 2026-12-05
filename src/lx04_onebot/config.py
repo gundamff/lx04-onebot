@@ -12,6 +12,17 @@ from typing import Any
 
 SUPPORTED_DEVICE_MODEL = "LX04"
 SUPPORTED_CONVERSATION_MODES = ("stock_xiaoai", "onebot", "realtime_voice")
+CONVERSATION_MODE_ALIASES: dict[str, str] = {
+    "turn_based": "onebot",
+}
+SUPPORTED_WAKE_SOURCES = ("native_xiaoai", "custom_kws")
+DEFAULT_WEB_PORT = 8875  # Avoids PhoneBox PC admin default port 8765
+PHONEBOX_RESERVED_PORT = 8765
+
+
+def normalize_conversation_mode(raw: str) -> str:
+    val = (raw or "").strip().lower()
+    return CONVERSATION_MODE_ALIASES.get(val, val)
 SUPPORTED_REALTIME_PROVIDERS = (
     "openai_realtime",
     "gemini_live",
@@ -143,6 +154,7 @@ class RealtimeVoiceConfig:
 
 @dataclass(frozen=True)
 class PipelineConfig:
+    wake_source: str = "native_xiaoai"
     wake_word: str = "小爱同学"
     takeover_on_arbitration_won: bool = True
     asr_timeout_seconds: float = 10.0
@@ -232,11 +244,32 @@ class MaintenanceConfig:
 
 @dataclass(frozen=True)
 class WebConfig:
-    """Unified Settings + Emotion Orb + Status Preview local HTTP server config."""
+    """Unified Settings + Emotion Orb + Status Preview local HTTP server config.
+
+    Default port is 8875 so it never conflicts with PhoneBox PC admin (:8765).
+    """
 
     host: str = "127.0.0.1"
-    port: int = 8765
+    port: int = DEFAULT_WEB_PORT
     status_data_file: str = "config/status.sample.json"
+
+
+@dataclass(frozen=True)
+class PhoneBoxConfig:
+    """Official PhoneBox public-API integration settings (Pages + Custom HTML + webhooks).
+
+    Uses ONLY public PhoneBox endpoints (GET/PUT /api/settings, POST /api/goto/<page>,
+    POST /api/push/<key>). Never decompiles, forks, or vendors PhoneBox APK.
+    """
+
+    enabled: bool = True
+    agent_url: str = "http://127.0.0.1:8765"
+    orb_page_id: str = "laoai-orb"
+    orb_page_title: str = "老爱表情球"
+    orb_page_icon: str = "⚪"
+    home_page: str = "1"
+    idle_return_seconds: int = 15
+    public_base_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -264,6 +297,7 @@ class AppConfig:
     display: DisplayConfig = field(default_factory=DisplayConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     web: WebConfig = field(default_factory=WebConfig)
+    phonebox: PhoneBoxConfig = field(default_factory=PhoneBoxConfig)
     daily_management_bridge: DailyManagementBridgeConfig = field(
         default_factory=DailyManagementBridgeConfig
     )
@@ -290,6 +324,14 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.conversation.mode not in SUPPORTED_CONVERSATION_MODES:
         raise ConfigError(f"Unknown conversation.mode: {cfg.conversation.mode!r}")
+
+    if cfg.pipeline.wake_source not in SUPPORTED_WAKE_SOURCES:
+        raise ConfigError(f"Unknown pipeline.wake_source: {cfg.pipeline.wake_source!r}")
+
+    if cfg.conversation.mode == "stock_xiaoai" and cfg.pipeline.wake_source != "native_xiaoai":
+        raise ConfigError(
+            "In stock_xiaoai mode, wake_source must be 'native_xiaoai' (custom KWS is invalid for stock Xiaoai)."
+        )
 
     if cfg.conversation.mode == "stock_xiaoai" and cfg.conversation.disable_mijia_in_stock_mode:
         raise ConfigError(
@@ -345,6 +387,9 @@ def validate_config(cfg: AppConfig) -> None:
     if not (1 <= cfg.web.port <= 65535):
         raise ConfigError("web.port must be in range 1..65535.")
 
+    if cfg.phonebox.idle_return_seconds < 0:
+        raise ConfigError("phonebox.idle_return_seconds cannot be negative.")
+
     if cfg.daily_management_bridge.mode not in {"stub"}:
         raise ConfigError(
             f"Unsupported daily_management_bridge.mode: {cfg.daily_management_bridge.mode!r}. "
@@ -379,7 +424,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
 
     conv_raw = _as_dict(raw, "conversation")
     conversation = ConversationConfig(
-        mode=str(conv_raw.get("mode", ConversationConfig.mode)),
+        mode=normalize_conversation_mode(str(conv_raw.get("mode", ConversationConfig.mode))),
         disable_mijia_in_stock_mode=bool(
             conv_raw.get("disable_mijia_in_stock_mode", ConversationConfig.disable_mijia_in_stock_mode)
         ),
@@ -399,6 +444,8 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
 
     pipe_raw = _as_dict(raw, "pipeline")
     pipeline = PipelineConfig(
+        wake_source=str(pipe_raw.get("wake_source", PipelineConfig.wake_source)).strip().lower()
+        or PipelineConfig.wake_source,
         wake_word=str(pipe_raw.get("wake_word", PipelineConfig.wake_word)),
         takeover_on_arbitration_won=bool(
             pipe_raw.get("takeover_on_arbitration_won", PipelineConfig.takeover_on_arbitration_won)
@@ -506,6 +553,23 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         status_data_file=str(web_raw.get("status_data_file", WebConfig.status_data_file)),
     )
 
+    pb_raw = _as_dict(raw, "phonebox")
+    phonebox = PhoneBoxConfig(
+        enabled=bool(pb_raw.get("enabled", PhoneBoxConfig.enabled)),
+        agent_url=str(pb_raw.get("agent_url", PhoneBoxConfig.agent_url)).strip().rstrip("/")
+        or PhoneBoxConfig.agent_url,
+        orb_page_id=str(pb_raw.get("orb_page_id", PhoneBoxConfig.orb_page_id)).strip()
+        or PhoneBoxConfig.orb_page_id,
+        orb_page_title=str(pb_raw.get("orb_page_title", PhoneBoxConfig.orb_page_title)).strip()
+        or PhoneBoxConfig.orb_page_title,
+        orb_page_icon=str(pb_raw.get("orb_page_icon", PhoneBoxConfig.orb_page_icon)).strip()
+        or PhoneBoxConfig.orb_page_icon,
+        home_page=str(pb_raw.get("home_page", PhoneBoxConfig.home_page)).strip()
+        or PhoneBoxConfig.home_page,
+        idle_return_seconds=int(pb_raw.get("idle_return_seconds", PhoneBoxConfig.idle_return_seconds)),
+        public_base_url=str(pb_raw.get("public_base_url", PhoneBoxConfig.public_base_url)).strip().rstrip("/"),
+    )
+
     br_raw = _as_dict(raw, "daily_management_bridge")
     raw_prefixes = br_raw.get("route_prefixes", list(DailyManagementBridgeConfig.route_prefixes))
     if not isinstance(raw_prefixes, list) or not all(isinstance(p, str) for p in raw_prefixes):
@@ -530,6 +594,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         display=display,
         maintenance=maintenance,
         web=web,
+        phonebox=phonebox,
         daily_management_bridge=bridge,
     )
     validate_config(cfg)
@@ -592,6 +657,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"auto_reconnect = {_toml_val(cfg.realtime.auto_reconnect)}",
         "",
         "[pipeline]",
+        f"wake_source = {_toml_val(cfg.pipeline.wake_source)}",
         f"wake_word = {_toml_val(cfg.pipeline.wake_word)}",
         f"takeover_on_arbitration_won = {_toml_val(cfg.pipeline.takeover_on_arbitration_won)}",
         f"asr_timeout_seconds = {_toml_val(cfg.pipeline.asr_timeout_seconds)}",
@@ -661,6 +727,16 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"port = {_toml_val(cfg.web.port)}",
         f"status_data_file = {_toml_val(cfg.web.status_data_file)}",
         "",
+        "[phonebox]",
+        f"enabled = {_toml_val(cfg.phonebox.enabled)}",
+        f"agent_url = {_toml_val(cfg.phonebox.agent_url)}",
+        f"orb_page_id = {_toml_val(cfg.phonebox.orb_page_id)}",
+        f"orb_page_title = {_toml_val(cfg.phonebox.orb_page_title)}",
+        f"orb_page_icon = {_toml_val(cfg.phonebox.orb_page_icon)}",
+        f"home_page = {_toml_val(cfg.phonebox.home_page)}",
+        f"idle_return_seconds = {_toml_val(cfg.phonebox.idle_return_seconds)}",
+        f"public_base_url = {_toml_val(cfg.phonebox.public_base_url)}",
+        "",
         "[daily_management_bridge]",
         f"enabled = {_toml_val(cfg.daily_management_bridge.enabled)}",
         f"mode = {_toml_val(cfg.daily_management_bridge.mode)}",
@@ -723,6 +799,7 @@ def config_to_basic_settings_dict(
             "reconnect_interval_seconds": cfg.onebot.reconnect_interval_seconds,
         },
         "wake": {
+            "wake_source": cfg.pipeline.wake_source,
             "wake_word": cfg.pipeline.wake_word,
             "takeover_on_arbitration_won": cfg.pipeline.takeover_on_arbitration_won,
             "asr_timeout_seconds": cfg.pipeline.asr_timeout_seconds,

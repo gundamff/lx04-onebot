@@ -385,11 +385,18 @@
     timeBuf: null,
     freqBuf: null,
     rafId: null,
-    sourceMode: "none", // "none" | "tts" | "mic" | "listening-fallback" | "external"
+    sourceMode: "none", // "none" | "tts" | "mic" | "spectrum" | "external"
     smoothed: [0, 0, 0, 0, 0],
+    lastBands: [0, 0, 0, 0, 0],
+    isSounding: false,
     fallbackStartTs: 0,
     externalLevel: 0,
+    externalBands: null,
     externalUpdatedAt: 0,
+    spectrumUrl: "",
+    spectrumSeq: -1,
+    spectrumData: null,
+    spectrumStartedAtMs: 0,
     userGestureSeen: false,
   };
 
@@ -476,10 +483,10 @@
 
   function applyWaveBars(levels, isSounding, activeMode) {
     var els = getWaveElements();
-    if (!els.wrap) return;
-    var bounds = getWaveBounds();
     var mode = activeMode || "none";
     var isActive = mode !== "none";
+    waveEngine.isSounding = isActive && !!isSounding;
+    if (!els.wrap) return;
 
     els.wrap.classList.toggle("is-active", isActive);
     els.wrap.classList.toggle("is-quiet", !isActive);
@@ -488,18 +495,13 @@
     els.wrap.setAttribute("data-wave-source", mode);
 
     for (var i = 0; i < els.bars.length; i++) {
-      if (!isActive) {
-        els.bars[i].style.height = "";
-        els.bars[i].style.opacity = "";
-        continue;
-      }
-      var v = Math.max(0, Math.min(1, Number(levels[i]) || 0));
-      var maxH = bounds.maxHeights[i] !== undefined
-        ? bounds.maxHeights[i]
-        : bounds.maxHeights[bounds.maxHeights.length - 1];
-      var h = bounds.minH + (maxH - bounds.minH) * v;
-      els.bars[i].style.height = h.toFixed(1) + "px";
-      var op = 0.28 + 0.72 * v;
+      var v = isActive ? Math.max(0, Math.min(1, Number(levels[i]) || 0)) : 0;
+      waveEngine.lastBands[i] = v;
+      // Scale smoothly from a near-flat 0.06 baseline (motionless when silent) to 1.0 peak.
+      var scale = 0.06 + 0.94 * v;
+      els.bars[i].style.webkitTransform = "scaleY(" + scale.toFixed(3) + ")";
+      els.bars[i].style.transform = "scaleY(" + scale.toFixed(3) + ")";
+      var op = isActive ? (0.28 + 0.72 * v) : 0.28;
       els.bars[i].style.opacity = op.toFixed(2);
     }
   }
@@ -515,6 +517,9 @@
     stopWaveLoop();
     waveEngine.sourceMode = "none";
     waveEngine.smoothed = [0, 0, 0, 0, 0];
+    waveEngine.externalBands = null;
+    waveEngine.externalLevel = 0;
+    waveEngine.isSounding = false;
     applyWaveBars([0, 0, 0, 0, 0], false, "none");
   }
 
@@ -622,55 +627,65 @@
       return;
     }
 
+    if (waveEngine.sourceMode === "spectrum") {
+      if (state.orbState !== "speaking" || !waveEngine.spectrumData || !waveEngine.spectrumData.frames) {
+        resetWaveQuiet();
+        return;
+      }
+      var frames = waveEngine.spectrumData.frames;
+      var frameMs = waveEngine.spectrumData.frame_ms || 50;
+      var elapsed = Date.now() - (waveEngine.spectrumStartedAtMs || Date.now());
+      var frameIdx = Math.floor(elapsed / frameMs);
+      if (frameIdx < 0 || frameIdx >= frames.length) {
+        resetWaveQuiet();
+        return;
+      }
+      var fRow = frames[frameIdx];
+      var sMax = 0;
+      for (var s = 0; s < 5; s++) {
+        var st = Math.max(0, Math.min(1, Number(fRow[s]) || 0));
+        var scur = waveEngine.smoothed[s];
+        var snext = scur + (st - scur) * (st > scur ? 0.55 : 0.28);
+        if (snext < 0.005) snext = 0;
+        waveEngine.smoothed[s] = snext;
+        if (snext > sMax) sMax = snext;
+      }
+      applyWaveBars(waveEngine.smoothed, sMax > 0.04, "spectrum");
+      waveEngine.rafId = requestAnimationFrame(waveTick);
+      return;
+    }
+
     if (waveEngine.sourceMode === "external") {
       if (state.orbState !== "listening" && state.orbState !== "speaking") {
         resetWaveQuiet();
         return;
       }
       var ageMs = Date.now() - waveEngine.externalUpdatedAt;
-      var baseLvl = ageMs > 250 ? 0 : Math.max(0, Math.min(1, waveEngine.externalLevel));
+      var stale = ageMs > 280;
       var extWeights = [0.58, 0.84, 1.0, 0.84, 0.58];
       var maxDelta = 0;
+      var maxBand = 0;
       for (var e = 0; e < 5; e++) {
-        var et = baseLvl * extWeights[e];
+        var et = 0;
+        if (!stale) {
+          if (waveEngine.externalBands && waveEngine.externalBands.length >= 5) {
+            et = Math.max(0, Math.min(1, Number(waveEngine.externalBands[e]) || 0));
+          } else {
+            et = Math.max(0, Math.min(1, waveEngine.externalLevel)) * extWeights[e];
+          }
+        }
         var ecur = waveEngine.smoothed[e];
-        var enext = ecur + (et - ecur) * (et > ecur ? 0.45 : 0.2);
+        var enext = ecur + (et - ecur) * (et > ecur ? 0.52 : 0.24);
+        if (enext < 0.005) enext = 0;
         waveEngine.smoothed[e] = enext;
         if (Math.abs(enext - et) > maxDelta) maxDelta = Math.abs(enext - et);
+        if (enext > maxBand) maxBand = enext;
       }
-      applyWaveBars(waveEngine.smoothed, baseLvl > 0.05, "external");
-      if (baseLvl > 0.01 || maxDelta > 0.01) {
-        waveEngine.rafId = requestAnimationFrame(waveTick);
-      }
-      return;
-    }
-
-    if (waveEngine.sourceMode === "listening-fallback") {
-      if (state.orbState !== "listening") {
-        resetWaveQuiet();
-        return;
-      }
-      // Brief wake-ack envelope settling to a quiet listening floor (no endless silent fake loop)
-      var dt = Math.max(0, ts - waveEngine.fallbackStartTs);
-      var env = dt < WAVE_FALLBACK_PULSE_MS
-        ? Math.sin(Math.PI * (dt / WAVE_FALLBACK_PULSE_MS)) * Math.exp(-dt / 420)
-        : 0;
-      var settleMaxDiff = 0;
-      for (var f = 0; f < 5; f++) {
-        var ft = WAVE_FALLBACK_FLOOR[f] + env * WAVE_FALLBACK_PULSE_AMP[f];
-        var fcur = waveEngine.smoothed[f];
-        var fnext = fcur + (ft - fcur) * 0.3;
-        waveEngine.smoothed[f] = fnext;
-        if (Math.abs(fnext - WAVE_FALLBACK_FLOOR[f]) > settleMaxDiff) {
-          settleMaxDiff = Math.abs(fnext - WAVE_FALLBACK_FLOOR[f]);
-        }
-      }
-      applyWaveBars(waveEngine.smoothed, env > 0.08, "listening-fallback");
-      if (dt < WAVE_FALLBACK_PULSE_MS || settleMaxDiff > 0.012) {
+      applyWaveBars(waveEngine.smoothed, maxBand > 0.04, "external");
+      if (!stale || maxBand > 0.01 || maxDelta > 0.01) {
         waveEngine.rafId = requestAnimationFrame(waveTick);
       } else {
-        waveEngine.smoothed = WAVE_FALLBACK_FLOOR.slice();
-        applyWaveBars(waveEngine.smoothed, false, "listening-fallback");
+        resetWaveQuiet();
       }
       return;
     }
@@ -678,23 +693,37 @@
     resetWaveQuiet();
   }
 
-  function enterListeningFallbackWave(triggerPulse) {
-    if (state.orbState !== "listening") return;
-    if (waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended) {
+  function startSpectrumPlayback(spectrumUrl, startedAtMs, seq) {
+    if (!spectrumUrl) return;
+    if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "external") return;
+    waveEngine.spectrumStartedAtMs = startedAtMs || Date.now();
+    if (waveEngine.spectrumUrl === spectrumUrl && waveEngine.spectrumData && waveEngine.spectrumSeq === seq) {
+      waveEngine.sourceMode = "spectrum";
+      if (waveEngine.rafId === null) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
       return;
     }
-    waveEngine.sourceMode = "listening-fallback";
-    waveEngine.fallbackStartTs =
-      typeof performance !== "undefined" && typeof performance.now === "function"
-        ? performance.now()
-        : Date.now();
-    stopWaveLoop();
-    if (triggerPulse) {
-      waveEngine.rafId = requestAnimationFrame(waveTick);
-    } else {
-      waveEngine.smoothed = WAVE_FALLBACK_FLOOR.slice();
-      applyWaveBars(waveEngine.smoothed, false, "listening-fallback");
-    }
+    waveEngine.spectrumUrl = spectrumUrl;
+    waveEngine.spectrumSeq = seq;
+    waveEngine.spectrumData = null;
+    fetch(spectrumUrl)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.frames) || !data.frames.length) return;
+        if (waveEngine.spectrumUrl !== spectrumUrl || state.orbState !== "speaking") return;
+        if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "external") return;
+        waveEngine.spectrumData = data;
+        waveEngine.sourceMode = "spectrum";
+        stopWaveLoop();
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      })
+      .catch(function () {});
+  }
+
+  function enterListeningFallbackWave() {
+    // Honest audio-reactive contract: when no real mic/audio feed is active, bars stay flat & quiet.
+    resetWaveQuiet();
   }
 
   function startMicAnalyser(triggerPulse) {
@@ -859,7 +888,14 @@
       return;
     }
 
-    // idle / thinking / error / speaking without active <audio>: stay quietly collapsed
+    if (orbStateName === "speaking" && (waveEngine.sourceMode === "spectrum" || waveEngine.sourceMode === "external")) {
+      if (waveEngine.rafId === null) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
+      return;
+    }
+
+    // idle / thinking / error / speaking without active audio feed: stay flat & motionless
     stopMicAnalyser();
     resetWaveQuiet();
   }
@@ -876,7 +912,6 @@
             startTtsWaveForAudio(waveEngine.activeAudioEl);
           } else if (
             state.orbState === "listening" &&
-            waveEngine.sourceMode === "listening-fallback" &&
             !waveEngine.micStream &&
             !waveEngine.micPending &&
             !waveEngine.micPermissionDenied
@@ -903,17 +938,23 @@
 
   window.Lx04OrbWave = {
     getStatus: function () {
+      var sum = 0;
+      for (var i = 0; i < waveEngine.lastBands.length; i++) sum += waveEngine.lastBands[i];
       return {
         source: waveEngine.sourceMode,
         active: waveEngine.sourceMode !== "none",
+        isSounding: !!waveEngine.isSounding,
+        bands: waveEngine.lastBands.slice(),
+        meanLevel: Number((sum / Math.max(1, waveEngine.lastBands.length)).toFixed(4)),
         audioCtxState: waveEngine.audioCtx ? waveEngine.audioCtx.state : "uninitialized",
         hasMicStream: !!waveEngine.micStream,
         hasActiveTtsAudio: !!(waveEngine.activeAudioEl && !waveEngine.activeAudioEl.paused && !waveEngine.activeAudioEl.ended),
       };
     },
     setExternalLevel: function (level) {
-      if (state.orbState !== "listening" && state.orbState !== "speaking" && state.orbState !== "thinking") return;
+      if (state.orbState !== "listening" && state.orbState !== "speaking") return;
       if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "mic") return;
+      waveEngine.externalBands = null;
       waveEngine.externalLevel = Math.max(0, Math.min(1, Number(level) || 0));
       waveEngine.externalUpdatedAt = Date.now();
       waveEngine.sourceMode = "external";
@@ -921,6 +962,24 @@
         waveEngine.rafId = requestAnimationFrame(waveTick);
       }
     },
+    setExternalBands: function (bands) {
+      if (state.orbState !== "listening" && state.orbState !== "speaking") return;
+      if (waveEngine.sourceMode === "tts" || waveEngine.sourceMode === "mic") return;
+      if (!Array.isArray(bands) || bands.length < 5) return;
+      waveEngine.externalBands = [
+        Math.max(0, Math.min(1, Number(bands[0]) || 0)),
+        Math.max(0, Math.min(1, Number(bands[1]) || 0)),
+        Math.max(0, Math.min(1, Number(bands[2]) || 0)),
+        Math.max(0, Math.min(1, Number(bands[3]) || 0)),
+        Math.max(0, Math.min(1, Number(bands[4]) || 0)),
+      ];
+      waveEngine.externalUpdatedAt = Date.now();
+      waveEngine.sourceMode = "external";
+      if (waveEngine.rafId === null) {
+        waveEngine.rafId = requestAnimationFrame(waveTick);
+      }
+    },
+    startSpectrumPlayback: startSpectrumPlayback,
     resumeAudio: resumeAudioContext,
     resetQuiet: resetWaveQuiet,
   };
@@ -1079,7 +1138,9 @@
     root.setProperty("--subtitle-size", `${coalesce(disp.subtitle_font_size, 20)}px`);
 
     const stage = $("orbStage");
-    stage.className = `orb-stage state-${normalizedState}`;
+    var keepDialogCls = stage.classList.contains("has-dialog-captions");
+    var keepLongCls = stage.classList.contains("has-long-reply");
+    stage.className = `orb-stage state-${normalizedState}` + (keepDialogCls ? " has-dialog-captions" : "") + (keepLongCls ? " has-long-reply" : "");
 
     const labels = {
       idle: disp.idle_label || "待机中",
@@ -1449,22 +1510,31 @@
       if (res.audio_url) {
         audioEl.src = `${res.audio_url}?t=${Date.now()}`;
         audioEl.classList.remove("hidden");
-        // 3. Speaking phase (dictating talking mouth + sound waves + voice HUD ring)
+        // 3. Speaking phase (dictating talking mouth + real 5-band audio spectrum)
         renderOrbView("speaking", res.reply_text, { triggerBounce: true });
+        if (window.Lx04WebApp && typeof window.Lx04WebApp.updateDialogCaptionsFromOrb === "function") {
+          window.Lx04WebApp.updateDialogCaptionsFromOrb({
+            orb_state: "speaking",
+            caption_user: cleaned,
+            caption_ai: res.reply_text || "",
+            tts_duration_ms: Number(res.audio_duration_ms) || 0,
+          });
+        }
+        var specFallbackMs = Number(res.audio_duration_ms) || Math.min(7000, Math.max(2600, (res.reply_text || "").length * 165));
         if (!playHost) {
           audioEl.play().catch(() => {
-            const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 160));
+            if (res.audio_spectrum_url) startSpectrumPlayback(res.audio_spectrum_url, Date.now(), Date.now());
             state.speakingIdleTimer = setTimeout(() => {
               renderOrbView("idle", res.reply_text);
               scheduleOrbIdleFocus();
-            }, estMs);
+            }, specFallbackMs);
           });
         } else {
-          const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 165));
+          if (res.audio_spectrum_url) startSpectrumPlayback(res.audio_spectrum_url, Date.now(), Date.now());
           state.speakingIdleTimer = setTimeout(() => {
             renderOrbView("idle", res.reply_text);
             scheduleOrbIdleFocus();
-          }, estMs);
+          }, specFallbackMs);
         }
       } else {
         audioEl.classList.add("hidden");
@@ -1571,16 +1641,55 @@
     }
   }
 
-  function syncSettingsSectionSummaries() {
+  function getSelectedConversationMode() {
+    var sel = $("convModeSelect");
+    if (sel && sel.value) return sel.value;
     var checked = document.querySelector('input[name="conversation_mode"]:checked');
-    var mode = checked ? checked.value : "onebot";
+    return checked ? checked.value : "onebot";
+  }
+
+  function getSelectedWakeSource() {
+    var sel = $("wakeSourceSelect");
+    return (sel && sel.value) || "native_xiaoai";
+  }
+
+  function enforceModeWakeMatrix() {
+    var mode = getSelectedConversationMode();
+    var wakeSel = $("wakeSourceSelect");
+    var hintEl = $("settingsMatrixHint");
+    if (wakeSel) {
+      var kwsOpt = wakeSel.querySelector('option[value="custom_kws"]');
+      if (mode === "stock_xiaoai") {
+        wakeSel.value = "native_xiaoai";
+        if (kwsOpt) kwsOpt.disabled = true;
+        if (hintEl) {
+          hintEl.textContent = "官方原版小爱模式仅支持原生「小爱同学」唤醒（已自动锁定，绝不停用米家）。";
+        }
+      } else {
+        if (kwsOpt) kwsOpt.disabled = false;
+        if (hintEl) {
+          hintEl.textContent = wakeSel.value === "custom_kws"
+            ? "自定义 KWS 为预留选项（尚未完整实现）；现网主路仍为原生唤醒 + Path B 官方 ASR 截流。"
+            : "维度 A（对话模式）与维度 B（唤醒来源）为两个正交下拉；现网主路为轮次对话 + 原生唤醒。";
+        }
+      }
+    }
+  }
+
+  function syncSettingsSectionSummaries() {
+    var mode = getSelectedConversationMode();
+    var wakeSrc = getSelectedWakeSource();
     var modeMap = {
-      stock_xiaoai: "模式 1 · 原版小爱",
-      onebot: "模式 2 · OneBot",
-      realtime_voice: "模式 3 · 实时语音",
+      stock_xiaoai: "官方原版小爱",
+      onebot: "轮次对话 (OneBot)",
+      realtime_voice: "实时对话",
+    };
+    var wakeMap = {
+      native_xiaoai: "原生唤醒",
+      custom_kws: "自定义 KWS",
     };
     if ($("settingsModeSummary")) {
-      $("settingsModeSummary").textContent = modeMap[mode] || mode;
+      $("settingsModeSummary").textContent = (modeMap[mode] || mode) + " · " + (wakeMap[wakeSrc] || wakeSrc);
     }
     if ($("settingsConnSummary") && $("obMode")) {
       $("settingsConnSummary").textContent = $("obMode").value || "local_echo_ws";
@@ -1622,8 +1731,8 @@
   })();
 
   function updateRealtimePanelVisibility() {
-    const checked = document.querySelector('input[name="conversation_mode"]:checked');
-    const mode = checked ? checked.value : "onebot";
+    enforceModeWakeMatrix();
+    const mode = getSelectedConversationMode();
     $("realtimeSettingsBox").classList.toggle("hidden", mode !== "realtime_voice");
     if (window.LX04Compat && typeof window.LX04Compat.markModeCardChecked === "function") {
       window.LX04Compat.markModeCardChecked();
@@ -1631,6 +1740,12 @@
     syncSettingsSectionSummaries();
   }
 
+  if ($("convModeSelect")) {
+    $("convModeSelect").addEventListener("change", updateRealtimePanelVisibility);
+  }
+  if ($("wakeSourceSelect")) {
+    $("wakeSourceSelect").addEventListener("change", updateRealtimePanelVisibility);
+  }
   document.querySelectorAll('input[name="conversation_mode"]').forEach((radio) => {
     radio.addEventListener("change", () => {
       updateRealtimePanelVisibility();
@@ -1750,7 +1865,13 @@
       state.packsById[p.id] = p;
     });
 
-    // Mode radios
+    // Two orthogonal dropdowns: Dimension A (conversation mode) & Dimension B (wake source)
+    if ($("convModeSelect")) {
+      $("convModeSelect").value = s.conversation.mode || "onebot";
+    }
+    if ($("wakeSourceSelect")) {
+      $("wakeSourceSelect").value = (s.wake && s.wake.wake_source) || "native_xiaoai";
+    }
     document.querySelectorAll('input[name="conversation_mode"]').forEach((r) => {
       r.checked = r.value === s.conversation.mode;
     });
@@ -1920,7 +2041,8 @@
 
   $("settingsForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const convMode = (document.querySelector('input[name="conversation_mode"]:checked') || {}).value || "onebot";
+    const convMode = getSelectedConversationMode();
+    const wakeSource = getSelectedWakeSource();
     const body = {
       conversation: { mode: convMode },
       realtime: {
@@ -1949,6 +2071,7 @@
         clear_access_token: state.clearFlags.accessToken,
       },
       wake: {
+        wake_source: wakeSource,
         takeover_on_arbitration_won: $("takeoverOnWin").checked,
         asr_timeout_seconds: Number($("asrTimeout").value),
       },
@@ -3148,12 +3271,19 @@
     saveGeneral: saveGeneralSettings
   };
   function selectedConversationMode() {
+    var sel = document.getElementById('convModeSelect');
+    if (sel && sel.value) return sel.value;
     var nodes = document.querySelectorAll('input[name="conversation_mode"]');
     for (var i = 0; i < nodes.length; i++) if (nodes[i].checked) return nodes[i].value;
     return 'onebot';
   }
   function applyModePanels(mode) {
     mode = mode || selectedConversationMode();
+    var sel = document.getElementById('convModeSelect');
+    if (sel && sel.value !== mode) {
+      sel.value = mode;
+      try { sel.dispatchEvent(new Event('change')); } catch (eEv) {}
+    }
     var tiers = document.querySelectorAll('#settingsModeSwitch .mode-tier');
     for (var i = 0; i < tiers.length; i++) {
       var on = tiers[i].getAttribute('data-mode-tier') === mode;
@@ -3170,14 +3300,19 @@
   }
   function wireModeSwitch() {
     var bar = document.getElementById('settingsModeSwitch');
-    if (!bar) return;
-    bar.addEventListener('click', function (ev) {
-      var btn = ev.target;
-      while (btn && btn !== bar && !(btn.getAttribute && btn.getAttribute('data-mode-tier'))) btn = btn.parentNode;
-      if (!btn || !btn.getAttribute) return;
-      var mode = btn.getAttribute('data-mode-tier');
-      if (mode) applyModePanels(mode);
-    });
+    if (bar) {
+      bar.addEventListener('click', function (ev) {
+        var btn = ev.target;
+        while (btn && btn !== bar && !(btn.getAttribute && btn.getAttribute('data-mode-tier'))) btn = btn.parentNode;
+        if (!btn || !btn.getAttribute) return;
+        var mode = btn.getAttribute('data-mode-tier');
+        if (mode) applyModePanels(mode);
+      });
+    }
+    var sel = document.getElementById('convModeSelect');
+    if (sel) {
+      sel.addEventListener('change', function () { applyModePanels(selectedConversationMode()); });
+    }
     var radios = document.querySelectorAll('input[name="conversation_mode"]');
     for (var i = 0; i < radios.length; i++) {
       radios[i].addEventListener('change', function () { applyModePanels(selectedConversationMode()); });
@@ -3431,8 +3566,6 @@
       }
       if (window.Lx04WebApp && typeof window.Lx04WebApp.setOrbState === 'function') {
         window.Lx04WebApp.setOrbState('listening', '我在', { triggerBounce: true, enteredNew: true });
-      } else if (typeof window.renderOrbView === 'function') {
-        window.renderOrbView('listening', '我在', { triggerBounce: true });
       }
       var uClear = document.getElementById('orbUserLine');
       if (uClear) {
@@ -3514,6 +3647,8 @@
     if (backBtn) backBtn.onclick = function () { startPhoneBoxStandby({ auto: true }); };
     var settingsBack = document.getElementById('standbyBackFromSettingsBtn');
     if (settingsBack) settingsBack.onclick = function () { startPhoneBoxStandby({ auto: true }); };
+    var devSettingsBack = document.getElementById('deviceSettingsBackOrbBtn');
+    if (devSettingsBack) devSettingsBack.onclick = function () { startPhoneBoxStandby({ auto: true }); };
 
     // Default standby: official PhoneBox APK on WebView >= 138 (auto-degrades to built-in cards if absent).
     var path = '';
@@ -3544,6 +3679,14 @@
 
 /* === mode2 dialog captions + orb poll (device shell) === */
 (function () {
+  var _lastRenderedAi = "";
+  var _questionCollapseTimer = null;
+  var _captionScrollRaf = null;
+  var _captionScrollStartAt = 0;
+  var _captionScrollLastTick = 0;
+  var _captionUserPauseUntil = 0;
+  var _captionTtsDurationMs = 0;
+
   function setLine(el, text) {
     if (!el) return;
     var t = (text || "").trim();
@@ -3557,8 +3700,53 @@
   }
 
   function clearDialogCaptions() {
-    setLine(document.getElementById("orbUserLine"), "");
+    _lastRenderedAi = "";
+    if (_questionCollapseTimer) {
+      clearTimeout(_questionCollapseTimer);
+      _questionCollapseTimer = null;
+    }
+    var userEl = document.getElementById("orbUserLine");
+    if (userEl && userEl.classList) userEl.classList.remove("is-question-collapsed");
+    setLine(userEl, "");
     setLine(document.getElementById("orbAiLine"), "");
+    var scrollBox = document.getElementById("orbAiScrollBox");
+    if (scrollBox) {
+      scrollBox.scrollTop = 0;
+      if (scrollBox.classList) scrollBox.classList.remove("is-scrollable");
+    }
+    var stage = document.getElementById("orbStage");
+    if (stage && stage.classList) {
+      stage.classList.remove("has-dialog-captions", "has-long-reply");
+    }
+  }
+
+  function ensureCaptionScrollLoop() {
+    if (_captionScrollRaf !== null || typeof requestAnimationFrame !== "function") return;
+    function step() {
+      _captionScrollRaf = null;
+      var box = document.getElementById("orbAiScrollBox");
+      if (!box || !_lastRenderedAi) return;
+      var maxScroll = (box.scrollHeight || 0) - (box.clientHeight || 0);
+      if (maxScroll <= 4) return;
+      if (box.classList) box.classList.add("is-scrollable");
+      var now = Date.now();
+      if (now >= _captionScrollStartAt && now >= _captionUserPauseUntil && box.scrollTop < maxScroll) {
+        if (_captionScrollLastTick > 0) {
+          var dtSec = Math.min(0.1, (now - _captionScrollLastTick) / 1000);
+          var pxPerSec = 32;
+          if (_captionTtsDurationMs > 2500) {
+            var avail = Math.max(2.0, (_captionTtsDurationMs - 1400) / 1000);
+            pxPerSec = Math.max(22, Math.min(72, maxScroll / avail));
+          }
+          box.scrollTop = Math.min(maxScroll, box.scrollTop + pxPerSec * dtSec);
+        }
+        _captionScrollLastTick = now;
+      }
+      if (box.scrollTop < maxScroll || now < _captionScrollStartAt || now < _captionUserPauseUntil) {
+        _captionScrollRaf = requestAnimationFrame(step);
+      }
+    }
+    _captionScrollRaf = requestAnimationFrame(step);
   }
 
   function updateDialogCaptionsFromOrb(snap) {
@@ -3606,6 +3794,55 @@
 
     setLine(userEl, userText);
     setLine(aiEl, aiText);
+
+    // Prevent ghost double captions + auto-collapse question once answer arrives + scroll long replies
+    var stage = document.getElementById("orbStage");
+    var scrollBox = document.getElementById("orbAiScrollBox");
+    var hasAny = !!(userText || aiText);
+    if (stage && stage.classList) {
+      stage.classList.toggle("has-dialog-captions", hasAny);
+    }
+
+    if (st === "listening" || st === "thinking" || !aiText) {
+      if (_questionCollapseTimer) {
+        clearTimeout(_questionCollapseTimer);
+        _questionCollapseTimer = null;
+      }
+      if (userEl.classList) userEl.classList.remove("is-question-collapsed");
+    }
+
+    if (aiText !== _lastRenderedAi) {
+      _lastRenderedAi = aiText;
+      _captionTtsDurationMs = Number(snap && snap.tts_duration_ms) || 0;
+      if (scrollBox) {
+        scrollBox.scrollTop = 0;
+      }
+      _captionScrollStartAt = Date.now() + 1300;
+      _captionScrollLastTick = 0;
+      if (_questionCollapseTimer) {
+        clearTimeout(_questionCollapseTimer);
+        _questionCollapseTimer = null;
+      }
+      if (aiText && userText && (st === "speaking" || st === "idle")) {
+        if (userEl.classList) userEl.classList.remove("is-question-collapsed");
+        _questionCollapseTimer = setTimeout(function () {
+          if (userEl && userEl.classList && _lastRenderedAi) {
+            userEl.classList.add("is-question-collapsed");
+          }
+        }, 2200);
+      }
+    }
+
+    if (scrollBox) {
+      var overflow = (scrollBox.scrollHeight || 0) > (scrollBox.clientHeight || 0) + 4;
+      if (scrollBox.classList) scrollBox.classList.toggle("is-scrollable", overflow);
+      if (stage && stage.classList) {
+        stage.classList.toggle("has-long-reply", aiText.length > 42 || overflow);
+      }
+      if (overflow) {
+        ensureCaptionScrollLoop();
+      }
+    }
   }
 
   window.Lx04WebApp = window.Lx04WebApp || {};
@@ -3614,24 +3851,37 @@
 
   var _orbPollTimer = null;
   var _orbPollSeededAudio = false;
+  var _lastPolledOrbState = "";
   function stopOrbPoll() {
     if (_orbPollTimer) {
       clearInterval(_orbPollTimer);
       _orbPollTimer = null;
     }
   }
+  function bindCaptionTouchPause() {
+    var box = document.getElementById("orbAiScrollBox");
+    if (!box || box.__lx04TouchBound) return;
+    box.__lx04TouchBound = true;
+    ["touchstart", "wheel", "pointerdown"].forEach(function (evName) {
+      box.addEventListener(evName, function () {
+        _captionUserPauseUntil = Date.now() + 8000;
+      }, { passive: true });
+    });
+  }
   function startOrbPoll() {
     stopOrbPoll();
+    bindCaptionTouchPause();
     _orbPollTimer = setInterval(async function () {
       try {
         if (!document.body.classList.contains("device-shell")) return;
         if (!(document.body.classList.contains("standby-orb") || /stage=orb|\/orb/.test(location.href))) return;
         var snap = await (window.Lx04WebApp.apiJson ? window.Lx04WebApp.apiJson("/api/orb") : fetch("/api/orb").then(function (r) { return r.json(); }));
-        if (window.Lx04WebApp.setOrbState && snap.orb_state) {
-          // refresh subtitle/captions without bounce spam
-          if (typeof window.renderOrbView === "function") {
-            window.renderOrbView(snap.orb_state || "idle", snap.subtitle || undefined);
-          }
+        var nextState = (snap && snap.orb_state) || "idle";
+        if (window.Lx04WebApp.setOrbState && snap && snap.orb_state) {
+          // Fixed: previously checked window.renderOrbView (undefined inside IIFE), so orb stayed frozen!
+          var enteredNew = nextState !== _lastPolledOrbState;
+          _lastPolledOrbState = nextState;
+          window.Lx04WebApp.setOrbState(nextState, snap.subtitle || undefined, { enteredNew: enteredNew });
         }
         updateDialogCaptionsFromOrb(snap);
         try {
@@ -3655,13 +3905,19 @@
           }
         } catch (eAud) {}
         try {
-          // Left bars must follow real mic/TTS/external levels (waveEngine), never Math.random().
-          var st = (snap && snap.orb_state) || "idle";
-          var w = document.getElementById("orbFallbackWave");
-          if (w) {
-            var active = st === "listening" || st === "speaking" || st === "thinking";
-            w.dataset.waveActive = active ? "true" : "false";
-            if (!active) w.classList.add("is-quiet");
+          // Drive real 5-band PCM spectrum envelope during speaking (or collapse flat when silent).
+          if (nextState === "speaking" && snap && snap.audio_spectrum_url) {
+            if (window.Lx04OrbWave && typeof window.Lx04OrbWave.startSpectrumPlayback === "function") {
+              window.Lx04OrbWave.startSpectrumPlayback(
+                snap.audio_spectrum_url,
+                Number(snap.tts_started_at_ms) || Date.now(),
+                Number(snap.tts_seq) || 0
+              );
+            }
+          } else if (nextState !== "listening" && nextState !== "speaking") {
+            if (window.Lx04OrbWave && typeof window.Lx04OrbWave.resetQuiet === "function") {
+              window.Lx04OrbWave.resetQuiet();
+            }
           }
         } catch (eWave) {}
         if (typeof window.renderHistory === "function" && snap.history) {

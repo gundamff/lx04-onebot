@@ -19,6 +19,7 @@ import android.speech.SpeechRecognizer;
 import android.util.Log;
 import android.webkit.WebView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -79,6 +80,10 @@ public final class WakeSpeechHelper {
 
     private static SpeechRecognizer recognizer;
     private static MediaPlayer activePlayer;
+    private static AudioManager activeAudioManager;
+    private static AudioManager.OnAudioFocusChangeListener activeFocusListener;
+    private static volatile boolean spectrumSyncActive = false;
+    private static Thread spectrumSyncThread = null;
     private static Runnable pendingWatchdog;
     private static volatile boolean activeSession = false;
     private static volatile boolean levelMeterActive = false;
@@ -86,6 +91,10 @@ public final class WakeSpeechHelper {
     private static AudioRecord levelMeterRecord = null;
     private static volatile int sessionSeq = 0;
     private static long lastStartAtMs = 0L;
+
+    public static int currentSessionSeq() {
+        return sessionSeq;
+    }
 
     private WakeSpeechHelper() {}
 
@@ -250,7 +259,29 @@ public final class WakeSpeechHelper {
         if (!safeReply.isEmpty() || !safeUser.isEmpty()) {
             eval(webView, uiHandler, "speaking", safeReply, safeUser);
         }
-        playTtsAudio(mySession, webView, uiHandler, origin, cleanedAudio, safeReply, safeUser);
+        playTtsAudio(mySession, activity, webView, uiHandler, origin, cleanedAudio, safeReply, safeUser);
+    }
+
+    /**
+     * Play host-generated TTS audio_url directly from KioskKeepAliveService without launching
+     * any overlay Activity over PhoneBox (used in PhoneBox Page mode).
+     */
+    public static synchronized void playExternalTtsService(
+            final Context context,
+            final String serviceUrl,
+            final String audioUrl
+    ) {
+        if (audioUrl == null || audioUrl.trim().isEmpty()) {
+            Log.i(TAG, "external_tts_service skipped: empty audioUrl");
+            return;
+        }
+        stop(context);
+        final int mySession = ++sessionSeq;
+        activeSession = true;
+        final String origin = extractOrigin(serviceUrl);
+        final String cleanedAudio = audioUrl.trim();
+        Log.i(TAG, "external_tts start session=" + mySession + " origin=" + origin + " audio=" + cleanedAudio + " host=service");
+        playTtsAudio(mySession, context, null, null, origin, cleanedAudio, "", "");
     }
 
     private static void stopRecognizerLocked() {
@@ -264,7 +295,33 @@ public final class WakeSpeechHelper {
         recognizer = null;
     }
 
+    private static void stopSpectrumSyncLocked() {
+        spectrumSyncActive = false;
+        Thread t = spectrumSyncThread;
+        spectrumSyncThread = null;
+        if (t != null) {
+            try {
+                t.interrupt();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void abandonAudioFocusLocked() {
+        AudioManager am = activeAudioManager;
+        AudioManager.OnAudioFocusChangeListener listener = activeFocusListener;
+        activeAudioManager = null;
+        activeFocusListener = null;
+        if (am != null) {
+            try {
+                am.abandonAudioFocus(listener);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static void stopPlayerLocked() {
+        stopSpectrumSyncLocked();
         try {
             if (activePlayer != null) {
                 try {
@@ -276,6 +333,7 @@ public final class WakeSpeechHelper {
         } catch (Throwable ignored) {
         }
         activePlayer = null;
+        abandonAudioFocusLocked();
     }
 
     public static synchronized void start(
@@ -1105,6 +1163,134 @@ public final class WakeSpeechHelper {
         buf[offset + 1] = (byte) ((v >> 8) & 0xFF);
     }
 
+    private static void updateWaveBands(WebView webView, Handler uiHandler, final float[] bands) {
+        if (webView == null || uiHandler == null || bands == null || bands.length < 5) return;
+        final String jsArr = String.format(
+                Locale.US,
+                "[%.3f,%.3f,%.3f,%.3f,%.3f]",
+                bands[0], bands[1], bands[2], bands[3], bands[4]
+        );
+        uiHandler.post(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{if(window.Lx04OrbWave&&typeof Lx04OrbWave.setExternalBands==='function'){"
+                            + "Lx04OrbWave.setExternalBands(" + jsArr + ");}}catch(e){}})();",
+                    null);
+        });
+    }
+
+    private static void resetWaveQuiet(WebView webView, Handler uiHandler) {
+        if (webView == null || uiHandler == null) return;
+        uiHandler.post(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{if(window.Lx04OrbWave&&typeof Lx04OrbWave.resetQuiet==='function'){"
+                            + "Lx04OrbWave.resetQuiet();}}catch(e){}})();",
+                    null);
+        });
+    }
+
+    private static void postTtsDoneAsync(final String origin, final String audioUrl, final String reason) {
+        if (origin == null || origin.isEmpty()) return;
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(origin + "/api/orb/tts-done");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2000);
+                conn.setReadTimeout(2000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                JSONObject obj = new JSONObject();
+                obj.put("audio_url", audioUrl == null ? "" : audioUrl);
+                obj.put("reason", reason == null ? "tts_done" : reason);
+                byte[] body = obj.toString().getBytes("UTF-8");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body);
+                }
+                conn.getResponseCode();
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "lx04-tts-done").start();
+    }
+
+    private static void startTtsSpectrumSync(
+            final int mySession,
+            final MediaPlayer player,
+            final WebView webView,
+            final Handler uiHandler,
+            final String fullAudioUrl
+    ) {
+        if (webView == null || uiHandler == null || fullAudioUrl == null || !fullAudioUrl.contains("/api/audio/")) {
+            return;
+        }
+        final String spectrumUrl = fullAudioUrl.split("\\?", 2)[0] + "/spectrum";
+        synchronized (WakeSpeechHelper.class) {
+            stopSpectrumSyncLocked();
+            spectrumSyncActive = true;
+            spectrumSyncThread = new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(spectrumUrl);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(2000);
+                    conn.setReadTimeout(3000);
+                    conn.setRequestMethod("GET");
+                    if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                        return;
+                    }
+                    String body = readAll(conn.getInputStream());
+                    JSONObject obj = new JSONObject(body);
+                    int frameMs = Math.max(20, obj.optInt("frame_ms", 50));
+                    JSONArray frames = obj.optJSONArray("frames");
+                    if (frames == null || frames.length() == 0) {
+                        return;
+                    }
+                    float[] bands = new float[5];
+                    while (spectrumSyncActive && mySession == sessionSeq) {
+                        boolean playing;
+                        int posMs;
+                        try {
+                            playing = player.isPlaying();
+                            posMs = playing ? player.getCurrentPosition() : -1;
+                        } catch (Throwable ignored) {
+                            break;
+                        }
+                        if (!playing || posMs < 0) {
+                            break;
+                        }
+                        int idx = posMs / frameMs;
+                        if (idx >= 0 && idx < frames.length()) {
+                            JSONArray row = frames.optJSONArray(idx);
+                            if (row != null && row.length() >= 5) {
+                                for (int i = 0; i < 5; i++) {
+                                    bands[i] = (float) Math.max(0.0, Math.min(1.0, row.optDouble(i, 0.0)));
+                                }
+                                updateWaveBands(webView, uiHandler, bands);
+                            }
+                        }
+                        try {
+                            Thread.sleep(frameMs);
+                        } catch (InterruptedException ie) {
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    if (mySession == sessionSeq) {
+                        resetWaveQuiet(webView, uiHandler);
+                    }
+                }
+            }, "lx04-tts-spectrum-" + mySession);
+            spectrumSyncThread.setDaemon(true);
+            spectrumSyncThread.start();
+        }
+    }
+
     private static void updateWaveLevel(WebView webView, Handler uiHandler, final float lvl) {
         uiHandler.post(() -> {
             if (webView == null) return;
@@ -1222,7 +1408,7 @@ public final class WakeSpeechHelper {
             }
             int code = conn.getResponseCode();
             String resp = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            handleChatHttpResult(mySession, webView, uiHandler, origin, "postAudioChat", code, resp, "");
+            handleChatHttpResult(mySession, activity, webView, uiHandler, origin, "postAudioChat", code, resp, "");
         } catch (Throwable t) {
             if (mySession == sessionSeq) activeSession = false;
             Log.e(TAG, "postAudioChat failed", t);
@@ -1258,7 +1444,7 @@ public final class WakeSpeechHelper {
                 }
                 int code = conn.getResponseCode();
                 String resp = readAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                handleChatHttpResult(mySession, webView, uiHandler, origin, "postChat", code, resp, text);
+                handleChatHttpResult(mySession, activity, webView, uiHandler, origin, "postChat", code, resp, text);
             } catch (Throwable t) {
                 if (mySession == sessionSeq) activeSession = false;
                 Log.e(TAG, "postChat failed", t);
@@ -1271,6 +1457,7 @@ public final class WakeSpeechHelper {
 
     private static void handleChatHttpResult(
             final int mySession,
+            final MainActivity activity,
             final WebView webView,
             final Handler uiHandler,
             final String origin,
@@ -1331,7 +1518,7 @@ public final class WakeSpeechHelper {
 
         eval(webView, uiHandler, "speaking", reply, userText);
         if (!audioUrl.isEmpty()) {
-            playTtsAudio(mySession, webView, uiHandler, origin, audioUrl, reply, userText);
+            playTtsAudio(mySession, activity, webView, uiHandler, origin, audioUrl, reply, userText);
         } else {
             if (mySession == sessionSeq) activeSession = false;
         }
@@ -1339,6 +1526,7 @@ public final class WakeSpeechHelper {
 
     private static void playTtsAudio(
             final int mySession,
+            final Context context,
             final WebView webView,
             final Handler uiHandler,
             final String origin,
@@ -1349,7 +1537,7 @@ public final class WakeSpeechHelper {
         final String fullUrl = audioUrl.startsWith("http://") || audioUrl.startsWith("https://")
                 ? audioUrl
                 : (origin + (audioUrl.startsWith("/") ? audioUrl : ("/" + audioUrl)));
-        if (webView != null) {
+        if (webView != null && uiHandler != null) {
             final String safeAudio = safe(audioUrl);
             uiHandler.post(() -> webView.evaluateJavascript(
                     "window.__lx04LastPlayedAudioUrl='" + safeAudio + "';",
@@ -1362,15 +1550,21 @@ public final class WakeSpeechHelper {
                 stopPlayerLocked();
                 MediaPlayer mp = new MediaPlayer();
                 activePlayer = mp;
+                Context appCtx = context != null
+                        ? context.getApplicationContext()
+                        : (webView != null && webView.getContext() != null ? webView.getContext().getApplicationContext() : null);
                 AudioManager am = null;
                 try {
-                    if (webView != null && webView.getContext() != null) {
-                        am = (AudioManager) webView.getContext().getSystemService(Context.AUDIO_SERVICE);
+                    if (appCtx != null) {
+                        am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                     }
                 } catch (Throwable ignored) {}
                 if (am != null) {
                     try {
-                        am.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+                        AudioManager.OnAudioFocusChangeListener listener = focusChange -> {};
+                        activeAudioManager = am;
+                        activeFocusListener = listener;
+                        am.requestAudioFocus(listener, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
                     } catch (Throwable ignored) {}
                 }
                 mp.setAudioStreamType(AudioManager.STREAM_ALARM);
@@ -1379,6 +1573,7 @@ public final class WakeSpeechHelper {
                     Log.i(TAG, "tts_play start url=" + fullUrl + " stream=ALARM");
                     try {
                         player.start();
+                        startTtsSpectrumSync(mySession, player, webView, uiHandler, fullUrl);
                     } catch (Throwable t) {
                         Log.e(TAG, "tts_play start failed", t);
                     }
@@ -1393,8 +1588,15 @@ public final class WakeSpeechHelper {
                             activeSession = false;
                         }
                     }
-                    if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
-                        eval(webView, uiHandler, "idle", reply, userText);
+                    resetWaveQuiet(webView, uiHandler);
+                    postTtsDoneAsync(origin, audioUrl, "tts_completed");
+                    if (webView != null && uiHandler != null) {
+                        if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
+                            eval(webView, uiHandler, "idle", reply, userText);
+                        }
+                    }
+                    if (context instanceof MainActivity) {
+                        ((MainActivity) context).scheduleAutoStandbyAfterTts(mySession, 1800L);
                     }
                 });
                 mp.setOnErrorListener((player, what, extra) -> {
@@ -1407,8 +1609,15 @@ public final class WakeSpeechHelper {
                             activeSession = false;
                         }
                     }
-                    if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
-                        eval(webView, uiHandler, "idle", reply, userText);
+                    resetWaveQuiet(webView, uiHandler);
+                    postTtsDoneAsync(origin, audioUrl, "tts_error_" + what);
+                    if (webView != null && uiHandler != null) {
+                        if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
+                            eval(webView, uiHandler, "idle", reply, userText);
+                        }
+                    }
+                    if (context instanceof MainActivity) {
+                        ((MainActivity) context).scheduleAutoStandbyAfterTts(mySession, 1800L);
                     }
                     return true;
                 });
@@ -1416,6 +1625,10 @@ public final class WakeSpeechHelper {
             }
         } catch (Throwable t) {
             if (mySession == sessionSeq) activeSession = false;
+            synchronized (WakeSpeechHelper.class) {
+                abandonAudioFocusLocked();
+            }
+            postTtsDoneAsync(origin, audioUrl, "tts_setup_failed");
             Log.e(TAG, "tts_play setup failed url=" + fullUrl, t);
         }
     }

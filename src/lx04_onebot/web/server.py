@@ -9,9 +9,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from lx04_onebot.config import ConfigError
+from lx04_onebot.config import ConfigError, PHONEBOX_RESERVED_PORT
 from lx04_onebot.web.runtime import PreviewRuntime
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -40,9 +40,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LX04-PIN, X-Play-Host-Speaker")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        self._send_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -51,6 +63,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
         self.send_response(status)
+        self._send_cors_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -103,10 +116,20 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        query = parse_qs(parsed.query)
         rt = self.server.runtime
+        req_host = self.headers.get("Host")
 
         if path in {"/", "/orb", "/settings", "/status"}:
             self._serve_file(STATIC_DIR / "index.html", "text/html")
+            return
+
+        if path in {"/phonebox/orb", "/phonebox/orb/"}:
+            self._serve_file(STATIC_DIR / "phonebox-orb.html", "text/html")
+            return
+
+        if path in {"/phonebox/settings", "/phonebox/settings/"}:
+            self._serve_file(STATIC_DIR / "phonebox-settings.html", "text/html")
             return
 
         if path.startswith("/static/"):
@@ -132,6 +155,32 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/status":
             self._send_json(HTTPStatus.OK, rt.get_status_dashboard_data())
+            return
+
+        if path == "/api/phonebox/status":
+            self._send_json(HTTPStatus.OK, rt.get_phonebox_status(request_host=req_host))
+            return
+
+        if path == "/api/phonebox/page-json":
+            override_base = (query.get("base_url") or [""])[0].strip() or None
+            use_url = (query.get("use_url_widget") or ["1"])[0].strip().lower() not in {"0", "false", "no"}
+            self._send_json(
+                HTTPStatus.OK,
+                rt.get_phonebox_page_bundle(
+                    request_host=req_host,
+                    public_base_url=override_base,
+                    use_url_widget=use_url,
+                ),
+            )
+            return
+
+        if path.startswith("/api/audio/") and path.endswith("/spectrum"):
+            raw_part = unquote(path[len("/api/audio/") : -len("/spectrum")]).strip("/")
+            spec = rt.get_audio_spectrum(raw_part)
+            if spec is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Audio spectrum not found"})
+                return
+            self._send_json(HTTPStatus.OK, spec)
             return
 
         if path.startswith("/api/audio/"):
@@ -228,14 +277,66 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     user_text = body.get("caption_user")
                 clear_captions = bool(body.get("clear_captions", False))
                 turn_source = body.get("turn_source")
+                audio_url = body.get("audio_url")
+                tts_started = body.get("tts_started_at_ms")
+                tts_duration = body.get("tts_duration_ms")
+                tts_done = bool(body.get("tts_done", False))
                 snap = rt.set_preview_orb_state(
                     state,
                     subtitle=subtitle if isinstance(subtitle, str) else None,
                     user_text=user_text if isinstance(user_text, str) else None,
                     clear_captions=clear_captions,
                     turn_source=turn_source if isinstance(turn_source, str) else None,
+                    audio_url=audio_url if isinstance(audio_url, str) else None,
+                    tts_started_at_ms=int(tts_started) if isinstance(tts_started, (int, float)) else None,
+                    tts_duration_ms=int(tts_duration) if isinstance(tts_duration, (int, float)) else None,
+                    tts_done=tts_done,
                 )
                 self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path == "/api/orb/tts-done":
+                audio_url = body.get("audio_url")
+                reason = str(body.get("reason", "tts_done") or "tts_done")
+                snap = rt.mark_tts_done(
+                    audio_url=audio_url if isinstance(audio_url, str) else None,
+                    reason=reason,
+                )
+                self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path == "/api/phonebox/config":
+                updated_pb = rt.update_phonebox_config(body)
+                self._send_json(HTTPStatus.OK, {"ok": True, "phonebox": updated_pb})
+                return
+
+            if path == "/api/phonebox/install":
+                req_host = self.headers.get("Host")
+                res = rt.install_phonebox_page(
+                    request_host=req_host,
+                    agent_url=body.get("agent_url") if isinstance(body.get("agent_url"), str) else None,
+                    public_base_url=body.get("public_base_url") if isinstance(body.get("public_base_url"), str) else None,
+                    page_id=body.get("page_id") if isinstance(body.get("page_id"), str) else None,
+                    title=body.get("title") if isinstance(body.get("title"), str) else None,
+                    icon=body.get("icon") if isinstance(body.get("icon"), str) else None,
+                    home_page=body.get("home_page") if isinstance(body.get("home_page"), str) else None,
+                    idle_return_seconds=(
+                        int(body["idle_return_seconds"])
+                        if isinstance(body.get("idle_return_seconds"), (int, float))
+                        else None
+                    ),
+                    use_url_widget=bool(body.get("use_url_widget", True)),
+                    include_admin_page=bool(body.get("include_admin_page", True)),
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/phonebox/goto":
+                page = str(body.get("page", rt.config.phonebox.home_page))
+                countdown = int(body.get("countdown", 0))
+                agent_url = body.get("agent_url") if isinstance(body.get("agent_url"), str) else None
+                res = rt.phonebox_goto(page, countdown=countdown, agent_url=agent_url)
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/chat":
@@ -295,9 +396,16 @@ def run_web_server(
     server = create_web_server(runtime, host=host, port=port)
     actual_host, actual_port = server.server_address
     base = f"http://{actual_host}:{actual_port}"
-    print(f"lx04-onebot 本地 Web 预览与统一设置服务已启动：{base}")
-    print(f"  - 表情球 & 文字->OneBot->TTS 实时试跑 : {base}/orb")
-    print(f"  - 基础设置（与音箱同套页面）           : {base}/settings")
+    print(f"lx04-onebot 本地 Web 预览与管理服务已启动：{base}")
+    if actual_port == PHONEBOX_RESERVED_PORT:
+        print(
+            f"  [警告] 端口 {PHONEBOX_RESERVED_PORT} 通常由官方 PhoneBox 电脑管理页占用，"
+            "建议改用 --port 8875 避免冲突！"
+        )
+    print(f"  - PhoneBox 表情球页面（音箱侧）         : {base}/phonebox/orb")
+    print(f"  - PhoneBox 电脑管理页配置面板           : {base}/phonebox/settings")
+    print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
+    print(f"  - 电脑端基础设置（两个下拉）            : {base}/settings")
     print(f"  - 额度与编码状态看板（额外能力预览）    : {base}/status")
     print("按 Ctrl+C 停止服务。")
     try:
