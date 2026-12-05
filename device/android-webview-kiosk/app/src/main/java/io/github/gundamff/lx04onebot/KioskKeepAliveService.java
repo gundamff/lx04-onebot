@@ -46,6 +46,10 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_ACTIVITY_BACKGROUND = "io.github.gundamff.lx04onebot.ACTION_ACTIVITY_BACKGROUND";
     public static final String ACTION_HEARTBEAT = "io.github.gundamff.lx04onebot.ACTION_HEARTBEAT";
     public static final String ACTION_RETURN_TO_ORB = MainActivity.ACTION_RETURN_TO_ORB;
+    public static final String ACTION_SHOW_CONVERSATION_OVERLAY =
+            "io.github.gundamff.lx04onebot.action.SHOW_CONVERSATION_OVERLAY";
+    public static final String ACTION_HIDE_CONVERSATION_OVERLAY =
+            "io.github.gundamff.lx04onebot.action.HIDE_CONVERSATION_OVERLAY";
 
     private static final String REOPEN_PACKAGE = "io.github.gundamff.lx04onebot.reopen";
     private static final String REOPEN_RECEIVER = "io.github.gundamff.lx04onebot.reopen.WatchdogReceiver";
@@ -61,6 +65,7 @@ public class KioskKeepAliveService extends Service {
     private View overlayBubble;
     private WindowManager.LayoutParams overlayLayoutParams;
     private boolean mainFocused = false;
+    private ConversationOverlayHelper conversationOverlay;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -98,6 +103,7 @@ public class KioskKeepAliveService extends Service {
     public void onCreate() {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        conversationOverlay = new ConversationOverlayHelper(this);
         promoteToForeground();
         handler.post(heartbeatTask);
     }
@@ -176,9 +182,28 @@ public class KioskKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
-        if (ACTION_RETURN_TO_ORB.equals(action)) {
+        if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
             hideReopenBubble();
+            if (conversationOverlay != null) {
+                conversationOverlay.show();
+            }
+            try {
+                startActivity(buildReturnToOrbIntent());
+            } catch (Exception ignored) {
+            }
+        } else if (ACTION_HIDE_CONVERSATION_OVERLAY.equals(action)) {
+            if (conversationOverlay != null) {
+                conversationOverlay.hide();
+            }
+            hideReopenBubble();
+            stopOverlayAssertLoop();
+        } else if (ACTION_RETURN_TO_ORB.equals(action)) {
+            stopOverlayAssertLoop();
+            hideReopenBubble();
+            if (conversationOverlay != null) {
+                conversationOverlay.show();
+            }
             try {
                 startActivity(buildReturnToOrbIntent());
             } catch (Exception ignored) {
@@ -245,91 +270,8 @@ public class KioskKeepAliveService extends Service {
     }
 
     private void ensureReopenBubbleVisible() {
-        if (mainFocused || windowManager == null) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            hideReopenBubble();
-            return;
-        }
-
-        // Verify existing view is genuinely attached and accepted by WindowManager.
-        // Never skip solely because overlayBubble != null: OEM layers can tear down the window
-        // while leaving a stale local View reference.
-        if (overlayBubble != null) {
-            if (isViewAttached(overlayBubble) && overlayLayoutParams != null) {
-                try {
-                    windowManager.updateViewLayout(overlayBubble, overlayLayoutParams);
-                    return;
-                } catch (Exception ignored) {
-                    // Window token invalidated; recreate below.
-                }
-            }
-            hideReopenBubble();
-        }
-
-        try {
-            final TextView pill = new TextView(this);
-            pill.setText(R.string.reopen_bubble_label);
-            pill.setTextColor(Color.parseColor("#E0F2FE"));
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            pill.setGravity(Gravity.CENTER);
-            pill.setBackgroundResource(R.drawable.bg_reopen_bubble);
-            int padH = dpToPx(12);
-            int padV = dpToPx(6);
-            pill.setPadding(padH, padV, padH, padV);
-            pill.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override
-                public void onViewAttachedToWindow(View v) {
-                    // Attached cleanly.
-                }
-
-                @Override
-                public void onViewDetachedFromWindow(View v) {
-                    if (overlayBubble == v) {
-                        overlayBubble = null;
-                        overlayLayoutParams = null;
-                    }
-                }
-            });
-            pill.setOnClickListener(v -> {
-                hideReopenBubble();
-                try {
-                    startActivity(buildMainLaunchIntent());
-                } catch (Exception ignored) {
-                    // Ignored if restricted by OEM window policy.
-                }
-                // If MainActivity fails to focus (e.g. OEM restriction), re-assert the bubble quickly.
-                handler.postDelayed(() -> {
-                    if (!mainFocused) {
-                        ensureReopenBubbleVisible();
-                    }
-                }, 1500L);
-            });
-
-            int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    overlayType,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-            );
-            lp.gravity = Gravity.TOP | Gravity.END;
-            lp.x = dpToPx(10);
-            lp.y = dpToPx(12);
-
-            windowManager.addView(pill, lp);
-            overlayBubble = pill;
-            overlayLayoutParams = lp;
-        } catch (Exception ignored) {
-            overlayBubble = null;
-            overlayLayoutParams = null;
-        }
+        // BUBBLE_DISABLED_FOR_PHONEBOX: PhoneBox is standby; never show 老爱桌面 pill.
+        hideReopenBubble();
     }
 
     private void hideReopenBubble() {
