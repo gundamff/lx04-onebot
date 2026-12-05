@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -199,7 +200,19 @@ public class MainActivity extends Activity {
             initialLoadUrl = withStageQuery(initialLoadUrl, "cards");
         }
 
+        boolean prewarmOnly = launchIntent != null && launchIntent.getBooleanExtra("prewarm", false);
+        if (prewarmOnly && launchIntent != null) {
+            launchIntent.removeExtra("prewarm");
+            setIntent(launchIntent);
+        }
+
         loadUrlIntoWebView(initialLoadUrl);
+        if (wantOrb && !prewarmOnly) {
+            Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate wantOrb -> WakeSpeechHelper.start");
+            WakeSpeechHelper.start(this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
+        } else if (wantOrb) {
+            Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate prewarm=true -> skip WakeSpeechHelper");
+        }
         if (launchPhoneBoxNow) {
             if (!startPhoneBoxStandby()) {
                 Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
@@ -799,7 +812,10 @@ public class MainActivity extends Activity {
                 }
             } catch (Throwable ignored) {}
             if (!prewarmOnly) {
-                WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, readPersistedServiceUrl());
+                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi -> WakeSpeechHelper.start");
+                WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
+            } else {
+                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
             }
         });
         return true;
@@ -1103,6 +1119,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        WakeSpeechHelper.stop(this);
         uiHandler.removeCallbacksAndMessages(null);
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot import __version__
+from lx04_onebot.asr import transcribe_wav_bytes
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
     AppConfig,
@@ -34,6 +35,7 @@ from lx04_onebot.models import (
 )
 from lx04_onebot.onebot import (
     AgentGateway,
+    OneBotReverseWSClient,
     create_onebot_gateway,
     test_onebot_connectivity,
 )
@@ -258,6 +260,11 @@ class PreviewRuntime:
         self.plugins_dir = Path(plugins_dir)
 
         self._lock = threading.RLock()
+        self._turn_lock = threading.Lock()
+        self._ws_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_thread: threading.Thread | None = None
+        self._persistent_reverse_ws: OneBotReverseWSClient | None = None
+        self._persistent_reverse_ws_key: tuple[Any, ...] | None = None
         self._logs: deque[dict[str, str]] = deque(maxlen=200)
         self._history: deque[dict[str, Any]] = deque(maxlen=30)
         self._orb_state: OrbDisplayState = OrbDisplayState.IDLE
@@ -273,6 +280,91 @@ class PreviewRuntime:
 
         self.config: AppConfig = self._load_initial_config()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
+
+    def _ensure_ws_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._ws_loop is not None and not self._ws_loop.is_closed():
+                return self._ws_loop
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
+
+            def _runner() -> None:
+                asyncio.set_event_loop(loop)
+                ready.set()
+                loop.run_forever()
+
+            thread = threading.Thread(target=_runner, name="lx04-onebot-ws-loop", daemon=True)
+            thread.start()
+            ready.wait(timeout=5.0)
+            self._ws_loop = loop
+            self._ws_thread = thread
+            return loop
+
+    def _run_on_ws_loop(self, coro: Any, *, timeout: float | None = None) -> Any:
+        loop = self._ensure_ws_loop()
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result(timeout=timeout)
+
+    @staticmethod
+    def _reverse_ws_key(cfg: AppConfig) -> tuple[Any, ...]:
+        ob = cfg.onebot
+        return (
+            ob.reverse_ws_url or f"ws://{ob.host}:{ob.port}/ws",
+            ob.self_id,
+            ob.user_id,
+            ob.message_type,
+            ob.group_id,
+            ob.access_token_env,
+            ob.heartbeat_interval_seconds,
+            ob.auto_reconnect,
+        )
+
+    async def _get_persistent_reverse_ws_async(self, cfg: AppConfig) -> OneBotReverseWSClient:
+        key = self._reverse_ws_key(cfg)
+        if self._persistent_reverse_ws is not None and self._persistent_reverse_ws_key != key:
+            old = self._persistent_reverse_ws
+            self._persistent_reverse_ws = None
+            self._persistent_reverse_ws_key = None
+            try:
+                await old.stop()
+            except Exception:
+                pass
+        if self._persistent_reverse_ws is None:
+            self._persistent_reverse_ws = OneBotReverseWSClient(cfg.onebot)
+            self._persistent_reverse_ws_key = key
+        return self._persistent_reverse_ws
+
+    def _reset_persistent_reverse_ws(self) -> None:
+        with self._lock:
+            client = self._persistent_reverse_ws
+            loop = self._ws_loop
+            self._persistent_reverse_ws = None
+            self._persistent_reverse_ws_key = None
+        if client is not None and loop is not None and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(client.stop(), loop).result(timeout=3.0)
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Cleanly close any persistent OneBot WS connection and background event loop."""
+        self._reset_persistent_reverse_ws()
+        with self._lock:
+            loop = self._ws_loop
+            thread = self._ws_thread
+            self._ws_loop = None
+            self._ws_thread = None
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2.0)
+            try:
+                loop.close()
+            except Exception:
+                pass
 
     def _load_initial_config(self) -> AppConfig:
         if self.local_config_path.is_file():
@@ -518,6 +610,7 @@ class PreviewRuntime:
                 save_local_secrets(secret_updates, secrets_file=self.secrets_path)
 
             self.config = new_cfg
+            self._reset_persistent_reverse_ws()
             self._log(
                 "INFO",
                 f"基础设置已保存至 {self.local_config_path}（对话模式={new_cfg.conversation.mode}, "
@@ -536,6 +629,7 @@ class PreviewRuntime:
             )
             save_config_toml(default_cfg, self.local_config_path)
             self.config = default_cfg
+            self._reset_persistent_reverse_ws()
             self._log("WARN", "已将基础设置恢复为默认模板值（未改动仓库示例文件）")
             return self.get_basic_settings_payload()
 
@@ -577,6 +671,31 @@ class PreviewRuntime:
                     ),
                     "checked_at": _now_iso(),
                 }
+        elif cfg.onebot.mode == "reverse_ws":
+            url = cfg.onebot.reverse_ws_url or f"ws://{cfg.onebot.host}:{cfg.onebot.port}/ws"
+
+            async def _check_persistent() -> dict[str, Any]:
+                client = await self._get_persistent_reverse_ws_async(cfg)
+                try:
+                    await asyncio.wait_for(client.ensure_connected(), timeout=5.0)
+                    return {
+                        "ok": True,
+                        "mode": "reverse_ws",
+                        "endpoint": url,
+                        "connect_count": client.connect_count,
+                        "detail": f"已建立并复用单一 OneBot v11 反向 WebSocket 长连接：{url}",
+                    }
+                except Exception as exc:
+                    detail = str(exc) or exc.__class__.__name__
+                    return {
+                        "ok": False,
+                        "mode": "reverse_ws",
+                        "endpoint": url,
+                        "detail": f"无法连接反向 WebSocket ({url})：{detail}",
+                    }
+
+            res = self._run_on_ws_loop(_check_persistent())
+            result = {**res, "checked_at": _now_iso()}
         else:
             res = asyncio.run(test_onebot_connectivity(cfg.onebot))
             result = {**res, "checked_at": _now_iso()}
@@ -648,41 +767,72 @@ class PreviewRuntime:
         if play_on_host_speaker is not None:
             tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
 
-        async def _execute() -> TurnRecord | None:
-            gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
-            tts = create_tts_provider(tts_cfg)
-            bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
+        def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
+            with self._lock:
+                self._orb_state = o_state
+                if sub:
+                    self._subtitle = sub
 
-            def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
-                with self._lock:
-                    self._orb_state = o_state
-                    if sub:
-                        self._subtitle = sub
-
-            pipeline = TurnBasedPipeline(
-                pipeline_config=cfg.pipeline,
-                onebot_config=cfg.onebot,
-                gateway=gateway,
-                tts=tts,
-                bridge=bridge,
-                bridge_config=cfg.daily_management_bridge,
-                conversation_config=cfg.conversation,
-                on_state_change=_on_state,
-            )
-            await gateway.start()
-            try:
-                if simulate_arbitration_lost:
-                    await pipeline.handle_event(
-                        DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
+        with self._turn_lock:
+            if cfg.onebot.mode == "reverse_ws":
+                async def _execute_persistent() -> TurnRecord | None:
+                    gateway = await self._get_persistent_reverse_ws_async(cfg)
+                    prev_connects = gateway.connect_count
+                    await gateway.ensure_connected()
+                    # Give AstrBot/aiocqhttp a short beat to register a brand-new WS session.
+                    if gateway.connect_count != prev_connects:
+                        await asyncio.sleep(0.15)
+                    tts = create_tts_provider(tts_cfg)
+                    bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
+                    pipeline = TurnBasedPipeline(
+                        pipeline_config=cfg.pipeline,
+                        onebot_config=cfg.onebot,
+                        gateway=gateway,
+                        tts=tts,
+                        bridge=bridge,
+                        bridge_config=cfg.daily_management_bridge,
+                        conversation_config=cfg.conversation,
+                        on_state_change=_on_state,
                     )
-                    return await pipeline.handle_event(
-                        DeviceEvent(DeviceEventType.ASR_FINAL, cfg.device.device_id, text=cleaned)
-                    )
-                return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
-            finally:
-                await gateway.stop()
+                    if simulate_arbitration_lost:
+                        await pipeline.handle_event(
+                            DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
+                        )
+                        return await pipeline.handle_event(
+                            DeviceEvent(DeviceEventType.ASR_FINAL, cfg.device.device_id, text=cleaned)
+                        )
+                    return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
 
-        record = asyncio.run(_execute())
+                record = self._run_on_ws_loop(_execute_persistent())
+            else:
+                async def _execute() -> TurnRecord | None:
+                    gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
+                    tts = create_tts_provider(tts_cfg)
+                    bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
+                    pipeline = TurnBasedPipeline(
+                        pipeline_config=cfg.pipeline,
+                        onebot_config=cfg.onebot,
+                        gateway=gateway,
+                        tts=tts,
+                        bridge=bridge,
+                        bridge_config=cfg.daily_management_bridge,
+                        conversation_config=cfg.conversation,
+                        on_state_change=_on_state,
+                    )
+                    await gateway.start()
+                    try:
+                        if simulate_arbitration_lost:
+                            await pipeline.handle_event(
+                                DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
+                            )
+                            return await pipeline.handle_event(
+                                DeviceEvent(DeviceEventType.ASR_FINAL, cfg.device.device_id, text=cleaned)
+                            )
+                        return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
+                    finally:
+                        await gateway.stop()
+
+                record = asyncio.run(_execute())
         if record is None:
             self._log("INFO", f"[未获选/已忽略] {cleaned}")
             return {
@@ -723,6 +873,45 @@ class PreviewRuntime:
             f"[OneBot->TTS 完成] source={record.reply_source}, tts={record.tts_provider}, audio={audio_url or 'none'}",
         )
         return item
+
+    def run_audio_turn(
+        self,
+        wav_bytes: bytes,
+        *,
+        play_on_host_speaker: bool | None = None,
+    ) -> dict[str, Any]:
+        """Transcribe uploaded PCM WAV audio via host STT and execute a normal chat turn."""
+        self.set_preview_orb_state("thinking", "正在识别语音…")
+        stt = transcribe_wav_bytes(wav_bytes)
+        recognized = stt.text.strip()
+        self._log(
+            "INFO",
+            f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} text={recognized!r}",
+        )
+        if not recognized:
+            self.set_preview_orb_state("idle", "没听清，请再说一次")
+            return {
+                "time": _now_iso(),
+                "handled": False,
+                "conversation_mode": self.config.conversation.mode,
+                "user_text": "",
+                "reply_text": "没听清，请再说一次",
+                "reply_source": "stt_empty",
+                "spoken": False,
+                "audio_path": None,
+                "audio_url": None,
+                "tts_provider": "",
+                "tts_detail": "",
+                "stt_provider": stt.provider,
+                "stt_ms": stt.elapsed_ms,
+                "orb_state": OrbDisplayState.IDLE.value,
+            }
+
+        self.set_preview_orb_state("thinking", recognized)
+        res = self.run_text_turn(recognized, play_on_host_speaker=play_on_host_speaker)
+        res["stt_provider"] = stt.provider
+        res["stt_ms"] = stt.elapsed_ms
+        return res
 
     def _submit_realtime_text_turn(
         self,

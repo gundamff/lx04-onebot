@@ -150,7 +150,10 @@ async def connect_stdlib_ws(
     if parsed.query:
         path = f"{path}?{parsed.query}"
 
-    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(f"WebSocket TCP connect timed out after {timeout:.1f}s ({url})") from exc
     sec_key = base64.b64encode(os.urandom(16)).decode("ascii")
     req_lines = [
         f"GET {path} HTTP/1.1",
@@ -168,9 +171,13 @@ async def connect_stdlib_ws(
     writer.write("\r\n".join(req_lines).encode("utf-8"))
     await writer.drain()
 
-    status_line = (await asyncio.wait_for(reader.readline(), timeout=timeout)).decode(
-        "latin-1", errors="replace"
-    ).strip()
+    try:
+        status_line = (await asyncio.wait_for(reader.readline(), timeout=timeout)).decode(
+            "latin-1", errors="replace"
+        ).strip()
+    except asyncio.TimeoutError as exc:
+        writer.close()
+        raise TimeoutError(f"WebSocket handshake response timed out after {timeout:.1f}s ({url})") from exc
     # Hypercorn/h11 may reply "HTTP/1.1 101" with no reason phrase.
     status_parts = status_line.split()
     if len(status_parts) < 2 or status_parts[1] != "101":
@@ -179,7 +186,11 @@ async def connect_stdlib_ws(
 
     resp_headers: dict[str, str] = {}
     while True:
-        line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            writer.close()
+            raise TimeoutError(f"WebSocket handshake headers timed out after {timeout:.1f}s ({url})") from exc
         if line in {b"\r\n", b"\n", b""}:
             break
         decoded = line.decode("latin-1", errors="replace").strip()

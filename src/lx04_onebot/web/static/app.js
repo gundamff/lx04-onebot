@@ -3560,6 +3560,7 @@
   window.Lx04WebApp.updateDialogCaptionsFromOrb = updateDialogCaptionsFromOrb;
 
   var _orbPollTimer = null;
+  var _orbPollSeededAudio = false;
   function stopOrbPoll() {
     if (_orbPollTimer) {
       clearInterval(_orbPollTimer);
@@ -3580,6 +3581,22 @@
           }
         }
         updateDialogCaptionsFromOrb(snap);
+        try {
+          var latestAudio = (snap && snap.last_audio_url) || "";
+          if (!_orbPollSeededAudio) {
+            _orbPollSeededAudio = true;
+            if (latestAudio && !window.__lx04LastPlayedAudioUrl) {
+              window.__lx04LastPlayedAudioUrl = latestAudio;
+            }
+          } else if (latestAudio && latestAudio !== window.__lx04LastPlayedAudioUrl) {
+            window.__lx04LastPlayedAudioUrl = latestAudio;
+            var audioEl = document.getElementById("turnAudioPlayer");
+            if (audioEl) {
+              audioEl.src = latestAudio + "?t=" + Date.now();
+              audioEl.play().catch(function () {});
+            }
+          }
+        } catch (eAud) {}
         try {
           var st = (snap && snap.orb_state) || "idle";
           var w = document.getElementById("orbFallbackWave");

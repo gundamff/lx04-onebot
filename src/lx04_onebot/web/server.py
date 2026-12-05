@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 from http import HTTPStatus
@@ -56,13 +57,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json_body(self) -> dict[str, Any]:
+    def _read_raw_body(self, *, max_bytes: int = 6 * 1024 * 1024) -> bytes:
         raw_len = int(self.headers.get("Content-Length", "0") or "0")
         if raw_len <= 0:
+            return b""
+        if raw_len > max_bytes:
+            raise ValueError(f"请求体过大（上限 {max_bytes // (1024 * 1024)}MB）。")
+        return self.rfile.read(raw_len)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw = self._read_raw_body(max_bytes=2 * 1024 * 1024)
+        if not raw:
             return {}
-        if raw_len > 2 * 1024 * 1024:
-            raise ValueError("请求体过大（上限 2MB）。")
-        raw = self.rfile.read(raw_len)
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise ValueError("JSON 请求体必须是对象。")
@@ -145,6 +151,43 @@ class _RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         rt = self.server.runtime
 
+        if path == "/api/asr/chat":
+            try:
+                content_type = (self.headers.get("Content-Type") or "").lower()
+                play_host: bool | None = None
+                play_hdr = (self.headers.get("X-Play-Host-Speaker") or "").strip().lower()
+                if play_hdr in {"true", "1", "yes"}:
+                    play_host = True
+                elif play_hdr in {"false", "0", "no"}:
+                    play_host = False
+
+                if "application/json" in content_type:
+                    body = self._read_json_body()
+                    b64 = str(body.get("audio_base64", "")).strip()
+                    if not b64:
+                        raise ValueError("缺少 audio_base64 字段。")
+                    wav_bytes = base64.b64decode(b64)
+                    if isinstance(body.get("play_on_host_speaker"), bool):
+                        play_host = body["play_on_host_speaker"]
+                else:
+                    wav_bytes = self._read_raw_body(max_bytes=6 * 1024 * 1024)
+
+                res = rt.run_audio_turn(wav_bytes, play_on_host_speaker=play_host)
+                self._send_json(HTTPStatus.OK, res)
+            except (ConfigError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc) or repr(exc)})
+            except TimeoutError as exc:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {
+                        "error": str(exc)
+                        or "OneBot/AstrBot 回复超时（TimeoutError）。请确认 AstrBot 反向 WS 在线且未卡住。"
+                    },
+                )
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
+            return
+
         try:
             body = self._read_json_body()
         except Exception as exc:
@@ -210,7 +253,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
         except TimeoutError as exc:
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": "OneBot/AstrBot 回复超时（TimeoutError）。请确认 AstrBot 反向 WS 在线且未卡住。"},
+                {
+                    "error": str(exc)
+                    or "OneBot/AstrBot 回复超时（TimeoutError）。请确认 AstrBot 反向 WS 在线且未卡住。"
+                },
             )
         except Exception as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
@@ -249,3 +295,4 @@ def run_web_server(
         print("\n正在关闭服务...")
     finally:
         server.server_close()
+        runtime.close()

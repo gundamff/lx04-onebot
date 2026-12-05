@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
@@ -77,16 +78,27 @@ class OneBotReverseWSClient(AgentGateway):
         self._ws: WebSocketTransport | None = None
         self._recv_task: asyncio.Task[None] | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
+        self._connect_lock = asyncio.Lock()
         self._ask_lock = asyncio.Lock()
         self._pending_reply: asyncio.Future[AgentReply] | None = None
-        self._message_seq = 0
+        self._message_seq = int(time.time() * 1000) & 0x3FFFFFFF
         self._reply_seq = 100000
         self._running = False
+        self._started_once = False
         self._last_error: str = ""
+        self._connect_count = 0
 
     @property
     def is_connected(self) -> bool:
-        return self._running and self._ws is not None
+        return (
+            self._running
+            and self._ws is not None
+            and (self._recv_task is None or not self._recv_task.done())
+        )
+
+    @property
+    def connect_count(self) -> int:
+        return self._connect_count
 
     @property
     def last_error(self) -> str:
@@ -105,38 +117,17 @@ class OneBotReverseWSClient(AgentGateway):
             return self._config.reverse_ws_url
         return f"ws://{self._config.host}:{self._config.port}/ws"
 
-    async def start(self) -> None:
-        if self._running:
-            return
-
-        url = self._resolved_url()
-        if "<" in url and ">" in url:
-            raise ValueError(
-                f"onebot.reverse_ws_url still contains a placeholder: {url!r}. "
-                "Set your actual LAN AstrBot Reverse WebSocket URL in config.local.toml."
-            )
-
-        headers = build_reverse_ws_headers(self._config)
-        self._ws = await self._transport_factory(url, headers)
-        self._running = True
-        self._last_error = ""
-
-        await self._send_json(build_lifecycle_connect_event(self._config.self_id))
-        self._recv_task = asyncio.create_task(self._recv_loop(), name="onebot-recv")
-        if self._config.heartbeat_interval_seconds > 0:
-            self._heartbeat_task = asyncio.create_task(
-                self._heartbeat_loop(),
-                name="onebot-heartbeat",
-            )
-
-    async def stop(self) -> None:
+    async def _teardown_transport(self) -> None:
         self._running = False
+        current_task = asyncio.current_task()
         for task in (self._heartbeat_task, self._recv_task):
-            if task and not task.done():
+            if task and task is not current_task and not task.done():
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
+                    pass
+                except Exception:
                     pass
         self._heartbeat_task = None
         self._recv_task = None
@@ -145,56 +136,182 @@ class OneBotReverseWSClient(AgentGateway):
             self._pending_reply.cancel()
         self._pending_reply = None
 
-        if self._ws is not None:
-            await self._ws.close()
-            self._ws = None
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    async def _connect_locked(self) -> None:
+        url = self._resolved_url()
+        if "<" in url and ">" in url:
+            raise ValueError(
+                f"onebot.reverse_ws_url still contains a placeholder: {url!r}. "
+                "Set your actual LAN AstrBot Reverse WebSocket URL in config.local.toml."
+            )
+
+        await self._teardown_transport()
+        headers = build_reverse_ws_headers(self._config)
+        self._ws = await self._transport_factory(url, headers)
+        self._running = True
+        self._started_once = True
+        self._last_error = ""
+        self._connect_count += 1
+
+        await self._send_json(build_lifecycle_connect_event(self._config.self_id))
+        self._recv_task = asyncio.create_task(self._recv_loop(), name="onebot-recv")
+        if self._config.heartbeat_interval_seconds > 0:
+            self._heartbeat_task = asyncio.create_task(
+                self._heartbeat_loop(),
+                name="onebot-heartbeat",
+            )
+        logger.info(
+            "OneBot reverse WS connected (#%d) -> %s (self_id=%s)",
+            self._connect_count,
+            url,
+            self._config.self_id,
+        )
+
+    async def start(self) -> None:
+        async with self._connect_lock:
+            if self.is_connected:
+                return
+            await self._connect_locked()
+
+    async def ensure_connected(self) -> None:
+        """Ensure a single healthy reverse-WS connection is open."""
+        async with self._connect_lock:
+            if self.is_connected:
+                return
+            await self._connect_locked()
+
+    async def reconnect(self) -> None:
+        """Force-close any existing socket and open a fresh reverse-WS connection."""
+        async with self._connect_lock:
+            logger.info("OneBot reverse WS reconnecting -> %s", self._resolved_url())
+            await self._connect_locked()
+
+    async def stop(self) -> None:
+        async with self._connect_lock:
+            await self._teardown_transport()
 
     async def ask(self, transcript: AsrTranscript, timeout_seconds: float) -> AgentReply:
-        if not self._running or self._ws is None:
+        if not self._started_once and not self.is_connected:
             raise RuntimeError("OneBotReverseWSClient must be started before calling ask().")
 
         async with self._ask_lock:
+            if not self.is_connected:
+                if self._config.auto_reconnect:
+                    await self.ensure_connected()
+                else:
+                    raise ConnectionError(
+                        f"OneBot 反向 WS 未连接（url={self._resolved_url()}，last_error={self._last_error or 'disconnected'}）"
+                    )
+
             loop = asyncio.get_running_loop()
-            self._pending_reply = loop.create_future()
             event = build_message_event(
                 self._config,
                 text=transcript.text,
                 message_id=self._next_message_id(),
             )
-            await self._send_json(event)
+
+            # Send with one transparent reconnect retry if the idle TCP socket went stale.
+            for attempt in range(2):
+                self._pending_reply = loop.create_future()
+                try:
+                    await self._send_json(event)
+                    break
+                except Exception as exc:
+                    self._pending_reply = None
+                    detail = str(exc) or exc.__class__.__name__
+                    self._last_error = detail
+                    if attempt == 0 and self._config.auto_reconnect:
+                        logger.warning(
+                            "OneBot reverse WS send failed (%s); reconnecting and retrying once.",
+                            detail,
+                        )
+                        await self.reconnect()
+                        event = build_message_event(
+                            self._config,
+                            text=transcript.text,
+                            message_id=self._next_message_id(),
+                        )
+                        continue
+                    raise ConnectionError(
+                        f"OneBot 反向 WS 发送消息失败（{detail}，url={self._resolved_url()}）"
+                    ) from exc
+
+            assert self._pending_reply is not None
             try:
                 return await asyncio.wait_for(self._pending_reply, timeout=timeout_seconds)
+            except asyncio.TimeoutError as exc:
+                self._pending_reply = None
+                self._last_error = f"TimeoutError({timeout_seconds:.1f}s)"
+                logger.warning(
+                    "OneBot reverse WS ask timed out after %.1fs (url=%s); forcing reconnect.",
+                    timeout_seconds,
+                    self._resolved_url(),
+                )
+                reconnect_note = ""
+                try:
+                    await self.reconnect()
+                    reconnect_note = "（已自动重连以恢复后续对话）"
+                except Exception as re_exc:
+                    re_detail = str(re_exc) or re_exc.__class__.__name__
+                    reconnect_note = f"（自动重连失败：{re_detail}）"
+                    logger.warning("Reconnect after TimeoutError failed: %s", re_detail)
+                raise TimeoutError(
+                    f"OneBot/AstrBot 回复超时（{timeout_seconds:.1f}s，url={self._resolved_url()}）{reconnect_note}"
+                ) from exc
             finally:
                 self._pending_reply = None
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        if self._ws is None:
-            raise RuntimeError("WebSocket transport is not connected.")
-        await self._ws.send(json.dumps(payload, ensure_ascii=False))
+        ws = self._ws
+        if ws is None:
+            raise ConnectionError("WebSocket transport is not connected.")
+        await ws.send(json.dumps(payload, ensure_ascii=False))
 
     async def _heartbeat_loop(self) -> None:
         interval_s = self._config.heartbeat_interval_seconds
         interval_ms = int(interval_s * 1000)
         while self._running:
             await asyncio.sleep(interval_s)
-            if not self._running:
+            if not self._running or self._ws is None:
                 break
-            await self._send_json(build_heartbeat_event(self._config.self_id, interval_ms))
-
-    async def _recv_loop(self) -> None:
-        assert self._ws is not None
-        while self._running:
             try:
-                raw = await self._ws.recv()
+                await self._send_json(build_heartbeat_event(self._config.self_id, interval_ms))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._last_error = str(exc)
-                logger.warning("OneBot receive loop stopped: %s", exc)
-                if self._pending_reply and not self._pending_reply.done():
-                    self._pending_reply.set_exception(ConnectionError(str(exc)))
-                self._ws = None
+                detail = str(exc) or exc.__class__.__name__
+                self._last_error = detail
+                logger.warning("OneBot heartbeat send failed (%s); marking connection closed.", detail)
                 self._running = False
+                break
+
+    async def _recv_loop(self) -> None:
+        ws = self._ws
+        if ws is None:
+            return
+        while self._running and self._ws is ws:
+            try:
+                raw = await ws.recv()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                detail = str(exc) or exc.__class__.__name__
+                self._last_error = detail
+                logger.warning("OneBot receive loop stopped: %s", detail)
+                if self._pending_reply and not self._pending_reply.done():
+                    self._pending_reply.set_exception(
+                        ConnectionError(f"OneBot 反向 WS 连接中断：{detail}")
+                    )
+                if self._ws is ws:
+                    self._ws = None
+                    self._running = False
                 break
 
             try:
@@ -208,7 +325,13 @@ class OneBotReverseWSClient(AgentGateway):
 
             req = parse_api_request(decoded)
             if req is not None:
-                await self._handle_api_request(req)
+                try:
+                    await self._handle_api_request(req)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    detail = str(exc) or exc.__class__.__name__
+                    logger.warning("Failed handling OneBot API action %s: %s", req.action, detail)
 
     async def _handle_api_request(self, req: OneBotApiRequest) -> None:
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:
