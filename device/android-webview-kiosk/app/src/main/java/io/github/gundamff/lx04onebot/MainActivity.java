@@ -170,17 +170,24 @@ public class MainActivity extends Activity {
         String initialAction = launchIntent != null ? launchIntent.getAction() : null;
         String initialStage = launchIntent != null ? launchIntent.getStringExtra(EXTRA_STAGE) : null;
         String initialLoadUrl = withDeviceQuery(savedServiceUrl);
+        boolean wantOrb = ACTION_RETURN_TO_ORB.equals(initialAction) || "orb".equalsIgnoreCase(initialStage);
+        boolean wantSettings = "settings".equalsIgnoreCase(initialStage);
+        // Default idle path (null/cards/phonebox) launches official PhoneBox standby when installed.
         boolean launchPhoneBoxNow = ACTION_START_PHONEBOX_STANDBY.equals(initialAction)
-                || "phonebox".equalsIgnoreCase(initialStage);
-        if (ACTION_RETURN_TO_ORB.equals(initialAction) || "orb".equalsIgnoreCase(initialStage)) {
+                || "phonebox".equalsIgnoreCase(initialStage)
+                || "cards".equalsIgnoreCase(initialStage)
+                || (initialStage == null || initialStage.trim().isEmpty());
+        if (wantOrb) {
             inPhoneBoxStandby = false;
             phoneBoxLaunchedAtMs = 0L;
+            launchPhoneBoxNow = false;
             initialLoadUrl = withStageQuery(initialLoadUrl, "orb");
-        } else if ("settings".equalsIgnoreCase(initialStage)) {
+        } else if (wantSettings) {
             inPhoneBoxStandby = false;
             phoneBoxLaunchedAtMs = 0L;
+            launchPhoneBoxNow = false;
             initialLoadUrl = withStageQuery(initialLoadUrl, "settings");
-        } else if ("cards".equalsIgnoreCase(initialStage) || launchPhoneBoxNow) {
+        } else {
             initialLoadUrl = withStageQuery(initialLoadUrl, "cards");
         }
 
@@ -253,10 +260,13 @@ public class MainActivity extends Activity {
             return;
         }
         if ("cards".equalsIgnoreCase(stage)) {
-            inPhoneBoxStandby = false;
-            phoneBoxLaunchedAtMs = 0L;
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
             showFallbackCardsInWebView();
+            if (!startPhoneBoxStandby()) {
+                inPhoneBoxStandby = false;
+                phoneBoxLaunchedAtMs = 0L;
+                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
+            }
             return;
         }
         if (!loadedCustomUrl && inPhoneBoxStandby) {
