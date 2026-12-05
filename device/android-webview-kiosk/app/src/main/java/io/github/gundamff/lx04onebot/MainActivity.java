@@ -206,13 +206,13 @@ public class MainActivity extends Activity {
             setIntent(launchIntent);
         }
 
-        loadUrlIntoWebView(initialLoadUrl);
         if (wantOrb && !prewarmOnly) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate wantOrb -> WakeSpeechHelper.start");
             WakeSpeechHelper.start(this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
         } else if (wantOrb) {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate prewarm=true -> skip WakeSpeechHelper");
         }
+        loadUrlIntoWebView(initialLoadUrl);
         if (launchPhoneBoxNow) {
             if (!startPhoneBoxStandby()) {
                 Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
@@ -784,6 +784,23 @@ public class MainActivity extends Activity {
     private boolean switchToOrbUi(final boolean fromJs) {
         inPhoneBoxStandby = false;
         phoneBoxLaunchedAtMs = 0L;
+        if (!fromJs) {
+            boolean prewarmOnly = false;
+            try {
+                Intent it = getIntent();
+                prewarmOnly = it != null && it.getBooleanExtra("prewarm", false);
+                if (prewarmOnly) {
+                    it.removeExtra("prewarm");
+                    setIntent(it);
+                }
+            } catch (Throwable ignored) {}
+            if (!prewarmOnly) {
+                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi -> WakeSpeechHelper.start");
+                WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
+            } else {
+                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
+            }
+        }
         uiHandler.post(() -> {
             setUrlOverlayVisible(false);
             enterImmersiveFullscreen();
@@ -801,21 +818,6 @@ public class MainActivity extends Activity {
                 );
             } else {
                 navigateToRoute("/orb?device=1&stage=orb");
-            }
-            boolean prewarmOnly = false;
-            try {
-                Intent it = getIntent();
-                prewarmOnly = it != null && it.getBooleanExtra("prewarm", false);
-                if (prewarmOnly) {
-                    it.removeExtra("prewarm");
-                    setIntent(it);
-                }
-            } catch (Throwable ignored) {}
-            if (!prewarmOnly) {
-                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi -> WakeSpeechHelper.start");
-                WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
-            } else {
-                Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi prewarm=true -> skip WakeSpeechHelper");
             }
         });
         return true;

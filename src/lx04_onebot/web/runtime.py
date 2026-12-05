@@ -889,7 +889,7 @@ class PreviewRuntime:
             f"[Host STT/{stt.provider}] {stt.elapsed_ms}ms bytes={len(wav_bytes)} text={recognized!r}",
         )
         if not recognized:
-            self.set_preview_orb_state("idle", "没听清，请再说一次")
+            self.set_preview_orb_state("error", "没听清，请再说一次")
             return {
                 "time": _now_iso(),
                 "handled": False,
@@ -904,7 +904,7 @@ class PreviewRuntime:
                 "tts_detail": "",
                 "stt_provider": stt.provider,
                 "stt_ms": stt.elapsed_ms,
-                "orb_state": OrbDisplayState.IDLE.value,
+                "orb_state": OrbDisplayState.ERROR.value,
             }
 
         self.set_preview_orb_state("thinking", recognized)

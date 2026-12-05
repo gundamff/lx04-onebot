@@ -12,16 +12,19 @@ Provider selection (env LX04_STT_PROVIDER=auto|http|command|windows_sapi):
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import platform
 import shlex
+import struct
 import subprocess
 import tempfile
 import time
 import urllib.request
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,12 +160,56 @@ def _transcribe_windows_sapi(wav_path: Path, *, timeout: float = 20.0) -> HostSt
     )
 
 
+def normalize_quiet_pcm_wav(wav_bytes: bytes) -> tuple[bytes, float]:
+    """Boost low-gain 16-bit PCM WAV (e.g. LX04 VOICE_RECOGNITION peak ~80-500) for STT."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            params = wf.getparams()
+            if params.sampwidth != 2 or params.comptype != "NONE":
+                return wav_bytes, 1.0
+            raw_frames = wf.readframes(params.nframes)
+    except (wave.Error, EOFError, struct.error):
+        return wav_bytes, 1.0
+
+    sample_count = len(raw_frames) // 2
+    if sample_count < 16:
+        return wav_bytes, 1.0
+
+    samples = struct.unpack(f"<{sample_count}h", raw_frames[: sample_count * 2])
+    dc = sum(samples) // sample_count
+    peak = 0
+    for s in samples:
+        a = abs(s - dc)
+        if a > peak:
+            peak = a
+
+    if peak < 40 or peak >= 6000:
+        return wav_bytes, 1.0
+
+    gain = min(80.0, 18000.0 / float(peak))
+    if gain <= 1.05:
+        return wav_bytes, 1.0
+
+    boosted = [
+        max(-32768, min(32767, int(round((s - dc) * gain))))
+        for s in samples
+    ]
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wf:
+        wf.setparams(params)
+        wf.writeframes(struct.pack(f"<{sample_count}h", *boosted))
+    logger.info("Normalized quiet PCM WAV peak=%d gain=%.1fx", peak, gain)
+    return out.getvalue(), gain
+
+
 def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
     """Transcribe a PCM WAV audio buffer into plain text using the configured host STT backend."""
     if not wav_bytes or len(wav_bytes) < 44:
         raise ValueError("WAV 音频数据为空或格式不完整（至少需要 44 字节 RIFF/WAVE 头）。")
     if wav_bytes[:4] != b"RIFF":
         raise ValueError("仅支持标准 RIFF/WAVE (PCM WAV) 音频格式。")
+
+    wav_bytes, _gain = normalize_quiet_pcm_wav(wav_bytes)
 
     provider = os.environ.get("LX04_STT_PROVIDER", "auto").strip().lower() or "auto"
     http_url = os.environ.get("LX04_STT_HTTP_URL", "").strip()

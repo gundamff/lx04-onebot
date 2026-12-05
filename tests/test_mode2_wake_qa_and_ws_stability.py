@@ -296,10 +296,119 @@ def test_android_wake_speech_helper_has_logging_origin_and_audiorecord_fallback(
     assert "/api/asr/chat" in helper_src
     assert "/api/chat" in helper_src
     assert "MediaPlayer" in helper_src
+    assert "upload despite low VAD peak=" in helper_src
+    assert "normalizeQuietPcm16InPlace(" in helper_src
+    assert "VAD_MIN_THRESHOLD = 65.0" in helper_src
+    assert "FALLBACK_UPLOAD_MIN_PEAK = 80" in helper_src
+    assert "MAX_WAIT_NO_SPEECH_FRAMES = 90" in helper_src
 
     assert "MainActivity.onCreate wantOrb -> WakeSpeechHelper.start" in main_src
     assert "extractOrigin(readPersistedServiceUrl())" in main_src
     assert "WakeSpeechHelper.stop(this);" in main_src
+    # Speech capture must begin before WebView loads in onCreate
+    assert main_src.index("MainActivity.onCreate wantOrb -> WakeSpeechHelper.start") < main_src.index(
+        "loadUrlIntoWebView(initialLoadUrl);"
+    )
+
+
+def test_wake_bridge_hangup_waits_for_active_speech_and_tts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WON/show_orb must NOT schedule early hangup; hangup skips while device speech is active."""
+    scheduled: list[float] = []
+    orb_calls: list[tuple[str, str]] = []
+    adb_calls: list[tuple[str, ...]] = []
+
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda st, sub, api_base=None: orb_calls.append((st, sub)))
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_calls.append(args))
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_schedule_hangup",
+        lambda delay_seconds=12.0, *, use_adb=True, api_base=None: scheduled.append(delay_seconds),
+    )
+
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._cancel_hangup_timer()
+
+    # 1. WON -> show_orb must NOT schedule hangup
+    device_wake_bridge.show_orb(use_adb=False, api_base="http://127.0.0.1:8875")
+    assert scheduled == []
+
+    # 2. Device speech starts -> active session blocks premature hangup
+    assert (
+        device_wake_bridge.handle_wake_speech_event(
+            "start() session=9 origin=http://192.168.31.161:8875 recordAudioPerm=true srAvailable=false",
+            use_adb=False,
+        )
+        == "active"
+    )
+    assert device_wake_bridge.hangup_to_standby(use_adb=False) is False
+    assert scheduled == []
+
+    # 3. Low-VAD upload and postAudioChat ok WITH TTS audio -> keep orb active until tts_play completes
+    assert (
+        device_wake_bridge.handle_wake_speech_event(
+            "AudioRecord upload despite low VAD peak=223 minRms=8 threshold=65 avgRms=9 gain=80.0 pcmBytes=176000",
+            use_adb=False,
+        )
+        == "active"
+    )
+    assert (
+        device_wake_bridge.handle_wake_speech_event(
+            "postAudioChat ok code=200 handled=true source=onebot user=打开酒馆 reply=好的 audio=/api/audio/a.wav",
+            use_adb=False,
+        )
+        == "active"
+    )
+    assert scheduled == []
+
+    # 4. TTS completes -> schedules hangup after grace period
+    assert (
+        device_wake_bridge.handle_wake_speech_event(
+            "tts_play completed url=http://192.168.31.161:8875/api/audio/a.wav",
+            use_adb=False,
+        )
+        == "completed_hangup"
+    )
+    assert len(scheduled) == 1 and scheduled[-1] >= 5.0
+
+    # 5. Speech abort with no audible speech -> sets error subtitle and schedules hangup
+    orb_calls.clear()
+    assert (
+        device_wake_bridge.handle_wake_speech_event(
+            "AudioRecord abort no audible speech detected reason=below_noise_floor minRms=2 threshold=65 peak=11 avgRms=2 pcmBytes=288000",
+            use_adb=False,
+        )
+        == "error_hangup"
+    )
+    assert ("error", "没听清，请再说一次") in orb_calls
+    assert len(scheduled) == 2 and scheduled[-1] >= 4.0
+
+
+def test_asr_chat_empty_stt_returns_chinese_error_subtitle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty host STT on quiet wav returns error orb_state + Chinese subtitle instead of silent fail."""
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=tmp_path / "config.local.toml",
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+    )
+    monkeypatch.setattr(
+        "lx04_onebot.web.runtime.transcribe_wav_bytes",
+        lambda wav: HostSttResult(text="", provider="mock_stt", elapsed_ms=10),
+    )
+    try:
+        res = runtime.run_audio_turn(_make_dummy_wav(), play_on_host_speaker=False)
+        assert res["handled"] is False
+        assert res["reply_source"] == "stt_empty"
+        assert res["reply_text"] == "没听清，请再说一次"
+        assert res["orb_state"] == "error"
+        snap = runtime.get_orb_snapshot()
+        assert snap["orb_state"] == "error"
+        assert snap["subtitle"] == "没听清，请再说一次"
+    finally:
+        runtime.close()
 
 
 @pytest.mark.skipif(platform.system().lower() != "windows", reason="Windows SAPI STT test")
@@ -318,6 +427,23 @@ def test_windows_sapi_host_stt_real_chinese_wav(tmp_path: Path) -> None:
         return Path(res.audio_path)
 
     wav_path = asyncio.run(_synth())
-    result = transcribe_wav_bytes(wav_path.read_bytes())
+    raw_wav = wav_path.read_bytes()
+    result = transcribe_wav_bytes(raw_wav)
     assert result.provider == "windows_sapi"
     assert len(result.text.strip()) >= 2
+
+    # Also verify attenuated quiet WAV (peak ~223 like LX04 VOICE_RECOGNITION) is auto-boosted and recognized
+    with wave.open(BytesIO(raw_wav), "rb") as wf:
+        params = wf.getparams()
+        frames = wf.readframes(wf.getnframes())
+    samples = struct.unpack(f"<{len(frames) // 2}h", frames)
+    orig_peak = max(1, max(abs(s) for s in samples))
+    scale = 223.0 / orig_peak
+    quiet_samples = [max(-32768, min(32767, int(s * scale))) for s in samples]
+    quiet_buf = BytesIO()
+    with wave.open(quiet_buf, "wb") as wf:
+        wf.setparams(params)
+        wf.writeframes(struct.pack(f"<{len(quiet_samples)}h", *quiet_samples))
+    quiet_result = transcribe_wav_bytes(quiet_buf.getvalue())
+    assert quiet_result.provider == "windows_sapi"
+    assert len(quiet_result.text.strip()) >= 2
