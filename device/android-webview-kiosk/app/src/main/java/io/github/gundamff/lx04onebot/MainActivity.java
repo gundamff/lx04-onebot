@@ -248,8 +248,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (ACTION_RETURN_TO_ORB.equals(action) || "orb".equalsIgnoreCase(stage)) {
+            // Already being brought to front by this intent — only switch UI.
+            // Calling returnToOrb()/startActivity here re-enters onNewIntent and storms.
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            returnToOrb();
+            switchToOrbUi(false);
             return;
         }
         if ("settings".equalsIgnoreCase(stage)) {
@@ -271,8 +273,9 @@ public class MainActivity extends Activity {
         }
         if (!loadedCustomUrl && inPhoneBoxStandby) {
             // Returning from PhoneBox standby via return pill / notification / launcher tap -> Orb.
+            // Intent already foregrounded MainActivity; do not startActivity again.
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            returnToOrb();
+            switchToOrbUi(false);
             return;
         }
         notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
@@ -734,15 +737,26 @@ public class MainActivity extends Activity {
     }
 
     private boolean returnToOrbInternal(final boolean fromJs) {
-        inPhoneBoxStandby = false;
-        phoneBoxLaunchedAtMs = 0L;
-        if (!activityResumed || !windowFocused) {
+        // Bring ourselves forward only when truly backgrounded and the caller is not
+        // already delivering an Activity intent (onNewIntent must call switchToOrbUi).
+        // Using !windowFocused here caused an ACTION_RETURN_TO_ORB startActivity storm.
+        if (!fromJs && !activityResumed) {
             try {
                 getApplicationContext().startActivity(buildReturnToOrbIntent());
             } catch (Throwable ignored) {
                 // Best-effort foreground return.
             }
         }
+        return switchToOrbUi(fromJs);
+    }
+
+    /**
+     * Switch WebView/UI to the monochrome orb without startActivity.
+     * Safe to call from onNewIntent to avoid re-entrancy storms.
+     */
+    private boolean switchToOrbUi(final boolean fromJs) {
+        inPhoneBoxStandby = false;
+        phoneBoxLaunchedAtMs = 0L;
         uiHandler.post(() -> {
             setUrlOverlayVisible(false);
             enterImmersiveFullscreen();
