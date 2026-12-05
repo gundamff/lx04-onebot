@@ -3586,9 +3586,12 @@
       userText = explicitUser.trim();
       aiText = explicitAi.trim();
     } else if (st === "thinking") {
-      // Only show explicit user_text for the active turn; never fall back to stale history.
+      // User/ASR line only while waiting; never mirror the same text onto the AI line.
       userText = explicitUser.trim();
       aiText = explicitAi.trim();
+      if (aiText && userText && aiText === userText) {
+        aiText = "";
+      }
     } else if (st === "error" || lastSource === "stt_empty") {
       // On stt_empty or error with empty user_text, keep #orbUserLine cleared and hidden.
       userText = explicitUser.trim();
@@ -3640,26 +3643,25 @@
             }
           } else if (latestAudio && latestAudio !== window.__lx04LastPlayedAudioUrl) {
             window.__lx04LastPlayedAudioUrl = latestAudio;
-            var audioEl = document.getElementById("turnAudioPlayer");
-            if (audioEl) {
-              audioEl.src = latestAudio + "?t=" + Date.now();
-              audioEl.play().catch(function () {});
+            // Device shell plays via Android MediaPlayer (ACTION_PLAY_TTS).
+            // Also playing turnAudioPlayer here doubles the same WAV -> audible 重音.
+            if (!document.body.classList.contains("device-shell")) {
+              var audioEl = document.getElementById("turnAudioPlayer");
+              if (audioEl) {
+                audioEl.src = latestAudio + "?t=" + Date.now();
+                audioEl.play().catch(function () {});
+              }
             }
           }
         } catch (eAud) {}
         try {
+          // Left bars must follow real mic/TTS/external levels (waveEngine), never Math.random().
           var st = (snap && snap.orb_state) || "idle";
           var w = document.getElementById("orbFallbackWave");
           if (w) {
             var active = st === "listening" || st === "speaking" || st === "thinking";
             w.dataset.waveActive = active ? "true" : "false";
-            w.dataset.waveSource = active ? (st === "listening" ? "mic" : "tts") : "none";
-            if (active) w.classList.remove("is-quiet"); else w.classList.add("is-quiet");
-            var bars = w.querySelectorAll(".fallback-wave-bar");
-            for (var i = 0; i < bars.length; i++) {
-              var base = active ? (0.35 + Math.random() * 0.65) : 0.25;
-              bars[i].style.transform = "scaleY(" + base.toFixed(2) + ")";
-            }
+            if (!active) w.classList.add("is-quiet");
           }
         } catch (eWave) {}
         if (typeof window.renderHistory === "function" && snap.history) {

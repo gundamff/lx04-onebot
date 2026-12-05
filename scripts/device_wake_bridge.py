@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 import time
 import urllib.error
 import urllib.request
@@ -93,6 +94,7 @@ ASR_PATTERNS = [
 ]
 
 ASR_FINAL_DEDUP_SECONDS = 20.0  # mico_cap + mico_speech often arrive; second can wait on query lock
+_CHAT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lx04-chat")
 _TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
 _query_in_flight_text = ""
@@ -647,6 +649,19 @@ def handle_query(
         _query_in_flight_text = text
 
     log(f"ASR final ({asr_source}, mode={eff_mode}): {text}")
+    t_final = time.perf_counter()
+
+    # Kick /api/chat ASAP on a worker thread so AstrBot LLM overlaps mute+orb UI work.
+    tavern_launched = maybe_open_tavern(text)
+    payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
+    chat_fut: Future = _CHAT_EXECUTOR.submit(
+        lambda: api_json(
+            "/api/chat",
+            {"text": payload, "play_on_host_speaker": False},
+            api_base=api_base,
+        )
+    )
+    log(f"chat submitted in background (overlap mute/orb) text={text[:40]}")
 
     # Path B: snapshot & mute native main playback immediately on final ASR to suppress barge-in.
     mute_active = False
@@ -664,20 +679,19 @@ def handle_query(
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
         _schedule_orb_front_reassert(0.4, asr_mode=eff_mode)
 
-    set_orb("thinking", text, api_base=api_base, user_text=text, turn_source=asr_source)
-    tavern_launched = maybe_open_tavern(text)
-    payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
+    set_orb("thinking", "", api_base=api_base, user_text=text, turn_source=asr_source)
     res: dict[str, Any] | None = None
     audio_url = ""
     try:
-        res = api_json(
-            "/api/chat",
-            {"text": payload, "play_on_host_speaker": False},
-            api_base=api_base,
-        )
+        res = chat_fut.result()
         reply_text = str(res.get("reply_text") or "")
         audio_url = str(res.get("audio_url") or "").strip()
-        log(f"OneBot ok src={res.get('reply_source')} reply={reply_text[:100]} audio={audio_url or 'none'}")
+        chat_s = time.perf_counter() - t_final
+        log(
+            f"OneBot ok src={res.get('reply_source')} reply={reply_text[:100]} "
+            f"audio={audio_url or 'none'} chat_wait_s={chat_s:.2f} "
+            f"tts={res.get('tts_provider','')}"
+        )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
             if mute_active and eff_hold == MUTE_HOLD_UNTIL_OUR_TTS:

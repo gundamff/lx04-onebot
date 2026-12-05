@@ -747,7 +747,18 @@ class PreviewRuntime:
                 self._caption_user = user_text
             if subtitle is not None:
                 self._subtitle = subtitle
-                self._caption_ai = subtitle
+                # Waiting/thinking: subtitle may be status text; never mirror user ASR onto AI line.
+                if state == OrbDisplayState.THINKING:
+                    # Keep AI caption empty until a real reply arrives (speaking/idle with reply).
+                    if user_text is not None and subtitle.strip() == str(user_text).strip():
+                        self._caption_ai = ""
+                    elif subtitle.strip() in {"", "思考中", "思考中…", "正在思考"}:
+                        self._caption_ai = ""
+                    else:
+                        # Non-reply status strings stay off the AI dialog line.
+                        self._caption_ai = ""
+                else:
+                    self._caption_ai = subtitle
             if turn_source is not None:
                 self._last_turn_source = turn_source
         return self.get_orb_snapshot()
