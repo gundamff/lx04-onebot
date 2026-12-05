@@ -42,6 +42,15 @@ PHONEBOX_PKG = "net.oxog.phonebox.deskpanel"
 # After our TTS, remute before returning to PhoneBox; keep muted while cards may autoplay.
 POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS = 45.0
 POST_TTS_HANGUP_DELAY_SECONDS = 1.2
+POST_HANGUP_PREWARM_DELAY_SECONDS = 2.5
+FORCE_STOP_RE = re.compile(
+    r"Force (?:stopping|stop package).*io\.github\.gundamff\.lx04onebot",
+    re.I,
+)
+PROCESS_DIED_RE = re.compile(
+    r"(?:Process|proc).*io\.github\.gundamff\.lx04onebot.*(died|killed)|DeadSystemException.*lx04onebot",
+    re.I,
+)
 
 ASR_MODE_AUDIORECORD = "audiorecord"
 ASR_MODE_OFFICIAL_INTERCEPT = "official_intercept"
@@ -106,6 +115,8 @@ _device_speech_active = False
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
 _post_tts_unmute_timer: threading.Timer | None = None
+_warm_timer: threading.Timer | None = None
+_last_warm_at = 0.0
 _reassert_timer: threading.Timer | None = None
 _lock = threading.Lock()
 _query_lock = threading.Lock()
@@ -457,6 +468,12 @@ def hangup_to_standby(
                 f"hangup -> PhoneBox under mute cooldown "
                 f"{POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.0f}s"
             )
+        # Re-warm LX04 process so Mico UNWAKEUP force-stop does not leave us cold next wake.
+        _schedule_ensure_process_warm(
+            POST_HANGUP_PREWARM_DELAY_SECONDS,
+            asr_mode=ASR_MODE_OFFICIAL_INTERCEPT if hold_mute else get_asr_mode(),
+            reason="post_hangup",
+        )
     set_orb("idle", "", api_base=api_base)
     return True
 
@@ -802,6 +819,77 @@ def handle_query(
     return res
 
 
+
+def _cancel_warm_timer() -> None:
+    global _warm_timer
+    with _lock:
+        if _warm_timer is not None:
+            _warm_timer.cancel()
+            _warm_timer = None
+
+
+def ensure_process_warm(*, asr_mode: str | None = None, reason: str = "warm") -> None:
+    """Keep LX04 process resident after Mico force-stop / hangup so next orb is not a cold start.
+
+    Launches KioskKeepAliveService and a prewarm MainActivity, then returns to PhoneBox.
+    Does not change HOME and does not install Nabu.
+    """
+    global _last_warm_at
+    now = time.time()
+    with _lock:
+        if now - _last_warm_at < 8.0:
+            return
+        _last_warm_at = now
+    mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
+    try:
+        log(f"ensure_process_warm ({reason})")
+        adb(
+            "shell",
+            "am",
+            "start-foreground-service",
+            "-n",
+            "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+        )
+        # Wake display lightly so next RETURN_TO_ORB does less sleep→wake work.
+        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        args = [
+            "shell",
+            "am",
+            "start",
+            "-n",
+            "io.github.gundamff.lx04onebot/.MainActivity",
+            "--es",
+            "stage",
+            "orb",
+            "--ez",
+            "prewarm",
+            "true",
+        ]
+        if mode == ASR_MODE_OFFICIAL_INTERCEPT:
+            args.extend(["--es", "asr_mode", ASR_MODE_OFFICIAL_INTERCEPT, "--ez", "skip_wake_speech", "true"])
+        adb(*args)
+        time.sleep(0.8)
+        adb("shell", "am", "start", "-n", PHONEBOX)
+        log(f"ensure_process_warm done ({reason}) -> PhoneBox")
+    except Exception as exc:
+        log(f"ensure_process_warm failed ({reason}): {exc}")
+
+
+def _schedule_ensure_process_warm(delay_seconds: float, *, asr_mode: str | None = None, reason: str = "scheduled") -> None:
+    global _warm_timer
+
+    def _run() -> None:
+        ensure_process_warm(asr_mode=asr_mode, reason=reason)
+
+    with _lock:
+        if _warm_timer is not None:
+            _warm_timer.cancel()
+        timer = threading.Timer(delay_seconds, _run)
+        timer.daemon = True
+        _warm_timer = timer
+        timer.start()
+
+
 def prewarm_orb(*, asr_mode: str = ASR_MODE_AUDIORECORD) -> None:
     """Cold-start MainActivity/WebView once, then bounce back to PhoneBox so first wake is warm."""
     try:
@@ -934,11 +1022,26 @@ def main(argv: list[str] | None = None) -> int:
             if ARB_WON.search(line):
                 if time.time() - _last_won > 1.2:
                     log(f"arbitration WON -> orb (asr_mode={asr_mode})")
-                    show_orb(use_adb=True, api_base=API, asr_mode=asr_mode)
+                    try:
+                        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+                        # Best-effort dismiss lock UI so orb is not blocked behind LockScreen.
+                        adb("shell", "wm", "dismiss-keyguard")
+                    except Exception:
+                        pass
+                    show_orb(use_adb=True, api_base=API, asr_mode=asr_mode, force_front=True)
                 _last_won = time.time()
 
             if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and NATIVE_SPEAK_RE.search(line):
                 log("native SpeechSynthesizer.Speak observed in logcat (suppressed by Path B)")
+
+            if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
+                log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
+                threading.Thread(
+                    target=ensure_process_warm,
+                    kwargs={"asr_mode": asr_mode, "reason": "force_stop_watch"},
+                    name="lx04-warm-after-force-stop",
+                    daemon=True,
+                ).start()
 
             ws_msg = extract_wake_speech_log(line)
             if ws_msg:
