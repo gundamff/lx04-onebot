@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reopen_app_name">LX04-OneBot 看护</string>
+    <string name="reopen_launcher_label">打开 LX04-OneBot</string>
+    <string name="watchdog_channel_name">LX04-OneBot 跨进程看护</string>
+    <string name="watchdog_notification_title">LX04-OneBot 跨 UID 看护运行中</string>
+    <string name="watchdog_notification_text">主包若被桌面强停将尝试拉起；点击查看看护状态或立即重开</string>
+    <string name="reopen_panel_title">LX04-OneBot 跨 UID 看护与快捷入口</string>
+    <string name="reopen_panel_honesty">说明：独立包名 io.github.gundamff.lx04onebot.reopen。若 micolauncher 仅强停主包，本看护可尝试拉起；若本包也被强停或开机广播受限，请直接点击桌面「打开 LX04-OneBot」。</string>
+    <string name="btn_open_main_now">立即打开 LX04-OneBot</string>
+    <string name="btn_toggle_watchdog_on">自动看护：已开启（点击暂停）</string>
+    <string name="btn_toggle_watchdog_off">自动看护：已暂停（点击开启）</string>
+    <string name="btn_close_panel">关闭</string>
+    <string name="reopen_overlay_label">重开 LX04</string>
+    <string name="status_main_missing">未检测到主包 io.github.gundamff.lx04onebot，请先安装 app-debug.apk。</string>
+</resources>

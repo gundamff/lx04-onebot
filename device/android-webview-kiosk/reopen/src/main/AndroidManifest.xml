@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cross-UID watchdog & desktop quick-reopen launcher for LX04-OneBot.
+  Runs under its own applicationId (io.github.gundamff.lx04onebot.reopen) so that if
+  com.xiaomi.micolauncher force-stops io.github.gundamff.lx04onebot, this UID can
+  still detect FLAG_STOPPED / stale heartbeats and attempt to relaunch MainActivity.
+
+  Honest limit: if the launcher also force-stops this watchdog package, neither UID
+  can auto-revive until the user taps the desktop icon again.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <queries>
+        <package android:name="io.github.gundamff.lx04onebot" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/reopen_app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Lx04Reopen">
+
+        <activity
+            android:name=".ReopenActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="true"
+            android:label="@string/reopen_launcher_label"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.Lx04Reopen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ReopenWatchdogService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <receiver
+            android:name=".WatchdogReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="io.github.gundamff.lx04onebot.ACTION_HEARTBEAT" />
+                <action android:name="io.github.gundamff.lx04onebot.reopen.ACTION_ALARM_CHECK" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

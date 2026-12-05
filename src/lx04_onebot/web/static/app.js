@@ -73,12 +73,31 @@
     },
     speakingIdleTimer: null,
     happyTapTimer: null,
+    orbIdleFocusTimer: null,
+    stageFocusFlashTimer: null,
+    activeTab: "orb",
+    activeSettingsSection: "all",
+    appearancePreset: "rounded",
     currentSlide: 0,
     statusSwiper: null,
     carouselIntervalMs: 12000,
+    quotasCache: [],
+    selectedQuotaIndex: null,
     quotaCharts: [],
     compareChart: null,
   };
+
+  const APPEARANCE_LABELS = {
+    rounded: "外观：圆角卡片",
+    flat: "外观：极简扁平",
+    seamless: "外观：无界沉浸",
+  };
+
+  const STATUS_SLIDE_META = [
+    { title: "额度总览", hint: "点按卡片展开详情" },
+    { title: "编码与助手", hint: "本地遥测与对比" },
+    { title: "插件与实机", hint: "SP5.5 实机清单" },
+  ];
 
   const $ = (id) => document.getElementById(id);
 
@@ -163,7 +182,47 @@
   }
 
   // ==================== Navigation & Viewport ====================
+  function focusOrbStage(flash) {
+    if (state.activeTab !== "orb") return;
+    var activeEl = document.activeElement;
+    var controlsPanel = document.querySelector(".orb-controls-panel");
+    if (activeEl && controlsPanel && controlsPanel.contains(activeEl) && typeof activeEl.blur === "function") {
+      try {
+        activeEl.blur();
+      } catch (_) {}
+    }
+    try {
+      window.scrollTo(0, 0);
+    } catch (_) {}
+    var shell = $("screenShell");
+    if (flash && shell) {
+      shell.classList.add("stage-focused");
+      clearTimeout(state.stageFocusFlashTimer);
+      state.stageFocusFlashTimer = setTimeout(function () {
+        shell.classList.remove("stage-focused");
+      }, 900);
+    }
+  }
+
+  function scheduleOrbIdleFocus() {
+    clearTimeout(state.orbIdleFocusTimer);
+    if (state.activeTab !== "orb") return;
+    state.orbIdleFocusTimer = setTimeout(function () {
+      if (state.activeTab !== "orb" || state.orbState !== "idle") return;
+      var chatInput = $("chatInput");
+      if (chatInput && String(chatInput.value || "").trim().length > 0) return;
+      var scrollTop = window.pageYOffset || document.documentElement.scrollTop || 0;
+      var activeEl = document.activeElement;
+      var controlsPanel = document.querySelector(".orb-controls-panel");
+      var focusInControls = !!(activeEl && controlsPanel && controlsPanel.contains(activeEl));
+      if (scrollTop > 20 || focusInControls) {
+        focusOrbStage(true);
+      }
+    }, 18000);
+  }
+
   function switchTab(tabName) {
+    state.activeTab = tabName;
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tabName);
     });
@@ -175,16 +234,21 @@
       window.history.replaceState({}, "", targetPath);
     }
     if (tabName === "status") {
+      clearTimeout(state.orbIdleFocusTimer);
       loadStatusDashboard();
       requestAnimationFrame(() => {
         if (state.statusSwiper) state.statusSwiper.update();
         resizeStatusCharts();
       });
     } else if (tabName === "settings") {
+      clearTimeout(state.orbIdleFocusTimer);
       loadLogs();
       syncSettingsAoraPreview();
+      syncSettingsSectionSummaries();
     } else if (tabName === "orb") {
       syncAoraViewportSize();
+      focusOrbStage(false);
+      scheduleOrbIdleFocus();
     }
   }
 
@@ -196,9 +260,15 @@
     const isSmall = $("appContainer").classList.contains("lx04-viewport");
     const avatar = $("aoraAvatar");
     if (avatar) {
-      avatar.setAttribute("size", isSmall ? "160" : "192");
+      const vh = window.innerHeight || 600;
+      let sz = "192";
+      if (vh <= 340) sz = "108";
+      else if (vh <= 460 || isSmall) sz = "156";
+      avatar.setAttribute("size", sz);
     }
   }
+
+  window.addEventListener("resize", syncAoraViewportSize);
 
   $("toggleViewportBtn").addEventListener("click", () => {
     const cont = $("appContainer");
@@ -316,7 +386,7 @@
     // Apply Aora Bot attributes + full expressive face/FX + bounce (keep hud=null so face stays visible)
     const cfg = AORA_STATE_CONFIG[normalizedState];
     if (usingFallbackOrb()) {
-      $("aoraStateHintText").textContent = `兼容降级表情球：${normalizedState}（当前 WebView 无法加载 Aora Bot）`;
+      $("aoraStateHintText").textContent = `兼容降级表情球 · ${normalizedState}`;
       if (window.LX04Compat && typeof window.LX04Compat.setFallbackOrbState === "function") {
         window.LX04Compat.setFallbackOrbState(normalizedState);
       }
@@ -407,7 +477,7 @@
     }
   }
 
-  // Interactive tap on Aora Bot avatar + subtle pointer gaze tracking
+  // Interactive tap on Aora Bot avatar + CSS fallback orb
   $("aoraAvatar").addEventListener("click", () => {
     const av = $("aoraAvatar");
     whenAoraReady(() => {
@@ -421,6 +491,18 @@
       }
     });
   });
+
+  const fallbackMainEl = $("aoraFallbackMain");
+  if (fallbackMainEl) {
+    fallbackMainEl.addEventListener("click", () => {
+      fallbackMainEl.classList.remove("is-tapped");
+      void fallbackMainEl.offsetWidth;
+      fallbackMainEl.classList.add("is-tapped");
+      setTimeout(() => {
+        fallbackMainEl.classList.remove("is-tapped");
+      }, 450);
+    });
+  }
 
   $("orbStage").addEventListener("mousemove", (e) => {
     const av = $("aoraAvatar");
@@ -459,23 +541,64 @@
     renderOrbView("listening", "已轻点亮屏 · 聆听中…", { triggerBounce: true });
   });
 
+  // Interactive tap on hero stage state pill cycles preview states without leaving the orb stage
+  function triggerOrbPreviewState(target) {
+    clearTimeout(state.speakingIdleTimer);
+    var defaultSubs = {
+      idle: "待机中 · 说出「小爱同学」或下方输入文本",
+      listening: "正在聆听你的提问…",
+      thinking: "正在通过标准 OneBot 等待机器人回复…",
+      speaking: "正在通过本地 TTS 播报回复内容…",
+    };
+    renderOrbView(target, defaultSubs[target], { triggerBounce: true });
+    if (target === "idle") {
+      scheduleOrbIdleFocus();
+    }
+    apiJson("/api/orb/state", {
+      method: "POST",
+      body: JSON.stringify({ state: target, subtitle: defaultSubs[target] }),
+    }).catch(function () {});
+  }
+
+  const screenStateBadgeEl = $("screenStateBadge");
+  if (screenStateBadgeEl) {
+    var cycleOrder = ["idle", "listening", "thinking", "speaking"];
+    var onCycleStateBadge = function () {
+      var idx = cycleOrder.indexOf(state.orbState);
+      var next = cycleOrder[(idx + 1) % cycleOrder.length];
+      triggerOrbPreviewState(next);
+    };
+    screenStateBadgeEl.addEventListener("click", onCycleStateBadge);
+    screenStateBadgeEl.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onCycleStateBadge();
+      }
+    });
+  }
+
+  const focusOrbStageBtnEl = $("focusOrbStageBtn");
+  if (focusOrbStageBtnEl) {
+    focusOrbStageBtnEl.addEventListener("click", function () {
+      focusOrbStage(true);
+    });
+  }
+
+  ["scroll", "touchstart", "click", "keydown"].forEach(function (evtName) {
+    window.addEventListener(
+      evtName,
+      function () {
+        if (state.activeTab === "orb") {
+          scheduleOrbIdleFocus();
+        }
+      },
+      { passive: true }
+    );
+  });
+
   document.querySelectorAll(".state-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      clearTimeout(state.speakingIdleTimer);
-      const target = btn.dataset.state;
-      const defaultSubs = {
-        idle: "待机中 · 说出「小爱同学」或下方输入文本",
-        listening: "正在聆听你的提问…",
-        thinking: "正在通过标准 OneBot 等待机器人回复…",
-        speaking: "正在通过本地 TTS 播报回复内容…",
-      };
-      renderOrbView(target, defaultSubs[target], { triggerBounce: true });
-      try {
-        await apiJson("/api/orb/state", {
-          method: "POST",
-          body: JSON.stringify({ state: target, subtitle: defaultSubs[target] }),
-        });
-      } catch (_) {}
+    btn.addEventListener("click", () => {
+      triggerOrbPreviewState(btn.dataset.state);
     });
   });
 
@@ -513,10 +636,12 @@
     turnAudioEl.addEventListener("ended", () => {
       const replyText = ($("lastTurnReply") && $("lastTurnReply").textContent) || undefined;
       renderOrbView("idle", replyText);
+      scheduleOrbIdleFocus();
     });
     turnAudioEl.addEventListener("pause", () => {
       if (!turnAudioEl.ended && state.orbState === "speaking") {
         renderOrbView("idle");
+        scheduleOrbIdleFocus();
       }
     });
   }
@@ -526,6 +651,10 @@
     if (!cleaned) return;
     clearTimeout(state.speakingIdleTimer);
     $("sendChatBtn").disabled = true;
+
+    if ((window.innerHeight || 600) <= 480) {
+      focusOrbStage(false);
+    }
 
     // 1. Listening phase (visibly show listening expression + voice ring)
     renderOrbView("listening", `识别文本：${cleaned}`, { triggerBounce: true });
@@ -569,15 +698,22 @@
         if (!playHost) {
           audioEl.play().catch(() => {
             const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 160));
-            state.speakingIdleTimer = setTimeout(() => renderOrbView("idle", res.reply_text), estMs);
+            state.speakingIdleTimer = setTimeout(() => {
+              renderOrbView("idle", res.reply_text);
+              scheduleOrbIdleFocus();
+            }, estMs);
           });
         } else {
           const estMs = Math.min(7000, Math.max(2600, (res.reply_text || "").length * 165));
-          state.speakingIdleTimer = setTimeout(() => renderOrbView("idle", res.reply_text), estMs);
+          state.speakingIdleTimer = setTimeout(() => {
+            renderOrbView("idle", res.reply_text);
+            scheduleOrbIdleFocus();
+          }, estMs);
         }
       } else {
         audioEl.classList.add("hidden");
         renderOrbView("idle", res.reply_text);
+        scheduleOrbIdleFocus();
       }
 
       const orbSnap = await apiJson("/api/orb");
@@ -609,7 +745,126 @@
     });
   });
 
-  // ==================== Basic Settings & Aora Controls ====================
+  // ==================== Basic Settings, PhoneBox IA & Appearance Presets ====================
+  function applyAppearanceUI(preset, persist) {
+    var next = preset || "rounded";
+    if (window.LX04Compat && typeof window.LX04Compat.applyAppearancePreset === "function") {
+      next = window.LX04Compat.applyAppearancePreset(next, !!persist);
+    } else {
+      var presets = ["rounded", "flat", "seamless"];
+      if (presets.indexOf(next) === -1) next = "rounded";
+      for (var i = 0; i < presets.length; i++) {
+        document.documentElement.classList.remove("appearance-" + presets[i]);
+        if (document.body) document.body.classList.remove("appearance-" + presets[i]);
+      }
+      document.documentElement.classList.add("appearance-" + next);
+      if (document.body) document.body.classList.add("appearance-" + next);
+      if (persist) {
+        try {
+          if (window.localStorage) window.localStorage.setItem("lx04_appearance_preset", next);
+        } catch (_) {}
+      }
+    }
+    state.appearancePreset = next;
+
+    var btns = document.querySelectorAll("#appearancePresetGroup .appearance-btn");
+    for (var b = 0; b < btns.length; b++) {
+      var isMatch = btns[b].getAttribute("data-appearance") === next;
+      btns[b].classList.toggle("active", isMatch);
+      btns[b].setAttribute("aria-pressed", isMatch ? "true" : "false");
+    }
+    var summary = $("settingsAppearanceSummary");
+    if (summary) {
+      summary.textContent = APPEARANCE_LABELS[next] || APPEARANCE_LABELS.rounded;
+    }
+  }
+
+  function setSettingsSection(sectionKey) {
+    var key = sectionKey || "all";
+    var form = $("settingsForm");
+    if (!form) return;
+    if (key !== "all" && state.activeSettingsSection === key) {
+      key = "all";
+    }
+    state.activeSettingsSection = key;
+
+    var pills = document.querySelectorAll("#settingsSectionBar .section-pill");
+    for (var i = 0; i < pills.length; i++) {
+      var isMatch = pills[i].getAttribute("data-settings-section") === key;
+      pills[i].classList.toggle("active", isMatch);
+      pills[i].setAttribute("aria-selected", isMatch ? "true" : "false");
+    }
+
+    var cards = form.querySelectorAll(".settings-section-card");
+    if (key === "all") {
+      form.classList.remove("section-filtered");
+      for (var c = 0; c < cards.length; c++) {
+        cards[c].classList.remove("is-section-visible");
+      }
+    } else {
+      form.classList.add("section-filtered");
+      for (var j = 0; j < cards.length; j++) {
+        var visible = cards[j].getAttribute("data-section") === key;
+        cards[j].classList.toggle("is-section-visible", visible);
+      }
+      if ((window.innerHeight || 600) <= 480) {
+        try {
+          window.scrollTo(0, 0);
+        } catch (_) {}
+      }
+    }
+  }
+
+  function syncSettingsSectionSummaries() {
+    var checked = document.querySelector('input[name="conversation_mode"]:checked');
+    var mode = checked ? checked.value : "onebot";
+    var modeMap = {
+      stock_xiaoai: "模式 1 · 原版小爱",
+      onebot: "模式 2 · OneBot",
+      realtime_voice: "模式 3 · 实时语音",
+    };
+    if ($("settingsModeSummary")) {
+      $("settingsModeSummary").textContent = modeMap[mode] || mode;
+    }
+    if ($("settingsConnSummary") && $("obMode")) {
+      $("settingsConnSummary").textContent = $("obMode").value || "local_echo_ws";
+    }
+    if ($("settingsTtsSummary") && $("ttsProvider")) {
+      $("settingsTtsSummary").textContent = $("ttsProvider").value || "auto";
+    }
+    if ($("settingsAppearanceSummary")) {
+      $("settingsAppearanceSummary").textContent =
+        APPEARANCE_LABELS[state.appearancePreset] || APPEARANCE_LABELS.rounded;
+    }
+  }
+
+  (function bindSettingsIaControls() {
+    var sectionPills = document.querySelectorAll("#settingsSectionBar .section-pill");
+    for (var i = 0; i < sectionPills.length; i++) {
+      (function (pill) {
+        pill.addEventListener("click", function () {
+          setSettingsSection(pill.getAttribute("data-settings-section"));
+        });
+      })(sectionPills[i]);
+    }
+
+    var appearBtns = document.querySelectorAll("#appearancePresetGroup .appearance-btn");
+    for (var j = 0; j < appearBtns.length; j++) {
+      (function (btn) {
+        btn.addEventListener("click", function () {
+          applyAppearanceUI(btn.getAttribute("data-appearance"), true);
+        });
+      })(appearBtns[j]);
+    }
+
+    if ($("obMode")) {
+      $("obMode").addEventListener("change", syncSettingsSectionSummaries);
+    }
+    if ($("ttsProvider")) {
+      $("ttsProvider").addEventListener("change", syncSettingsSectionSummaries);
+    }
+  })();
+
   function updateRealtimePanelVisibility() {
     const checked = document.querySelector('input[name="conversation_mode"]:checked');
     const mode = checked ? checked.value : "onebot";
@@ -617,6 +872,7 @@
     if (window.LX04Compat && typeof window.LX04Compat.markModeCardChecked === "function") {
       window.LX04Compat.markModeCardChecked();
     }
+    syncSettingsSectionSummaries();
   }
 
   document.querySelectorAll('input[name="conversation_mode"]').forEach((radio) => {
@@ -873,6 +1129,7 @@
     state.clearFlags = { accessToken: false, rtApiKey: false, pin: false };
     renderQuickPresetChips();
     syncSettingsAoraPreview();
+    syncSettingsSectionSummaries();
     renderOrbView(state.orbState);
   }
 
@@ -1107,13 +1364,125 @@
 
   $("refreshLogsBtn").addEventListener("click", loadLogs);
 
-  // ==================== Status & Quota Dashboard (Swiper + Chart.js + Lucide) ====================
+  // ==================== Status & Quota Dashboard (PhoneBox Board + WV61 Safe) ====================
   function updateSlideTabs(index) {
     state.currentSlide = index;
-    document.querySelectorAll(".slide-tab").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.slide) === index);
+    var tabs = document.querySelectorAll(".slide-tab");
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle("active", Number(tabs[i].getAttribute("data-slide")) === index);
+    }
+    var dots = document.querySelectorAll("#statusPageDots .page-dot");
+    for (var d = 0; d < dots.length; d++) {
+      var isCur = Number(dots[d].getAttribute("data-slide")) === index;
+      dots[d].classList.toggle("active", isCur);
+      dots[d].setAttribute("aria-selected", isCur ? "true" : "false");
+    }
+    var meta = STATUS_SLIDE_META[index] || STATUS_SLIDE_META[0];
+    if ($("statusPageCounter")) {
+      $("statusPageCounter").textContent = String(index + 1) + " / " + String(STATUS_SLIDE_META.length) + " · " + meta.title;
+    }
+    if ($("statusPageHint")) {
+      $("statusPageHint").textContent = meta.hint;
+    }
+  }
+
+  function renderQuotaDetailStrip() {
+    var strip = $("quotaDetailStrip");
+    var grid = $("quotaGrid");
+    if (!strip || !grid) return;
+
+    var cards = grid.querySelectorAll(".quota-card");
+    var sel = state.selectedQuotaIndex;
+    for (var i = 0; i < cards.length; i++) {
+      var idxAttr = Number(cards[i].getAttribute("data-quota-idx"));
+      var expanded = sel !== null && idxAttr === sel;
+      cards[i].classList.toggle("is-expanded", expanded);
+      cards[i].setAttribute("aria-expanded", expanded ? "true" : "false");
+      var cue = cards[i].querySelector(".quota-expand-cue");
+      if (cue) {
+        cue.textContent = expanded ? "收起 ▲" : "详情 ▾";
+      }
+    }
+
+    if (sel === null || sel < 0 || sel >= state.quotasCache.length) {
+      strip.classList.add("hidden");
+      return;
+    }
+
+    var q = state.quotasCache[sel];
+    var limit = Number(q.limit) || 0;
+    var used = Number(q.used) || 0;
+    var pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+    var remaining = Math.max(0, limit - used);
+    var theme = getQuotaBrandTheme(q.id, pct);
+
+    if ($("quotaDetailAccent")) $("quotaDetailAccent").style.background = theme.gaugeColor;
+    if ($("quotaDetailName")) $("quotaDetailName").textContent = q.name || "--";
+    if ($("quotaDetailCat")) $("quotaDetailCat").textContent = q.category || "额度";
+    if ($("quotaDetailUsage")) {
+      $("quotaDetailUsage").textContent =
+        "已用 " + used + " / " + limit + (q.unit ? " " + q.unit : "") + " · 剩 " + remaining + " (" + pct + "%)";
+    }
+    if ($("quotaDetailReset")) $("quotaDetailReset").textContent = q.reset_hint || "重置周期见本地数据源";
+    if ($("quotaDetailNote")) $("quotaDetailNote").textContent = q.provider_note || "本地 JSON 驱动 · 仓库零密钥";
+    strip.classList.remove("hidden");
+  }
+
+  function toggleQuotaDetail(idx) {
+    if (state.selectedQuotaIndex === idx) {
+      state.selectedQuotaIndex = null;
+    } else {
+      state.selectedQuotaIndex = idx;
+    }
+    renderQuotaDetailStrip();
+  }
+
+  if ($("quotaDetailCloseBtn")) {
+    $("quotaDetailCloseBtn").addEventListener("click", function () {
+      state.selectedQuotaIndex = null;
+      renderQuotaDetailStrip();
     });
   }
+
+  (function bindStatusPageDotsAndSwipe() {
+    var dots = document.querySelectorAll("#statusPageDots .page-dot");
+    for (var i = 0; i < dots.length; i++) {
+      (function (dot) {
+        dot.addEventListener("click", function () {
+          showSlide(Number(dot.getAttribute("data-slide")));
+        });
+      })(dots[i]);
+    }
+
+    // Touch horizontal swipe fallback when running in CSS-carousel mode (WebView 61)
+    var swiperEl = $("statusSwiper");
+    if (swiperEl) {
+      var touchStartX = 0;
+      var touchStartY = 0;
+      swiperEl.addEventListener(
+        "touchstart",
+        function (e) {
+          if (!e.touches || e.touches.length !== 1) return;
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+        },
+        { passive: true }
+      );
+      swiperEl.addEventListener(
+        "touchend",
+        function (e) {
+          if (!(window.LX04Compat && window.LX04Compat.useCssCarousel)) return;
+          if (!e.changedTouches || e.changedTouches.length !== 1) return;
+          var dx = e.changedTouches[0].clientX - touchStartX;
+          var dy = e.changedTouches[0].clientY - touchStartY;
+          if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+            showSlide(state.currentSlide + (dx < 0 ? 1 : -1));
+          }
+        },
+        { passive: true }
+      );
+    }
+  })();
 
   function syncCssCarousel(index) {
     document.querySelectorAll("#statusSwiper .swiper-slide").forEach((slide, idx) => {
@@ -1323,8 +1692,12 @@
       // Reset old Chart.js instances cleanly
       destroyStatusCharts();
 
-      // ==================== Slide 0: Chart.js Radial Quota Gauges ====================
+      // ==================== Slide 0: Quota Tiles (CSS-only on WV61 / Chart.js on modern) ====================
       const quotas = Array.isArray(data.quotas) ? data.quotas : [];
+      state.quotasCache = quotas;
+      if (state.selectedQuotaIndex !== null && state.selectedQuotaIndex >= quotas.length) {
+        state.selectedQuotaIndex = null;
+      }
       const qGrid = $("quotaGrid");
       qGrid.innerHTML = "";
 
@@ -1344,24 +1717,34 @@
 
         const card = document.createElement("div");
         card.className = "quota-card";
+        card.setAttribute("role", "button");
+        card.setAttribute("tabindex", "0");
+        card.setAttribute("data-quota-idx", String(idx));
+        card.setAttribute("aria-expanded", "false");
         card.style.setProperty("--card-accent", theme.accent);
         card.innerHTML = useCssCharts
           ? `
           <div class="quota-card-head">
             <div class="quota-title-row">
               <div class="quota-icon-box"><i data-lucide="${theme.icon}" class="icon-xs"></i></div>
-              <div>
+              <div class="quota-title-text">
                 <div class="quota-name">${escapeHtml(q.name)}</div>
                 <div class="quota-cat">${escapeHtml(q.category || "")}</div>
               </div>
             </div>
             <span class="hud-badge ${q.status === "live" ? "hud-badge-ok" : "hud-badge-warn"}">${escapeHtml(q.status === "sample" ? "示例" : q.status || "示例")}</span>
           </div>
-          <div class="css-gauge-label"><span>已用额度</span><strong style="color:${theme.gaugeColor}">${pct}%</strong></div>
+          <div class="css-gauge-hero">
+            <div class="css-gauge-pct" style="color:${theme.gaugeColor}">${pct}%</div>
+            <div class="css-gauge-meta">
+              <span class="quota-rem-pill ${theme.levelClass}">剩 ${remaining}</span>
+              <span class="css-gauge-sub">已用比例</span>
+            </div>
+          </div>
           <div class="css-gauge"><div class="css-gauge-fill" style="width:${pct}%;background:${theme.gaugeColor}"></div></div>
           <div class="quota-metrics-row">
             <span class="quota-used-text">${used} / ${limit} ${escapeHtml(q.unit || "")}</span>
-            <span class="quota-rem-pill ${theme.levelClass}">剩 ${remaining}</span>
+            <span class="quota-expand-cue">详情 &#9662;</span>
           </div>
           <div class="quota-reset-row" title="${escapeHtml(q.reset_hint || "")}">
             <i data-lucide="rotate-ccw" class="icon-xxs"></i>
@@ -1375,7 +1758,7 @@
           <div class="quota-card-head">
             <div class="quota-title-row">
               <div class="quota-icon-box"><i data-lucide="${theme.icon}" class="icon-xs"></i></div>
-              <div>
+              <div class="quota-title-text">
                 <div class="quota-name">${escapeHtml(q.name)}</div>
                 <div class="quota-cat">${escapeHtml(q.category || "")}</div>
               </div>
@@ -1394,6 +1777,7 @@
           <div class="quota-metrics-row">
             <span class="quota-used-text">${used} / ${limit} ${escapeHtml(q.unit || "")}</span>
             <span class="quota-rem-pill ${theme.levelClass}">剩 ${remaining}</span>
+            <span class="quota-expand-cue">详情 &#9662;</span>
           </div>
 
           <div class="quota-reset-row" title="${escapeHtml(q.reset_hint || "")}">
@@ -1405,11 +1789,25 @@
             <span>${escapeHtml(q.provider_note || "")}</span>
           </div>
         `;
+        (function (tileIndex) {
+          card.addEventListener("click", function () {
+            toggleQuotaDetail(tileIndex);
+          });
+          card.addEventListener("keydown", function (e) {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              toggleQuotaDetail(tileIndex);
+            }
+          });
+        })(idx);
         qGrid.appendChild(card);
         if (!useCssCharts) {
           chartConfigs.push({ canvasId, pct, color: theme.gaugeColor, name: q.name });
         }
       });
+
+      renderQuotaDetailStrip();
+      updateSlideTabs(state.currentSlide || 0);
 
       const avgPct = quotas.length ? Math.round(pctSum / quotas.length) : 0;
       $("quotaAvgPct").textContent = `${avgPct}%`;
@@ -1657,6 +2055,13 @@
     }
 
     refreshIcons();
+    var initialAppearance =
+      window.LX04Compat && typeof window.LX04Compat.getAppearancePreset === "function"
+        ? window.LX04Compat.getAppearancePreset()
+        : "rounded";
+    applyAppearanceUI(initialAppearance, false);
+    setSettingsSection("all");
+
     try {
       const payload = await apiJson("/api/settings");
       populateSettingsForm(payload);

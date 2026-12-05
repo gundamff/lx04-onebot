@@ -80,13 +80,21 @@ jobs:
           # compileSdk 34 from app/build.gradle; AGP 8.2.2 uses build-tools 34.
           packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
-      - name: Assemble debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Assemble debug APKs (main shell + cross-UID reopen watchdog)
+        run: gradle :app:assembleDebug :reopen:assembleDebug --no-daemon --stacktrace
 
-      - name: Upload debug APK
+      - name: Upload main debug APK
         uses: actions/upload-artifact@v7
         with:
           name: app-debug
           path: device/android-webview-kiosk/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload reopen watchdog debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: reopen-debug
+          path: device/android-webview-kiosk/reopen/build/outputs/apk/debug/reopen-debug.apk
           if-no-files-found: error
           retention-days: 7

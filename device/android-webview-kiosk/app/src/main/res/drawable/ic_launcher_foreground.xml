@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original LX04-OneBot speaker-terminal icon (not Aora Bot branding). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer luminous ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24a30,30 0 1,0 0,60a30,30 0 1,0 0,-60z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#38BDF8" />
+    <!-- Core cyan-indigo orb -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M54,29a25,25 0 1,0 0,50a25,25 0 1,0 0,-50z" />
+    <!-- Top specular highlight -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:fillAlpha="0.55"
+        android:pathData="M43,35a12,8 0 1,0 16,10a12,8 0 1,0 -16,-10z" />
+    <!-- Terminal eyes -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M44.5,48a3.2,4.4 0 1,0 0,8.8a3.2,4.4 0 1,0 0,-8.8z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M63.5,48a3.2,4.4 0 1,0 0,8.8a3.2,4.4 0 1,0 0,-8.8z" />
+    <!-- Subtle friendly arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46,63Q54,69 62,63"
+        android:strokeWidth="2.6"
+        android:strokeColor="#E0F2FE"
+        android:strokeLineCap="round" />
+</vector>

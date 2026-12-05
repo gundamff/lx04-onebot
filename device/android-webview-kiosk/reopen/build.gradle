@@ -1,0 +1,49 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "io.github.gundamff.lx04onebot.reopen"
+    compileSdk 34
+
+    defaultConfig {
+        // Separate UID from io.github.gundamff.lx04onebot so micolauncher force-stopping
+        // the main package does not automatically terminate this watchdog/launcher helper.
+        applicationId "io.github.gundamff.lx04onebot.reopen"
+        minSdk 27
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0-unverified"
+        buildConfigField "String", "TARGET_PACKAGE", "\"io.github.gundamff.lx04onebot\""
+        buildConfigField "String", "TARGET_ACTIVITY", "\"io.github.gundamff.lx04onebot.MainActivity\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += ["/META-INF/{AL2.0,LGPL2.1}"]
+        }
+    }
+}
+
+dependencies {
+    // Intentionally empty: tiny zero-AndroidX cross-UID watchdog & quick-reopen launcher.
+}

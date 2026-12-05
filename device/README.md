@@ -28,8 +28,8 @@
 
 | 路径 | 说明 |
 | :--- | :--- |
-| [`android-webview-kiosk/`](android-webview-kiosk/README.md) | 薄 Android WebView 壳：横屏全屏、加载局域网 `/orb` `/settings` `/status`、轻量保活 Service；**不重做 OneBot/TTS/唤醒** |
-| 包名 | `io.github.gundamff.lx04onebot` |
+| [`android-webview-kiosk/`](android-webview-kiosk/README.md) | 薄 Android WebView 壳（`:app`）+ 跨 UID 看护/快捷入口（`:reopen`）：横屏全屏超薄顶栏、加载局域网 `/orb` `/settings` `/status`、前台保活与悬浮重开胶囊、`HOME` 桌面别名；**不重做 OneBot/TTS/唤醒** |
+| 包名 | 主壳 `io.github.gundamff.lx04onebot`；独立看护 `io.github.gundamff.lx04onebot.reopen`（双 APK 均需安装以缓解 `micolauncher` 单包强停） |
 | 刷机与安装脚本 | **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 中的 `scripts/04-install-app-and-grant.ps1`（需 `-ApkPath`；**尚未实机验证**） |
 | 老 WebView 降级 | 页面侧见 [`docs/webview-compat.md`](../docs/webview-compat.md)；Aora Bot 能跑就跑，否则 CSS 表情球/看板降级 |
 
@@ -38,8 +38,10 @@
 ```bash
 cd device/android-webview-kiosk
 gradle wrapper --gradle-version 8.2   # 如尚无 gradlew
-./gradlew :app:assembleDebug
-# 产物：app/build/outputs/apk/debug/app-debug.apk（被 .gitignore 忽略）
+./gradlew :app:assembleDebug :reopen:assembleDebug
+# 产物：
+#   app/build/outputs/apk/debug/app-debug.apk
+#   reopen/build/outputs/apk/debug/reopen-debug.apk（均被 .gitignore 忽略）
 ```
 
 构建完成后，在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 仓库执行安装与授权（先跑 `-DryRun` 演练）：

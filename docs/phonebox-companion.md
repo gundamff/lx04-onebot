@@ -22,7 +22,7 @@
 - 先刷机、开启 ADB（原厂不能装三方 APK）。刷机教程此前已单独说明，此处不重复刷机步骤；具体流程见独立仓库 [lx04-flash](https://github.com/gundamff/lx04-flash)。
 - **刷前必须核对机身底标是 `LX04`**。不要把 LX04 固件刷到现有 X08E 或其他非 LX04 设备上。
 - **WebView**：刷完先查实际版本。够 Chromium 83 就先不动系统；不够再升级，并作为 `lx04-flash` 的可选准备步骤，**不要写进 App**。改系统分区前先备份原包。
-- 社区流传的「改包名、用 testkey 重签、再补一个系统缺的类」等做法，等实机核对后再考虑收进脚本，**现在不要写成标准步骤**。公开材料里最接近的是「小爱老师」文档（[docs.midrai.cn](https://docs.midrai.cn/)），但那是另一台设备，不要直接套用；该文档要求保持包名 `com.android.webview`、替换系统 apk。PhoneBox 官方并不要求必须升到 WebView 138。
+- 社区流传的「改包名、用 testkey 重签、再补一个系统缺的类」等做法：**已有升级成功经验可参考**（常见是从 WebView 61 升到 138；官方下限仍是 83+，不必教条非 138）。已在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 增加**可选准备**文档/脚本 `docs/06-webview-upgrade-prep.md` + `scripts/06-webview-upgrade-prep.ps1`（默认只探测+备份，**不自动改分区**）。公开材料里最接近的是「小爱老师」文档（[docs.midrai.cn](https://docs.midrai.cn/)），但设备不同，**不要直接套用当保证成功**；必须先备份原包，只在底标为 LX04 的机器上由实机操作验证。PhoneBox 官方并不要求必须升到 WebView 138。
 
 ### 2. 应用并存
 

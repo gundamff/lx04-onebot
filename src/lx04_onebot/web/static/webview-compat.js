@@ -18,7 +18,7 @@
   "use strict";
 
   var Compat = {
-    version: "1.0.0",
+    version: "1.1.0",
     features: {},
     vendors: {
       aora: false,
@@ -30,6 +30,9 @@
     useCssCarousel: false,
     useCssCharts: false,
     useTextIcons: false,
+    appearanceStorageKey: "lx04_appearance_preset",
+    appearancePresets: ["rounded", "flat", "seamless"],
+    appearancePreset: "rounded",
     ready: null,
   };
 
@@ -95,6 +98,66 @@
     root.classList.add("no-css-has");
   }
 
+  function normalizeAppearancePreset(name) {
+    var val = String(name || "").toLowerCase();
+    for (var i = 0; i < Compat.appearancePresets.length; i++) {
+      if (Compat.appearancePresets[i] === val) {
+        return val;
+      }
+    }
+    return "rounded";
+  }
+
+  function readStoredAppearance() {
+    try {
+      if (global.localStorage) {
+        return normalizeAppearancePreset(global.localStorage.getItem(Compat.appearanceStorageKey));
+      }
+    } catch (err) {
+      // Ignore storage access errors in restricted WebViews.
+    }
+    return "rounded";
+  }
+
+  function syncAppearanceClasses(target, preset) {
+    if (!target || !target.classList) return;
+    for (var i = 0; i < Compat.appearancePresets.length; i++) {
+      target.classList.remove("appearance-" + Compat.appearancePresets[i]);
+    }
+    target.classList.add("appearance-" + preset);
+  }
+
+  Compat.applyAppearancePreset = function (preset, persist) {
+    var next = normalizeAppearancePreset(preset);
+    Compat.appearancePreset = next;
+    syncAppearanceClasses(root, next);
+    if (document.body) {
+      syncAppearanceClasses(document.body, next);
+    }
+    if (persist) {
+      try {
+        if (global.localStorage) {
+          global.localStorage.setItem(Compat.appearanceStorageKey, next);
+        }
+      } catch (err) {
+        // Ignore storage write errors in restricted WebViews.
+      }
+    }
+    return next;
+  };
+
+  Compat.getAppearancePreset = function () {
+    return Compat.appearancePreset;
+  };
+
+  // Apply saved appearance immediately on <html> (and mirror onto <body> once ready).
+  Compat.applyAppearancePreset(readStoredAppearance(), false);
+  if (document.addEventListener) {
+    document.addEventListener("DOMContentLoaded", function () {
+      syncAppearanceClasses(document.body, Compat.appearancePreset);
+    });
+  }
+
   function loadScript(src, opts) {
     opts = opts || {};
     return new Promise(function (resolve, reject) {
@@ -130,7 +193,7 @@
     }
     var hint = document.getElementById("aoraStateHintText");
     if (hint && hint.textContent.indexOf("降级") === -1) {
-      hint.textContent = "兼容降级表情球 · 当前 WebView 无法解析 Aora Bot 私有字段语法";
+      hint.textContent = "兼容降级表情球 · idle";
     }
   }
 
@@ -175,9 +238,14 @@
       error: "error",
     };
     var cls = map[stateName] || "idle";
+    var states = ["state-idle", "state-listening", "state-thinking", "state-speaking", "state-error"];
     var nodes = document.querySelectorAll(".aora-fallback");
     for (var i = 0; i < nodes.length; i++) {
-      nodes[i].className = "aora-fallback state-" + cls;
+      // Preserve size/visibility classes (e.g. fallback-sm, fallback-xs, hidden).
+      for (var s = 0; s < states.length; s++) {
+        nodes[i].classList.remove(states[s]);
+      }
+      nodes[i].classList.add("state-" + cls);
     }
   };
 
@@ -244,6 +312,7 @@
       if (Compat.useCssCharts) root.classList.add("css-charts");
       if (Compat.useTextIcons) root.classList.add("text-icons");
 
+      Compat.applyAppearancePreset(Compat.appearancePreset, false);
       Compat.markModeCardChecked();
       return Compat;
     })();

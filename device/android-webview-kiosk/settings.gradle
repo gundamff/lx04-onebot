@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "lx04-onebot-webview-kiosk"
 include(":app")
+include(":reopen")

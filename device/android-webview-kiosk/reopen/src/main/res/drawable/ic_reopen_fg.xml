@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Distinct emerald/cyan reopen-arrow icon for the standalone "打开 LX04-OneBot" launcher. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer emerald/cyan loop ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,25a29,29 0 1,0 24.5,13.5"
+        android:strokeWidth="4.5"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="round" />
+    <!-- Refresh arrow head -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M78,24L83,40L67,37Z" />
+    <!-- Center play triangle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M46,40L70,54L46,68Z" />
+</vector>
