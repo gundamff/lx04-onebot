@@ -2343,7 +2343,10 @@
     var settingsBack = document.getElementById('standbyBackFromSettingsBtn');
     if (settingsBack) settingsBack.onclick = function () { setStage('cards'); };
     // Default idle = cards (not orb board)
+    var path = '';
+    try { path = window.location.pathname || ''; } catch (ePath) { path = ''; }
     if (qs('wake') === '1' || qs('stage') === 'orb') setStage('orb');
+    else if (qs('stage') === 'settings' || /\/settings\/?$/.test(path)) setStage('settings');
     else setStage('cards');
     setInterval(tickStandbyClock, 15000);
   }
