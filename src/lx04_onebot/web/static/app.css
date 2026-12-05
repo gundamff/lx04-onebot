@@ -3696,3 +3696,44 @@ body.device-shell.standby-settings #tab-orb,
 body.device-shell.standby-settings #tab-status,
 body.device-shell.standby-settings .topbar { display: none !important; }
 .standby-settings-back-wrap { margin: 0 0 12px 0; }
+
+/* Mode-2 Nabu-like dual captions under orb (user green / AI white) */
+.orb-dialog-captions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  width: min(92%, 36rem);
+  margin: 0.4rem auto 0.2rem;
+  min-height: 2.6rem;
+  pointer-events: none;
+}
+.orb-line {
+  max-width: 100%;
+  padding: 0.15rem 0.55rem;
+  border-radius: 0.55rem;
+  font-size: var(--subtitle-size, 18px);
+  line-height: 1.35;
+  text-align: center;
+  word-break: break-word;
+}
+.orb-line.user {
+  color: #6dff9a;
+  text-shadow: 0 0 8px rgba(80, 255, 140, 0.35);
+}
+.orb-line.ai {
+  color: #f4f6fb;
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.2);
+}
+.orb-line[hidden] { display: none !important; }
+
+/* Device shell: keep left fallback waveform visible while listening/speaking */
+body.device-shell .fallback-wave {
+  opacity: 1;
+}
+body.device-shell .fallback-wave.is-quiet[data-wave-active="false"] {
+  opacity: 0.35;
+}
+body.device-shell #orbFallbackWave {
+  display: flex !important;
+}

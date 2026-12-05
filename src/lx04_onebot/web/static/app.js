@@ -3528,3 +3528,77 @@
   else boot();
 })();
 
+
+/* === mode2 dialog captions + orb poll (device shell) === */
+(function () {
+  function setLine(el, text) {
+    if (!el) return;
+    var t = (text || "").trim();
+    if (!t) {
+      el.textContent = "";
+      el.setAttribute("hidden", "");
+      return;
+    }
+    el.textContent = t;
+    el.removeAttribute("hidden");
+  }
+
+  function updateDialogCaptionsFromOrb(snap) {
+    var userEl = document.getElementById("orbUserLine");
+    var aiEl = document.getElementById("orbAiLine");
+    if (!userEl || !aiEl) return;
+    var hist = (snap && snap.history) || [];
+    var last = hist.length ? hist[0] : null;
+    var userText = last && last.user_text ? last.user_text : "";
+    var aiText = (snap && snap.subtitle) || (last && last.reply_text) || "";
+    // While listening with only wake ack, keep AI line as status subtitle.
+    setLine(userEl, userText);
+    setLine(aiEl, aiText);
+  }
+
+  window.Lx04WebApp = window.Lx04WebApp || {};
+  window.Lx04WebApp.updateDialogCaptionsFromOrb = updateDialogCaptionsFromOrb;
+
+  var _orbPollTimer = null;
+  function stopOrbPoll() {
+    if (_orbPollTimer) {
+      clearInterval(_orbPollTimer);
+      _orbPollTimer = null;
+    }
+  }
+  function startOrbPoll() {
+    stopOrbPoll();
+    _orbPollTimer = setInterval(async function () {
+      try {
+        if (!document.body.classList.contains("device-shell")) return;
+        if (!(document.body.classList.contains("standby-orb") || /stage=orb|\/orb/.test(location.href))) return;
+        var snap = await (window.Lx04WebApp.apiJson ? window.Lx04WebApp.apiJson("/api/orb") : fetch("/api/orb").then(function (r) { return r.json(); }));
+        if (window.Lx04WebApp.setOrbState && snap.orb_state) {
+          // refresh subtitle/captions without bounce spam
+          if (typeof window.renderOrbView === "function") {
+            window.renderOrbView(snap.orb_state || "idle", snap.subtitle || undefined);
+          }
+        }
+        updateDialogCaptionsFromOrb(snap);
+        if (typeof window.renderHistory === "function" && snap.history) {
+          window.renderHistory(snap.history);
+        }
+      } catch (ePoll) {}
+    }, 450);
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    try {
+      if (document.body && document.body.classList.contains("device-shell")) startOrbPoll();
+      else {
+        var obs = new MutationObserver(function () {
+          if (document.body.classList.contains("device-shell")) {
+            startOrbPoll();
+            obs.disconnect();
+          }
+        });
+        obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      }
+    } catch (e0) {}
+  });
+})();

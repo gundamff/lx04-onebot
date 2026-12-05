@@ -21,7 +21,15 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -692,6 +700,12 @@ public class MainActivity extends Activity {
      * Never sets default HOME, never installs Nabu, and never modifies app-ops.
      */
     public boolean startPhoneBoxStandby() {
+        WakeSpeechHelper.stop(this);
+        try {
+            Intent hide = new Intent(this, KioskKeepAliveService.class);
+            hide.setAction(KioskKeepAliveService.ACTION_HIDE_CONVERSATION_OVERLAY);
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(hide); else startService(hide);
+        } catch (Throwable ignored) {}
         if (!readPhoneBoxEnabled()) {
             inPhoneBoxStandby = false;
             phoneBoxLaunchedAtMs = 0L;
@@ -775,6 +789,7 @@ public class MainActivity extends Activity {
             } else {
                 navigateToRoute("/orb?device=1&stage=orb");
             }
+            WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, readPersistedServiceUrl());
         });
         return true;
     }

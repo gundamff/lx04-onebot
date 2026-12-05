@@ -1,124 +1,36 @@
 package io.github.gundamff.lx04onebot;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.PixelFormat;
-import android.os.Build;
-import android.provider.Settings;
-import android.view.Gravity;
-import android.view.ViewGroup;
-import android.view.WindowManager;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.FrameLayout;
+import android.util.Log;
 
 /**
- * Conversation-only SYSTEM_ALERT_WINDOW orb overlay.
- * Shown while a mode-2 call is active; must be hidden on hangup / return to PhoneBox standby.
- * Never used for the permanent 「老爱桌面」pill.
+ * Conversation overlay helper.
+ *
+ * We intentionally do NOT add a second fullscreen SYSTEM_ALERT_WINDOW WebView on top of
+ * MainActivity: that stole focus/touches (「返回待机卡片」dead) and showed a cold/laggy
+ * second orb without the JS shell bridge (captions/waveform/return).
+ *
+ * Mode-2 coverage of stock UI is done by bringing MainActivity to front while
+ * MicoLauncher PLAY_AUDIO + SYSTEM_ALERT_WINDOW stay ignore.
  */
 public final class ConversationOverlayHelper {
-    private static final String PREFS = "lx04_kiosk";
-    private static final String KEY_URL = "ui_url";
-
-    private final Context appContext;
-    private final WindowManager windowManager;
-    private FrameLayout root;
-    private WebView webView;
-    private WindowManager.LayoutParams layoutParams;
+    private static final String TAG = "Lx04ConvOverlay";
 
     public ConversationOverlayHelper(Context context) {
-        this.appContext = context.getApplicationContext();
-        this.windowManager = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+        // retained for KeepAlive wiring / future non-touch visual layers
     }
 
     public synchronized boolean isShowing() {
-        return root != null && root.isAttachedToWindow();
+        return false;
     }
 
     public synchronized void show() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appContext)) {
-            return;
-        }
-        if (isShowing()) {
-            try {
-                windowManager.updateViewLayout(root, layoutParams);
-            } catch (Exception ignored) {
-            }
-            return;
-        }
+        // No-op: MainActivity is the conversation surface.
+        Log.i(TAG, "show(): skipped touch WebView overlay; use MainActivity orb");
         hide();
-        root = new FrameLayout(appContext);
-        root.setBackgroundColor(Color.BLACK);
-        webView = new WebView(appContext);
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        webView.setWebViewClient(new WebViewClient());
-        root.addView(webView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
-        layoutParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.TRANSLUCENT);
-        layoutParams.gravity = Gravity.TOP | Gravity.START;
-        try {
-            windowManager.addView(root, layoutParams);
-            webView.loadUrl(resolveOrbUrl());
-        } catch (Exception e) {
-            hide();
-        }
     }
 
     public synchronized void hide() {
-        if (webView != null) {
-            try {
-                webView.stopLoading();
-                webView.destroy();
-            } catch (Exception ignored) {
-            }
-            webView = null;
-        }
-        if (root != null) {
-            try {
-                if (root.isAttachedToWindow()) {
-                    windowManager.removeView(root);
-                }
-            } catch (Exception ignored) {
-            }
-            root = null;
-        }
-        layoutParams = null;
-    }
-
-    private String resolveOrbUrl() {
-        SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String base = prefs.getString(KEY_URL, null);
-        if (base == null || base.trim().isEmpty()) {
-            base = BuildConfig.DEFAULT_UI_URL;
-        }
-        base = base.trim();
-        if (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        // Prefer /orb embed path for conversation overlay.
-        if (base.contains("/orb")) {
-            return base.contains("?") ? base + "&device=1" : base + "?device=1";
-        }
-        if (base.contains("?")) {
-            return base.replaceFirst("\\?.*$", "") + "/orb?device=1";
-        }
-        return base + "/orb?device=1";
+        // Nothing attached.
     }
 }
