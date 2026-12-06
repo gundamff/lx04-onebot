@@ -2,7 +2,7 @@
 
 ## M0：实机前可测版与三仓拆分
 
-- [x] 确立以**最佳体验**为目标、**社区官改 SP5.5** 为推荐设备底座、**老爱桌面** 为产品名的三层架构（设备层 / 管道层 / 后端层；不装闭源 Nabu，绝不刷 `X08E`）
+- [x] 确立以**最佳体验**为目标、**社区官改 SP5.5** 为推荐设备底座、**老爱桌面** 为产品名的三层架构（设备层 / 管道层 / 后端层）
 - [x] 完成三仓拆分：音箱主体应用与宿主机运行时留在本仓 [`lx04-onebot`](https://github.com/gundamff/lx04-onebot)；刷机、备份与设备准备脚本拆至 [`lx04-flash`](https://github.com/gundamff/lx04-flash)；AstrBot 伴随插件拆至 [`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)
 - [x] 落地管道/后端配置矩阵与轮次对话状态机（当前交付 **原生唤醒 + 轮次对话**；原版小爱透传保留米家红线；实时语音仅预留抽象接口）
 - [x] 落地标准 OneBot v11 协议编解码、正向/反向 WebSocket、纯标准库 WS 传输与本机标准 WS 回声后端
@@ -13,7 +13,7 @@
 
 ## M1：LX04 硬件准备与 SP5.5 底座就绪（通过 `lx04-flash` 执行）
 
-- [ ] **第一步核对底标确为 `LX04`** 并在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 中先 `-DryRun` 再运行 `scripts/01-check-device.ps1`（绝对不要用 LX04 固件或脚本碰 `X08E` 或其他非 LX04 机型）
+- [ ] **第一步核对底标确为 `LX04`** 并在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 中先 `-DryRun` 再运行 `scripts/01-check-device.ps1`
 - [ ] 查看当前固件版本号、屏幕特征并运行 `lx04-flash/scripts/02-backup-device.ps1` + 完成必要底层本地备份
 - [ ] 按 `lx04-flash/docs/03-flash-sp55-guide.md` 刷入社区官改 **SP5.5**（刷完多为「2.99.99 开发版」，确认「英语绘本」进安卓桌面正常）
 - [ ] 运行 `lx04-flash/scripts/05-capture-logcat-sp55.ps1` 或本仓 `scripts/probe_sp55_official_asr.py` 抓取 SP5.5 实机 `logcat` 样本，核对本机唤醒/仲裁与 ASR 最终文本路径
@@ -22,7 +22,7 @@
 ## M2 预备（板端脚手架与 PhoneBox 页面化集成）
 
 - [x] 为老 WebView（如 Android 8.1 原厂 Chromium 61）增加 Aora Bot / CSS 优雅降级（见 `docs/webview-compat.md`）
-- [x] 在 `device/android-webview-kiosk/` 提供可构建的 **老爱桌面** 后台服务/过渡 Kiosk 壳（`:app`）与跨 UID 看护模块（`:reopen`），暴露 `:8876` 主动播报 HTTP API（**不提交 APK**；**不设默认 HOME、不装 Nabu**）
+- [x] 在 `device/android-webview-kiosk/` 提供可构建的 **老爱桌面** 后台服务/过渡 Kiosk 壳（`:app`）与跨 UID 看护模块（`:reopen`），暴露 `:8876` 主动播报 HTTP API（**不提交 APK**；**不设默认 HOME**）
 - [x] 落地官方 PhoneBox 公开 HTTP API 客户端与同步脚本（`src/lx04_onebot/phonebox/`、`scripts/phonebox_sync.py --install --custom-html-only`），将 `laoai-orb` 注册为 PhoneBox 页面，配置统一放电脑端 `:8875/phonebox/settings`（**不反编译、不 fork、不 vendor PhoneBox APK**）
 - [x] 在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 中维护 `scripts/04-install-app-and-grant.ps1`、`06-webview-upgrade-prep.ps1`、`07-phonebox-pair-hint.ps1` 与 `08-disable-mijia-user.ps1`
 - [x] 落地实时接口 PC `local_loopback` 调试桩（云厂商实流与音箱麦/喇叭交接属于未来规划）
@@ -30,7 +30,7 @@
 
 ## 升级后集成官方 PhoneBox 路线（阶段 A → 阶段 B → 阶段 C）
 
-> **统一口径（老爱桌面）**：WebView 升至 Chromium 83+（实测可达 138.x）后，**默认待机桌面 = 官方 PhoneBox**（日常与最终额度卡归口 PhoneBox），**语音唤醒 = 切入 PhoneBox `custom-html-only` 表情球页（`laoai-orb`）**，**当前交付主路径 = 原生唤醒 + 轮次对话（Path B + OneBot + TTS）**；Kiosk 壳主要作后台播报/静音服务及未装 PhoneBox 时的降级兜底。全程坚持：**不反编译/不 fork/不 vendor PhoneBox、不提交 APK、不设默认 HOME、不装 Nabu**。
+> **统一口径（老爱桌面）**：WebView 升至 Chromium 83+（实测可达 138.x）后，**默认待机桌面 = 官方 PhoneBox**（日常与最终额度卡归口 PhoneBox），**语音唤醒 = 切入 PhoneBox `custom-html-only` 表情球页（`laoai-orb`）**，**当前交付主路径 = 原生唤醒 + 轮次对话（Path B + OneBot + TTS）**；Kiosk 壳主要作后台播报/静音服务及未装 PhoneBox 时的降级兜底。全程坚持：**不反编译/不 fork/不 vendor PhoneBox、不提交 APK、不设默认 HOME**。
 
 ### 阶段 A · WebView 升级（底座准备）
 - [ ] 在底标确为 `LX04` 且已刷社区官改 SP5.5 的设备上，使用 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 的 `06-webview-upgrade-prep` 探测当前 System WebView 版本并先备份原厂包

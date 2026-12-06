@@ -13,7 +13,7 @@ microphone capture and speaker output belong to the realtime backend.
 
 NOTE: First version defines the clean provider-agnostic contract and configuration
 surfaces only. Platform-specific audio streaming implementations will be added by
-priority without reverse-engineering or modifying any closed-source Nabu APK.
+priority without reverse-engineering closed-source APKs.
 """
 
 from __future__ import annotations

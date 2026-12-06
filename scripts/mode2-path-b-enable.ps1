@@ -17,7 +17,7 @@ $adb = if ($env:LX04_ADB -and (Test-Path $env:LX04_ADB)) {
 if (-not (Test-Path $adb)) { throw "adb not found: $adb" }
 
 Write-Host "=== LX04 Mode 2 Path B Enable (Official ASR Intercept + LaoAi Orb) ==="
-Write-Host "Safety: Does NOT install Nabu. Does NOT change HOME (keeps MicoLauncher)."
+Write-Host "Safety: Does NOT change HOME (keeps MicoLauncher)."
 
 # 1. Capture pre-enable state so toggle is documented and cleanly reversible
 $prevState = [ordered]@{

@@ -9,7 +9,7 @@
    - `src/lx04_onebot/plugins/` 仅作为插件加载注册器与抽象接口（支持按路径加载独立外部插件仓库），不含平台插件本体，**也不反编译、不 fork、不 vendor PhoneBox APK 或源码**；
    - [`plugins/`](../plugins/README.md) 下暂存 `dsh-tavern-companion`、`hermes-companion` 原型，以及历史遗留原型 `quota-status-board`（**最终日常桌面与额度卡统一走官方 PhoneBox**，`quota-status-board` 不作为本仓库对外主推能力）。
 2. **刷机、备份与设备准备（独立仓库 [`lx04-flash`](https://github.com/gundamff/lx04-flash)）**：
-   - 承载 `-DryRun` 演练、LX04 底标与型号红线校验（拒绝 `X08E`）、刷前备份、社区官改 **SP5.5** 刷机指南、可选 WebView 升级准备、PhoneBox 配对指引、米家用户态停用、APK 安装授权与 SP5.5 `logcat` 采样脚本。
+   - 承载 `-DryRun` 演练、LX04 底标核对、刷前备份、社区官改 **SP5.5** 刷机指南、可选 WebView 升级准备、PhoneBox 配对指引、米家用户态停用、APK 安装授权与 SP5.5 `logcat` 采样脚本。
 3. **AstrBot 伴随插件（独立仓库 [`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)）**：
    - 承载 4 寸音箱专用系统提示词/技能、直连音箱 APK `:8876` 的 `SpeakerApkClient` 与 AstrBot 指令入口，本仓库不保留第二份副本。
 
@@ -18,8 +18,7 @@
 1. **以最佳体验为目标，社区官改 SP5.5 为推荐底座，守住系统安全红线**：
    - LX04 推荐刷入 **社区官改 SP5.5**（通过 `lx04-flash` 核对并刷入）；
    - **不设默认 HOME**（保留原厂 `MicoLauncher` 作为系统 HOME 与底层多设备就近唤醒仲裁；`.HomeLauncherAlias` 默认禁用）；
-   - **不装 Nabu**（刷 SP5.5 不等于安装闭源 Nabu，绝不反编译也不复用闭源 Nabu 签名 APK）。
-2. **官方 PhoneBox 待机 + 自定义 HTML 表情球页**：
+   2. **官方 PhoneBox 待机 + 自定义 HTML 表情球页**：
    - **当前待机桌面 = 官方 PhoneBox**（默认实机包名 `net.oxog.phonebox.deskpanel`，部分构建可能为 `com.ersinkoc.phonebox`，均可在配置中调整）；最终日常卡片与额度展示交由官方 PhoneBox；
    - **语音唤醒 = 切入 PhoneBox `custom-html-only` 表情球页（`laoai-orb`）**：宿主机通过 PhoneBox 公开 HTTP API（`POST /api/goto/laoai-orb?countdown=0`）切页，后台 `KioskKeepAliveService` 播报 TTS，播完回到 PhoneBox 待机主页；
    - **Kiosk 壳降级兜底**：WebView 未升级至 Chromium 83+ 或未装官方 PhoneBox 时，由老爱桌面薄 WebView 壳提供过渡/降级承载。
@@ -111,6 +110,6 @@ stateDiagram-v2
 
 | 阶段 | 目标与操作边界 | 责任归属 | 降级与安全红线 |
 | :--- | :--- | :--- | :--- |
-| **阶段 A · WebView 升级** | 在 LX04 + SP5.5 上探测并备份原厂 System WebView（常见 61.x），升级至 PhoneBox 可用的 Chromium 83+（实测可达 138.x）。 | [`lx04-flash`](https://github.com/gundamff/lx04-flash)（`06-webview-upgrade-prep`） | 升级前可走 [`webview-compat.md`](webview-compat.md) CSS 降级 + Kiosk 过渡壳；严格校验底标 `LX04`，拒绝 `X08E`。 |
-| **阶段 B · 安装并配对官方 PhoneBox** | 用户态安装官方 PhoneBox APK（常见包名 `net.oxog.phonebox.deskpanel`）并与电脑侧 PhoneBox Agent 配对；日常待机与最终额度卡交由 PhoneBox。 | 官方 PhoneBox 发行版 + `lx04-flash`（`07-phonebox-pair-hint`） | **不反编译、不 fork、不 vendor PhoneBox 源码/APK**；不装 Nabu；不设默认 HOME。 |
+| **阶段 A · WebView 升级** | 在 LX04 + SP5.5 上探测并备份原厂 System WebView（常见 61.x），升级至 PhoneBox 可用的 Chromium 83+（实测可达 138.x）。 | [`lx04-flash`](https://github.com/gundamff/lx04-flash)（`06-webview-upgrade-prep`） | 升级前可走 [`webview-compat.md`](webview-compat.md) CSS 降级 + Kiosk 过渡壳；使用前核对底标 `LX04`。 |
+| **阶段 B · 安装并配对官方 PhoneBox** | 用户态安装官方 PhoneBox APK（常见包名 `net.oxog.phonebox.deskpanel`）并与电脑侧 PhoneBox Agent 配对；日常待机与最终额度卡交由 PhoneBox。 | 官方 PhoneBox 发行版 + `lx04-flash`（`07-phonebox-pair-hint`） | **不反编译、不 fork、不 vendor PhoneBox 源码/APK**；不设默认 HOME。 |
 | **阶段 C · 表情球页面化与唤醒切换** | 通过公开 HTTP API（`PUT /api/settings`、`POST /api/goto/laoai-orb?countdown=0`）把 `laoai-orb`（`custom-html-only`）注册为 PhoneBox 页面；唤醒切页、后台服务播报、播完自动回 PhoneBox 主页。 | 本仓库 `src/lx04_onebot/phonebox/` + `scripts/phonebox_sync.py` + `KioskKeepAliveService` | 若 PhoneBox Agent 不可达或未安装，自动降级为 Kiosk 壳过渡路径；不抢占 `:8765`。 |

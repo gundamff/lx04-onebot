@@ -1,7 +1,7 @@
 # Path B 已知问题与工程进展
 
 > 本文记录 **老爱桌面（`lx04-onebot`）** 当前主交付路径 **原生唤醒 + 轮次对话（Path B：`LX04_ASR_MODE=official_intercept`）** 的已知问题、已落地修复与待优化方向。
-> **工程边界**：不反编译也不安装 Nabu；保持 `MicoLauncher` 为系统 HOME；不反编译/fork/vendor PhoneBox APK；不把已跑通的 Path B 官方 ASR 截流替换成未验证的云端自建 ASR；实时语音（`realtime-adapter`）与自定义 KWS（`custom_kws`）留作后续阶段。
+> **工程边界**：保持 `MicoLauncher` 为系统 HOME；不反编译/fork/vendor PhoneBox APK；不把已跑通的 Path B 官方 ASR 截流替换成未验证的云端自建 ASR；实时语音（`realtime-adapter`）与自定义 KWS（`custom_kws`）留作后续阶段。
 
 ---
 

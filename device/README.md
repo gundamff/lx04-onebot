@@ -5,9 +5,9 @@
 > 本目录承载 **老爱桌面** 安装到 **小米小爱触屏音箱 LX04** 的板端薄 WebView 壳、官方 PhoneBox 待机切换契约、Goldloli 旁路适配边界与板端集成清单。
 >
 > **三仓边界与红线（避免混放）**：
-> - **刷机、备份、WebView 138 升级准备、APK 安装授权与 SP5.5 `logcat` 采样脚本** 已独立拆分至 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** —— **请勿把刷机或安装脚本放回本目录或 `src/lx04_onebot/`**，更绝对禁止将 LX04 固件用于家里现有的 **X08E**。
+> - **刷机、备份、WebView 138 升级准备、APK 安装授权与 SP5.5 `logcat` 采样脚本** 已独立拆分至 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** —— **请勿把刷机或安装脚本放回本目录或 `src/lx04_onebot/`**。本项目仅适用于 LX04。
 > - **AstrBot 伴随插件** 已独立拆分至 **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)**；仓内暂留原型（DSH / Hermes；历史遗留 `quota-status-board` 不对外主推）与型的 DSH 酒馆 / Hermes 适配器位于顶层 [`plugins/`](../plugins/README.md)。
-> - **绝不整仓合并 PhoneBox 源码，绝不提交任何 APK**；**不设默认 HOME**、**不装 Nabu**、**不改 app-op**。
+> - **绝不整仓合并 PhoneBox 源码，绝不提交任何 APK**；**不设默认 HOME**、**不改 app-op**。
 
 ---
 
@@ -29,7 +29,7 @@
 
 | 路径 | 说明 |
 | :--- | :--- |
-| [`android-webview-kiosk/`](android-webview-kiosk/README.md) | **老爱桌面** 薄 Android WebView 壳（`:app`）+ 跨 UID 看护/快捷入口（`:reopen`）：横屏全屏薄壳、可配置官方 PhoneBox `package`/`activity`、待机态 `startPhoneBoxStandby` Intent 拉起（未装或 WV 未达标降级自家卡片待机）、唤醒态 `returnToOrb` 回 Aora/黑白表情球、前台保活与悬浮返回胶囊；`.HomeLauncherAlias` 默认禁用（**不设默认 HOME、不装 Nabu、不改 app-op**）；**不重做 OneBot/TTS/唤醒** |
+| [`android-webview-kiosk/`](android-webview-kiosk/README.md) | **老爱桌面** 薄 Android WebView 壳（`:app`）+ 跨 UID 看护/快捷入口（`:reopen`）：横屏全屏薄壳、可配置官方 PhoneBox `package`/`activity`、待机态 `startPhoneBoxStandby` Intent 拉起（未装或 WV 未达标降级自家卡片待机）、唤醒态 `returnToOrb` 回 Aora/黑白表情球、前台保活与悬浮返回胶囊；`.HomeLauncherAlias` 默认禁用（**不设默认 HOME、不改 app-op**）；**不重做 OneBot/TTS/唤醒** |
 | 包名 | 主壳 `io.github.gundamff.lx04onebot`（老爱桌面）；独立看护 `io.github.gundamff.lx04onebot.reopen`（老爱桌面·看护）；官方 PhoneBox 为独立用户态安装 APK（默认查找 `net.oxog.phonebox.deskpanel`，支持在壳/设置页改为 `com.ersinkoc.phonebox` 等实际包名与可选 Activity） |
 | 刷机与安装脚本 | **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 中的 `scripts/04-install-app-and-grant.ps1` 与 `scripts/06-webview-upgrade-prep.ps1`（需 `-ApkPath`；严格校验底标 `LX04`） |
 | 老 WebView 降级 | 页面侧见 [`docs/webview-compat.md`](../docs/webview-compat.md)；WebView 未升到 138 或未装 PhoneBox 时自动降级自家卡片待机与黑白表情球 |
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\04-install-app-and-grant.ps1 
    - 使用用户态 ADB 安装官方 PhoneBox APK（例如 `adb install -r <path-to-phonebox.apk>`），**绝不把 APK 或 PhoneBox 源码提交进本仓库**；
    - 官方实机包名默认为 `net.oxog.phonebox.deskpanel`（部分构建可能为 `com.ersinkoc.phonebox`），安装后可用 `adb shell pm list packages | findstr /i phonebox` 核对实际包名；
    - 与电脑侧 PhoneBox Agent 完成配对后，将日常待机卡片与**最终额度卡**交由官方 PhoneBox 展示。
-3. **阶段 C · 老爱桌面壳与 JS 切换（不设 HOME / 不装 Nabu / 不改 app-op）**：
+3. **阶段 C · 老爱桌面壳与 JS 切换（不设 HOME / 不改 app-op）**：
    - **可配置项**：在老爱桌面 Web 设置页「通用 → 官方 PhoneBox 待机集成」（写入 Android `SharedPreferences` 与 `localStorage`）或通过 Intent Extra 配置：
      - `phonebox_enabled`（默认 `true`）
      - `phonebox_package`（默认 `net.oxog.phonebox.deskpanel`，可改任意实际包名）
@@ -95,7 +95,7 @@ adb shell am start -n io.github.gundamff.lx04onebot/.MainActivity `
 
 ## 3. 推荐运行底座：社区官改 SP5.5（完整刷机步骤见 `lx04-flash`）
 
-本项目以**最佳体验**为目标，音箱端推荐底座为 **社区官改 SP5.5**（刷 SP5.5 **不等于**安装或复用闭源 Nabu APK）：
+本项目以**最佳体验**为目标，音箱端推荐底座为 **社区官改 SP5.5**：
 
 - 固件出处：[xiaoai.qgmzmy.me/lx04/rom](https://xiaoai.qgmzmy.me/lx04/rom)（站点文件日期停留在约 `2024-03-22`）；
 - SP5.5 刷完多显示为 **「2.99.99 开发版」**，通过桌面上的 **「英语绘本」** 入口进入完整 Android 桌面；

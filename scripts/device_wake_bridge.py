@@ -5,7 +5,7 @@ Feature switch:
   LX04_ASR_MODE=official_intercept   (Path B: official cloud ASR logcat -> mute native -> orb -> /api/chat -> device TTS)
 
 Path B safety invariants:
-  - Never installs Nabu and never changes HOME (MicoLauncher remains system HOME).
+  - Never changes HOME (MicoLauncher remains system HOME).
   - Never sets stream volume to 0 and never mutes the microphone.
   - Snapshots IAudioService mute state before muting and restores on TTS start/end or 25s watchdog.
   - Never opens DSH tavern unless final ASR text truly contains "酒馆".
@@ -1807,7 +1807,7 @@ def ensure_process_warm(
     """Keep LX04 service resident after Mico force-stop / hangup without flashing overlay over PhoneBox.
 
     In phonebox_page mode, only restarts KioskKeepAliveService silently in the background.
-    Does not change HOME and does not install Nabu.
+    Does not change HOME.
     """
     global _last_warm_at, _device_speech_active
     now = time.time()

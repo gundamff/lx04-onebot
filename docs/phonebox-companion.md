@@ -6,7 +6,7 @@
 > - **端口分工**：宿主机服务默认 **`http://<宿主机局域网IP>:8875`**，音箱 APK 主动播报服务默认 **`:8876`**；**绝不抢占 PhoneBox 默认端口 `:8765`**。
 > - **集成方式**：**不反编译、不 fork、不 vendor PhoneBox APK 或源码**；仅调用其公开 HTTP API（`GET/PUT /api/settings`、`POST /api/goto/<page>`、`POST /api/push/<key>`）。最终日常卡片与额度展示归口官方 PhoneBox。
 > - **职责边界**：唤醒截流（Path B）、设备侧静音门控、TTS 播报与后台保活仍由本仓库服务/桥接完成，不塞进 Custom HTML 沙盒。
-> - **系统红线**：保持 `MicoLauncher` 为系统 HOME、不装闭源 Nabu、不把伴随屏能力硬塞进基础终端。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md)、[`path-b-known-issues.md`](path-b-known-issues.md)。
+> - **系统边界**：保持 `MicoLauncher` 为系统 HOME，不把伴随屏能力硬塞进基础终端。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md)、[`path-b-known-issues.md`](path-b-known-issues.md)。
 
 社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT）与 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）各有侧重：前者桌面版式、卡片生态和配置完成度更高，后者在 LX04 伴随能力与插件化思路上具参考价值。本项目的原则是**保持各自独立，不将两者缝合成单体 App，也不整仓合并任何一方源码**。
 
@@ -36,14 +36,14 @@
 ## 2. 设备准备与配对要点（三层分工）
 
 ### 2.1 设备底座共用（见 `lx04-flash`）
-- 先按 [lx04-flash](https://github.com/gundamff/lx04-flash) 核对机身底标 **`LX04`**（绝不刷 `X08E`）、做好备份并刷入社区官改 **SP5.5**。
+- 先按 [lx04-flash](https://github.com/gundamff/lx04-flash) 核对机身底标 **`LX04`**、做好备份并刷入社区官改 **SP5.5**。
 - **System WebView**：PhoneBox 面板要求 **Chromium 83+**（完整缩放建议 **105+**）。刷完先探测版本；若仍为旧版 Chromium（如 `61.x`），可参考 `lx04-flash` 的 `06-webview-upgrade-prep` 备份后升级（已在 LX04 + SP5.5 上验证可达 `138.x`）。不把 WebView 升级写进 App，也不提交任何 APK。
 
 ### 2.2 应用并存
 - **默认待机**：官方 PhoneBox 卡片桌面（含日常与最终额度卡）。
 - **语音唤醒**：切至 PhoneBox 内的 `laoai-orb` 页面。
 - **常见包名**：用户态安装后常见为 `net.oxog.phonebox.deskpanel`（部分构建为 `com.ersinkoc.phonebox`），均可在配置中调整。
-- 保持原厂 HOME 为 `com.xiaomi.micolauncher/.Launcher`，不装 Nabu。
+- 保持原厂 HOME 为 `com.xiaomi.micolauncher/.Launcher`。
 
 ### 2.3 官方配对与端口错开
 - **优先官方 USB 配对**；如无摄像头扫码受阻，可用 `lx04-flash` 的 `scripts/07-phonebox-pair-hint.ps1` 通过 ADB 打开 `phonebox://pair?...` deep link 并在音箱 4 寸屏确认校验码（见 [ersinkoc/phonebox#175](https://github.com/ersinkoc/phonebox/issues/175)）。
@@ -57,7 +57,7 @@
 - 不抢占 PhoneBox 默认端口 `:8765`
 - 不在音箱 4 寸屏上做正式配置录入
 - 不把截流 / 静音门控 / TTS 逻辑塞进 Custom HTML 沙盒
-- 不安装也不反编译闭源 Nabu，不修改系统 HOME，不把 LX04 固件用于 `X08E`
+- 不修改系统 HOME
 
 ---
 

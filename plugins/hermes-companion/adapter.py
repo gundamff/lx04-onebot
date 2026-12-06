@@ -1,4 +1,4 @@
-"""Hermes companion — Mode 3 handoff hooks + session status (PC); never touches Nabu APK."""
+"""Hermes companion — Mode 3 handoff hooks + session status (PC)."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ class HermesCompanionAdapter(AgentPluginAdapter):
         self._running = True
         self._detail = (
             f"handoff hooks ready (pc); preferred_provider={self._session['provider']}; "
-            "closed Nabu APK is never opened or decompiled"
+            "closed-source APKs are never opened or decompiled"
         )
 
     async def stop(self) -> None:

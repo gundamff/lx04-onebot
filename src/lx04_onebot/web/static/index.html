@@ -270,7 +270,7 @@
             <label class="field"><span>PhoneBox 包名 (package)</span><input id="phoneBoxPackageInput" type="text" maxlength="128" placeholder="net.oxog.phonebox.deskpanel" /></label>
             <label class="field"><span>PhoneBox Activity（可选，留空自动解析）</span><input id="phoneBoxActivityInput" type="text" maxlength="200" placeholder="留空自动解析主入口，如 .MainActivity" /></label>
           </div>
-          <p id="phoneBoxStatusText" class="muted">默认实机包名 net.oxog.phonebox.deskpanel（部分构建可能为 com.ersinkoc.phonebox）；最终额度卡走官方 PhoneBox，不设默认 HOME、不装 Nabu、不改 app-op。</p>
+          <p id="phoneBoxStatusText" class="muted">默认实机包名 net.oxog.phonebox.deskpanel（部分构建可能为 com.ersinkoc.phonebox）；最终额度卡走官方 PhoneBox，不设默认 HOME、不改 app-op。</p>
         </div>
         <div class="btn-row">
           <button type="button" id="saveGeneralBtn" class="btn btn-primary">保存通用设置</button>
@@ -285,7 +285,7 @@
       </div>
       <div class="card card-full settings-mode-panel" data-mode-panel="stock_xiaoai" hidden>
         <h3>模式 1 · 原厂唤醒与接管（说明）</h3>
-        <p class="muted">参考公开 Nabu LX04：保留 MicoLauncher 为系统 HOME 与就近仲裁；获选后再接问答。第一版只提供说明与开关，不会在设备上改 app-op 或 persist.mi.aivs.ip。</p>
+        <p class="muted">保留 MicoLauncher 为系统 HOME 与就近仲裁；获选后再接问答。第一版只提供说明与开关，不会在设备上改 app-op 或 persist.mi.aivs.ip。</p>
         <label class="checkbox-inline"><input type="checkbox" id="takeoverIntentEnabled" /><span>计划启用原厂应答接管（仅本地偏好，不立刻改系统）</span></label>
         <label class="checkbox-inline"><input type="checkbox" id="takeoverMuteOemOverlay" /><span>将来压制原厂建议浮层（需 ADB/app-op，本版不执行）</span></label>
       </div>

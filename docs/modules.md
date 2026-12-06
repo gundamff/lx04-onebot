@@ -22,7 +22,7 @@
 | 本仓 · 主体应用 | 文本口语清洗 | `src/lx04_onebot/text/markdown_plain.py` | 纯标准库 Markdown 剥离，供字幕展示与 TTS 合成前清洗 | 否 |
 | 本仓 · 主体应用 | 插件加载注册器 | `src/lx04_onebot/plugins/` | 清单加载器 + `load_plugin_adapter` + `load_plugin_adapter_from_dir` + 中立接口；**不含**平台业务实现 | 否 |
 | 本仓 · 主体应用 | 日常管理转发桥 | `src/lx04_onebot/bridge/` | 抽象接口契约 + 显式未实现 Stub | 待后续独立对接 |
-| 本仓 · 仓内原型 | DSH 酒馆 / Hermes / 遗留看板原型 | `plugins/dsh-tavern-companion/`, `plugins/hermes-companion/`, `plugins/quota-status-board/` | PC 可测原型代码；`quota-status-board` 为历史遗留原型（非对外主推能力，最终额度展示走官方 PhoneBox）；不碰闭源 Nabu APK | 深度平台耦合待后续 |
+| 本仓 · 仓内原型 | DSH 酒馆 / Hermes / 遗留看板原型 | `plugins/dsh-tavern-companion/`, `plugins/hermes-companion/`, `plugins/quota-status-board/` | PC 可测原型代码；`quota-status-board` 为历史遗留原型（非对外主推能力，最终额度展示走官方 PhoneBox）； | 深度平台耦合待后续 |
 | 独立仓库 | 刷机、备份与设备准备 | **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** | PowerShell 5.1 / POSIX 安全检查、`-DryRun`、备份、SP5.5 指南、WebView 准备、PhoneBox 配对、APK 安装与 `logcat` 采样 | 已在 LX04 + SP5.5 验证核心步骤 |
 | 独立仓库 | AstrBot 伴随插件 | **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)** | 4 寸音箱提示词/技能、`:8876` 主动播报客户端、AstrBot `metadata.yaml` / `main.py` / `adapter.py` | PC 单测已过；真实 AstrBot 长期运行待持续验证 |
 
@@ -32,7 +32,7 @@
 
 ### 1. 配置与基础设置边界（`src/lx04_onebot/config.py`）
 - 校验红线：
-  - `device.expected_model` 必须为 `"LX04"`，拒绝 `X08E` 等其他型号；
+  - `device.expected_model` 必须为 `"LX04"`；其他型号不会通过校验；
   - 当后端为原版小爱（`stock_xiaoai`）时，仅允许原生唤醒且 `disable_mijia_in_stock_mode` 必须为 `False`（绝不停用米家）。
 - `config_to_basic_settings_dict()` 严格导出基础设置白名单，排除各平台 LLM 密钥/选模型、额度看板、智能家居与插件私有项。
 - 密钥与 PIN 仅从环境变量或已被 `.gitignore` 忽略的 `config/secrets.local.json` 读取。

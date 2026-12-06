@@ -61,7 +61,7 @@ import java.util.Locale;
  * - Does NOT implement OneBot or /status directly on-device; only hosts thin WebView routes
  *   (/orb, /settings redirect notice, /status preview when explicitly requested) on :8875.
  * - Keeps MAIN+LAUNCHER as the entry; HomeLauncherAlias stays disabled so MicoLauncher remains
- *   the system HOME (preserving OEM arbitration/audio). Never installs Nabu or modifies app-ops.
+ *   the system HOME (preserving OEM arbitration/audio). Never modifies app-ops.
  */
 public class MainActivity extends Activity {
     public static final String EXTRA_START_URL = "start_url";
@@ -830,7 +830,7 @@ public class MainActivity extends Activity {
      * Launch the configured official PhoneBox APK in user-space for standby.
      * Returns true when PhoneBox was launched; returns false (so caller degrades to the
      * built-in card standby) when disabled, uninstalled, or unresolvable.
-     * Never sets default HOME, never installs Nabu, and never modifies app-ops.
+     * Never sets default HOME, and never modifies app-ops.
      */
     public boolean startPhoneBoxStandby() {
         cancelPendingAutoStandby();

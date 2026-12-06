@@ -1,7 +1,7 @@
 # Path B: Official ASR Intercept + LaoAi Orb (`LX04_ASR_MODE=official_intercept`)
 
 > **Design**: Reversible hybrid inspired by `Goldloli/xiaoai-deepseek-lx04` without cloning its on-device Go/Magisk stack.
-> Runs on the host PC (X1) inside `scripts/device_wake_bridge.py`, keeps **MicoLauncher as HOME**, and **never installs Nabu**.
+> Runs on the host PC inside `scripts/device_wake_bridge.py`, and keeps **MicoLauncher as HOME**.
 
 ---
 

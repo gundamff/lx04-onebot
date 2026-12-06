@@ -51,7 +51,7 @@
   - `:8765`：官方 PhoneBox 电脑 Agent 保留端口（**本仓库绝不抢占 `:8765`**）；
   - `:8875`：本仓库宿主机 Web / OneBot 预览与内部协助服务默认端口；
   - `:8876`：音箱端 APK（老爱桌面）对外主动播报与拉起表情球 HTTP API 默认端口（`/v1/health`、`/v1/show-orb`、`/v1/speak`、`/v1/stop`）。
-- **系统安全红线**：**保持原厂 `MicoLauncher` 作为系统 HOME**、**不安装也不反编译闭源 Nabu APK**、**不把伴随屏能力硬塞进基础终端**。
+- **系统边界**：**保持原厂 `MicoLauncher` 作为系统 HOME**、**不把伴随屏能力硬塞进基础终端**。
 
 ---
 
@@ -62,7 +62,7 @@
 | 仓库 | 核心职责与边界 | 地址 |
 | :--- | :--- | :--- |
 | **[lx04-onebot](https://github.com/gundamff/lx04-onebot)（本仓库）** | **老爱桌面** 音箱主体应用与宿主机运行时：[`device/`](device/README.md)（后台服务 + 过渡 Kiosk 壳 + `:8876` 主动播报 API）+ [`src/lx04_onebot/`](src/lx04_onebot/)（OneBot v11、TTS、PhoneBox 公开 API 同步、Web 预览与配置）+ [`config/`](config/)。`src/lx04_onebot/plugins/` 仅提供插件加载注册器与抽象接口。 | [gundamff/lx04-onebot](https://github.com/gundamff/lx04-onebot) |
-| **[lx04-flash](https://github.com/gundamff/lx04-flash)** | **独立刷机、备份与设备准备仓库**：`-DryRun` 演练、底标 `LX04` 核对（拒绝 `X08E`）、刷前备份、社区官改 **SP5.5** 刷机指南、可选 WebView 升级准备、PhoneBox 配对指引、米家用户态停用、APK 安装授权与 `logcat` 采样脚本。 | [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash) |
+| **[lx04-flash](https://github.com/gundamff/lx04-flash)** | **独立刷机、备份与设备准备仓库**：`-DryRun` 演练、底标 `LX04` 核对、刷前备份、社区官改 **SP5.5** 刷机指南、可选 WebView 升级准备、PhoneBox 配对指引、米家用户态停用、APK 安装授权与 `logcat` 采样脚本。 | [gundamff/lx04-flash](https://github.com/gundamff/lx04-flash) |
 | **[lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)** | **独立 AstrBot 伴随插件仓库**：4 寸音箱专用系统提示词/技能、直连音箱 APK `:8876` 的主动播报客户端与指令入口（本仓库仅留指针 [`plugins/astrbot-companion/README.md`](plugins/astrbot-companion/README.md)）。 | [gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin) |
 
 > **仓内遗留原型说明**：[`plugins/`](plugins/README.md) 下暂存 `dsh-tavern-companion`、`hermes-companion` 与早期遗留原型 `quota-status-board`。**日常桌面与最终额度展示统一走官方 PhoneBox**，`quota-status-board` 仅为历史遗留原型代码，不作为本仓库对外主推能力；配套的 `/status` 页亦仅作降级预览，不进入基础配置。
@@ -122,7 +122,7 @@ python -m lx04_onebot --serve --host 0.0.0.0 --port 8875
 
 ### 4.3 在 LX04（SP5.5）真机部署 Path B 轮次对话
 
-1. 前往 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 完成 `-DryRun` 演练 → 核对机身底标 **`LX04`**（绝不刷 `X08E`）→ 刷前备份 → 刷入社区官改 **SP5.5** →（可选）升级 WebView 并配对官方 PhoneBox。
+1. 前往 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** 完成 `-DryRun` 演练 → 核对机身底标 **`LX04`** → 刷前备份 → 刷入社区官改 **SP5.5** →（可选）升级 WebView 并配对官方 PhoneBox。
 2. 在本仓库 [`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md) 构建调试 APK（`:app:assembleDebug` + `:reopen:assembleDebug`）或从 [GitHub Actions](https://github.com/gundamff/lx04-onebot/actions/workflows/build-kiosk-apk.yml) 下载，再用 `lx04-flash` 的 `scripts/04-install-app-and-grant.ps1` 安装授权。
 3. 在与音箱处于同一局域网的宿主机同步 PhoneBox `laoai-orb` 页面（`custom-html-only`）：
    ```powershell
@@ -150,7 +150,6 @@ python -m lx04_onebot --serve --host 0.0.0.0 --port 8875
 | [Goldloli/xiaoai-deepseek-lx04](https://github.com/Goldloli/xiaoai-deepseek-lx04) | Apache 2.0 | 早期参考其「保留原厂唤醒 + 旁路截获官方 ASR + 临时静音抑制原厂抢答」思路 | **未整包复制其板端 Go/Magisk 实现**；当前为本仓库独立实现的宿主机 Path B（`MICO.cap`/`MICO.speech` + `LocalAudioGate`） |
 | [syu-lk4b/xiaoai-lx04-agent-screen](https://github.com/syu-lk4b/xiaoai-lx04-agent-screen) | MIT | 早期仅参考 4 寸屏轮播与状态页交互思路 | 未整包引入代码，未复制背景视频，已剔除 Mac 专用工具 |
 | [EtherealX2/DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04) | MIT | 仅作 LX04 伴随能力与插件化扩展思路参考 | 不合并进主应用，不与 PhoneBox 缝合成单体 App |
-| [huacao59109/deploy-nabu-lx04](https://github.com/huacao59109/deploy-nabu-lx04) | 闭源签名 APK 部署仓 | 仅作 4 寸屏表情球视觉尺寸比例与部署形态对照 | **不安装、不反编译、不复用 Nabu APK；不更换系统 HOME** |
 
 ---
 

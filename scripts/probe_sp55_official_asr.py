@@ -6,7 +6,7 @@ and reports clearly whether `MICO.cap` (`SpeechRecognizer.RecognizeResult` with
 `is_final=true`) and `MICO.speech` (`MSG_ASR_FINAL_RESULT`) are emitted on this
 SP5.5 / community firmware box.
 
-Never installs Nabu. Never changes HOME (MicoLauncher remains system HOME).
+Never changes HOME (MicoLauncher remains system HOME).
 Never sets stream volume to 0 and never mutes the microphone.
 
 Usage:

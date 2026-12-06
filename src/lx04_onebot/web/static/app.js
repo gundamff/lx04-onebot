@@ -2850,7 +2850,7 @@
             <i data-lucide="shield-check" class="icon-sm accent-emerald"></i>
             <div>
               <div class="readiness-label">型号安全红线：${escapeHtml(dev.target_model || "LX04")}</div>
-              <div class="readiness-sub">刷机脚本与配置校验严格拒绝 X08E 及其他机型</div>
+              <div class="readiness-sub">刷机脚本与配置校验仅面向 LX04</div>
             </div>
           </div>
           <span class="hud-badge hud-badge-ok">红线启用</span>
@@ -2860,7 +2860,7 @@
             <i data-lucide="hard-drive" class="icon-sm accent-cyan"></i>
             <div>
               <div class="readiness-label">推荐底座：${escapeHtml(dev.recommended_rom || "社区官改 SP5.5")}</div>
-              <div class="readiness-sub">不内置固件镜像，不反编译/不修改闭源 Nabu APK</div>
+              <div class="readiness-sub">不内置固件镜像，不反编译闭源应用</div>
             </div>
           </div>
           <span class="hud-badge hud-badge-info">规划底座</span>

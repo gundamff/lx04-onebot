@@ -18,4 +18,4 @@
 依据 [`aora-bot/TRADEMARKS.md`](aora-bot/TRADEMARKS.md)：
 - 允许在页面、页脚与文档中如实标注「Powered by Aora Bot」或「基于 Aora Bot」并链接至 [https://github.com/sam70361/aora-bot](https://github.com/sam70361/aora-bot)；
 - 禁止将本项目或衍生界面命名为 `Aora Bot` / `Aora Bot Pro` 等易混淆名称，禁止将 Aora Bot 官方标志作为本产品图标；
-- 本仓库仅使用 MIT 主线的 `@aora-bot/element` 官方分发文件，**不使用** `emotion-ball` 旧分支，亦不使用 Nabu APK 内的旧社区许可视觉资产。
+- 本仓库仅使用 MIT 主线的 `@aora-bot/element` 官方分发文件，**不使用** `emotion-ball` 旧分支，亦不使用来路不明的闭源视觉资产。

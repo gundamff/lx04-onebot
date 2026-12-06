@@ -7,7 +7,7 @@ if ([string]::IsNullOrWhiteSpace($Serial)) {
 $ErrorActionPreference = "Stop"
 $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $adb)) { throw "adb not found: $adb" }
-Write-Host "Applying mode2 takeover (deploy-nabu-lx04 public recipe). HOME stays MicoLauncher."
+Write-Host "Applying mode2 takeover. HOME stays MicoLauncher."
 & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore
 & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW ignore
 & $adb -s $Serial shell setprop persist.mi.aivs.ip 127.0.0.1

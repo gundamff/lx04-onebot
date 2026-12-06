@@ -6,7 +6,7 @@
 > - **刷机与安装脚本**：已独立拆出至 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)**；
 > - **AstrBot 伴随插件**：已独立拆出至 **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)**（本仓库不再保留第二份副本）。
 >
-> 本目录暂存 **DSH 酒馆 / Hermes** 两个 PC 可测 prototype，以及历史遗留原型 **`quota-status-board`**。**`quota-status-board` 不再作为本仓对外宣传能力**（日常桌面与额度展示统一走官方 PhoneBox）。DSH / Hermes 后续可各自独立成仓。**绝不**反编译闭源 Nabu APK。
+> 本目录暂存 **DSH 酒馆 / Hermes** 两个 PC 可测 prototype，以及历史遗留原型 **`quota-status-board`**。**`quota-status-board` 不再作为本仓对外宣传能力**（日常桌面与额度展示统一走官方 PhoneBox）。DSH / Hermes 后续可各自独立成仓。
 
 ---
 
@@ -46,7 +46,7 @@ plugins/
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `astrbot-companion` | AstrBot | **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)** | **prototype**（已独立拆仓） | `pc` / `speaker` | 提示词/技能、表情提示、TTS 分段、主动播报客户端与连通探测 |
 | `dsh-tavern-companion` | DSH 酒馆 | 本仓 `plugins/dsh-tavern-companion/` | **prototype** | `pc` / `speaker` | 本地 persona JSON 加载、mood→orb 映射 |
-| `hermes-companion` | Hermes | 本仓 `plugins/hermes-companion/` | **prototype** | `pc` / `speaker` | 后续实时管道相关 handoff hooks（不碰 Nabu APK） |
+| `hermes-companion` | Hermes | 本仓 `plugins/hermes-companion/` | **prototype** | `pc` / `speaker` | 后续实时管道相关 handoff hooks |
 | `quota-status-board` | （遗留） | 本仓 `plugins/quota-status-board/` | **legacy / 不对外主推** | `pc` | 历史本地采集原型；日常额度展示请用官方 PhoneBox |
 
 连接项示例：

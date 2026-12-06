@@ -121,7 +121,7 @@ def test_device_kiosk_docs_point_to_lx04_flash_and_stay_unverified() -> None:
     assert "https://github.com/gundamff/lx04-flash" in kiosk_readme
     assert "04-install-app-and-grant.ps1" in kiosk_readme
     assert "DryRun" in kiosk_readme
-    assert "X08E" in kiosk_readme
+    assert "LX04" in kiosk_readme
     assert "尚未" in kiosk_readme or "未验证" in kiosk_readme
 
 

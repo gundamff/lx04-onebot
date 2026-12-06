@@ -16,7 +16,7 @@ $adb = if ($env:LX04_ADB -and (Test-Path $env:LX04_ADB)) {
 if (-not (Test-Path $adb)) { throw "adb not found: $adb" }
 
 Write-Host "=== LX04 Mode 2 Path B Disable -> Reverting to Mode 2 Takeover (aivs=$AivsIp) ==="
-Write-Host "Safety: Does NOT install Nabu. Does NOT change HOME (keeps MicoLauncher)."
+Write-Host "Safety: Does NOT change HOME (keeps MicoLauncher)."
 
 # Re-apply Mode 2 takeover (aivs loopback + micolauncher PLAY_AUDIO/SAW ignore)
 & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore
