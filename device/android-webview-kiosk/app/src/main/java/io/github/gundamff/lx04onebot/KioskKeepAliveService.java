@@ -9,6 +9,8 @@ import android.app.Service;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -16,8 +18,10 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -49,10 +53,18 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_AUDIO_MUTE = LocalAudioGate.ACTION_AUDIO_MUTE;
     public static final String ACTION_AUDIO_RESTORE = LocalAudioGate.ACTION_AUDIO_RESTORE;
     public static final String ACTION_PLAY_TTS = MainActivity.ACTION_PLAY_TTS;
+    public static final String ACTION_CONFIGURE_API = "io.github.gundamff.lx04onebot.ACTION_CONFIGURE_API";
+    public static final String EXTRA_API_HTTP_PORT = "api_http_port";
     public static final String ACTION_SHOW_CONVERSATION_OVERLAY =
             "io.github.gundamff.lx04onebot.action.SHOW_CONVERSATION_OVERLAY";
     public static final String ACTION_HIDE_CONVERSATION_OVERLAY =
             "io.github.gundamff.lx04onebot.action.HIDE_CONVERSATION_OVERLAY";
+
+    private static final String PREFS = "lx04_kiosk";
+    private static final String KEY_URL = "ui_url";
+    private static final String KEY_API_HTTP_PORT = "api_http_port";
+    private static final String KEY_PHONEBOX_PACKAGE = "phonebox_package";
+    private static final String TAG_API = "Lx04SpeakerApi";
 
     private static final String REOPEN_PACKAGE = "io.github.gundamff.lx04onebot.reopen";
     private static final String REOPEN_RECEIVER = "io.github.gundamff.lx04onebot.reopen.WatchdogReceiver";
@@ -69,6 +81,8 @@ public class KioskKeepAliveService extends Service {
     private WindowManager.LayoutParams overlayLayoutParams;
     private boolean mainFocused = false;
     private ConversationOverlayHelper conversationOverlay;
+    private ProactiveSpeakCoordinator speakCoordinator;
+    private SpeakerHttpServer speakerHttpServer;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -108,7 +122,255 @@ public class KioskKeepAliveService extends Service {
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         conversationOverlay = new ConversationOverlayHelper(this);
         promoteToForeground();
+        initAndStartSpeakerHttpServer(false);
         handler.post(heartbeatTask);
+    }
+
+    private int readConfiguredHttpPort() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int stored = prefs.getInt(KEY_API_HTTP_PORT, BuildConfig.DEFAULT_API_HTTP_PORT);
+        return SpeakerApiContract.sanitizePort(stored);
+    }
+
+    private void persistHttpPort(int rawPort) {
+        int safe = SpeakerApiContract.sanitizePort(rawPort);
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_API_HTTP_PORT, safe)
+                .commit();
+    }
+
+    private String readPersistedUiUrl() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String stored = prefs.getString(KEY_URL, BuildConfig.DEFAULT_UI_URL);
+        return (stored != null && !stored.trim().isEmpty()) ? stored.trim() : BuildConfig.DEFAULT_UI_URL;
+    }
+
+    private void maybeUpdatePersistedUiUrl(String candidateUrl, boolean force) {
+        if (candidateUrl == null || candidateUrl.trim().isEmpty()) {
+            return;
+        }
+        String origin = SpeakerApiContract.extractOrigin(candidateUrl);
+        if (origin.isEmpty()) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String existing = prefs.getString(KEY_URL, null);
+        boolean existingEmptyOrLoopback = existing == null
+                || existing.trim().isEmpty()
+                || SpeakerApiContract.isLoopbackOrigin(SpeakerApiContract.extractOrigin(existing));
+        if (force || existingEmptyOrLoopback || !SpeakerApiContract.isLoopbackOrigin(origin)) {
+            prefs.edit().putString(KEY_URL, candidateUrl.trim()).commit();
+        }
+    }
+
+    private synchronized void initAndStartSpeakerHttpServer(boolean restartIfPortChanged) {
+        int targetPort = readConfiguredHttpPort();
+        if (speakerHttpServer != null && speakerHttpServer.isRunning()) {
+            if (!restartIfPortChanged || speakerHttpServer.getPort() == targetPort) {
+                return;
+            }
+            speakerHttpServer.stop();
+            speakerHttpServer = null;
+        }
+        if (speakCoordinator == null) {
+            speakCoordinator = new ProactiveSpeakCoordinator(new AndroidDeviceBridge(), new HostAssistClient());
+        }
+        SpeakerHttpServer server = new SpeakerHttpServer(
+                "0.0.0.0",
+                targetPort,
+                speakCoordinator,
+                new SpeakerHttpServer.Logger() {
+                    @Override public void info(String msg) { Log.i(TAG_API, msg); }
+                    @Override public void warn(String msg) { Log.w(TAG_API, msg); }
+                }
+        );
+        try {
+            server.start();
+            speakerHttpServer = server;
+        } catch (Throwable t) {
+            Log.e(TAG_API, "Failed to start SpeakerHttpServer on port " + targetPort, t);
+        }
+    }
+
+    private synchronized void stopSpeakerHttpServer() {
+        if (speakerHttpServer != null) {
+            try {
+                speakerHttpServer.stop();
+            } catch (Throwable ignored) {
+            }
+            speakerHttpServer = null;
+        }
+    }
+
+    private final class AndroidDeviceBridge implements ProactiveSpeakCoordinator.DeviceBridge {
+        @Override
+        public String getAppName() {
+            return getString(R.string.app_name);
+        }
+
+        @Override
+        public String getPackageName() {
+            return KioskKeepAliveService.this.getPackageName();
+        }
+
+        @Override
+        public String getVersionName() {
+            return BuildConfig.VERSION_NAME;
+        }
+
+        @Override
+        public String getPersistedUiUrl() {
+            return readPersistedUiUrl();
+        }
+
+        @Override
+        public int getHttpPort() {
+            SpeakerHttpServer srv = speakerHttpServer;
+            return srv != null ? srv.getPort() : readConfiguredHttpPort();
+        }
+
+        @Override
+        public boolean isPhoneBoxInstalled() {
+            try {
+                PackageManager pm = getPackageManager();
+                if (pm == null) {
+                    return false;
+                }
+                String pkg = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString(KEY_PHONEBOX_PACKAGE, BuildConfig.DEFAULT_PHONEBOX_PACKAGE);
+                if (pkg == null || pkg.trim().isEmpty()) {
+                    pkg = BuildConfig.DEFAULT_PHONEBOX_PACKAGE;
+                }
+                return pm.getLaunchIntentForPackage(pkg.trim()) != null;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @Override
+        public boolean isAudioMuted() {
+            return LocalAudioGate.get().isMuted();
+        }
+
+        @Override
+        public boolean isTtsPlaybackActive() {
+            return WakeSpeechHelper.isActiveSession();
+        }
+
+        @Override
+        public void restoreAudioGate(String reason) {
+            LocalAudioGate.get().restore(reason);
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public void wakeScreenBestEffort() {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    PowerManager.WakeLock wl = pm.newWakeLock(
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "lx04onebot:proactive_wake"
+                    );
+                    wl.setReferenceCounted(false);
+                    wl.acquire(4000L);
+                }
+            } catch (Throwable ignored) {
+                // Best-effort screen wakeup on LX04.
+            }
+        }
+
+        @Override
+        public void bringPhoneBoxToFrontBestEffort() {
+            try {
+                PackageManager pm = getPackageManager();
+                if (pm == null) {
+                    return;
+                }
+                String pkg = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString(KEY_PHONEBOX_PACKAGE, BuildConfig.DEFAULT_PHONEBOX_PACKAGE);
+                if (pkg == null || pkg.trim().isEmpty()) {
+                    pkg = BuildConfig.DEFAULT_PHONEBOX_PACKAGE;
+                }
+                Intent launch = pm.getLaunchIntentForPackage(pkg.trim());
+                if (launch != null) {
+                    launch.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    );
+                    startActivity(launch);
+                }
+            } catch (Throwable ignored) {
+                // Best-effort foreground PhoneBox activation.
+            }
+        }
+
+        @Override
+        public void showLegacyOrbFallback(String state, String subtitle, String userText, String audioUrl) {
+            try {
+                Intent launch = buildMainLaunchIntent();
+                boolean hasAudio = audioUrl != null && !audioUrl.trim().isEmpty();
+                launch.setAction(hasAudio ? MainActivity.ACTION_PLAY_TTS : MainActivity.ACTION_RETURN_TO_ORB);
+                launch.putExtra(MainActivity.EXTRA_STAGE, "orb");
+                launch.putExtra(MainActivity.EXTRA_ASR_MODE, MainActivity.ASR_MODE_OFFICIAL_INTERCEPT);
+                launch.putExtra(MainActivity.EXTRA_SKIP_WAKE_SPEECH, true);
+                launch.putExtra(MainActivity.EXTRA_SKIP_AUDIO_MUTE, true);
+                if (state != null && !state.isEmpty()) {
+                    launch.putExtra(MainActivity.EXTRA_ORB_STATE, state);
+                }
+                if (subtitle != null) {
+                    launch.putExtra(MainActivity.EXTRA_REPLY_TEXT, subtitle);
+                }
+                if (userText != null) {
+                    launch.putExtra(MainActivity.EXTRA_USER_TEXT, userText);
+                }
+                if (hasAudio) {
+                    launch.putExtra(MainActivity.EXTRA_TTS_AUDIO_URL, audioUrl.trim());
+                }
+                startActivity(launch);
+            } catch (Throwable t) {
+                Log.w(TAG_API, "showLegacyOrbFallback failed: " + t.getMessage());
+            }
+        }
+
+        @Override
+        public boolean playStreamAlarmTts(String hostOrigin, String audioUrl, final Runnable onFinished) {
+            Runnable asyncFinish = null;
+            if (onFinished != null) {
+                asyncFinish = new Runnable() {
+                    @Override
+                    public void run() {
+                        Thread t = new Thread(onFinished, "lx04-proactive-done");
+                        t.setDaemon(true);
+                        t.start();
+                    }
+                };
+            }
+            return WakeSpeechHelper.playExternalTtsService(
+                    KioskKeepAliveService.this,
+                    hostOrigin,
+                    audioUrl,
+                    asyncFinish
+            );
+        }
+
+        @Override
+        public void stopPlayback() {
+            WakeSpeechHelper.stop(KioskKeepAliveService.this);
+        }
+
+        @Override
+        public void logInfo(String message) {
+            // Log under WakeSpeechHelper.TAG so device_wake_bridge logcat watcher shares session guards.
+            Log.i(WakeSpeechHelper.TAG, message);
+        }
+
+        @Override
+        public void logWarn(String message) {
+            Log.w(WakeSpeechHelper.TAG, message);
+        }
     }
 
     private void promoteToForeground() {
@@ -185,6 +447,21 @@ public class KioskKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
+        if (ACTION_CONFIGURE_API.equals(action)) {
+            if (intent != null && intent.hasExtra(EXTRA_API_HTTP_PORT)) {
+                persistHttpPort(intent.getIntExtra(EXTRA_API_HTTP_PORT, BuildConfig.DEFAULT_API_HTTP_PORT));
+            }
+            if (intent != null) {
+                String startUrl = intent.getStringExtra(MainActivity.EXTRA_START_URL);
+                if (startUrl != null && !startUrl.trim().isEmpty()) {
+                    maybeUpdatePersistedUiUrl(startUrl, true);
+                }
+            }
+            initAndStartSpeakerHttpServer(true);
+            sendHeartbeatToWatchdog();
+            return START_STICKY;
+        }
+        initAndStartSpeakerHttpServer(false);
         if (ACTION_AUDIO_MUTE.equals(action)) {
             LocalAudioGate.get().muteAsync("keepalive_mute");
         } else if (ACTION_AUDIO_RESTORE.equals(action)) {
@@ -196,9 +473,10 @@ public class KioskKeepAliveService extends Service {
             LocalAudioGate.get().restoreAsync("service_play_tts_unmute");
             String audioUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_TTS_AUDIO_URL) : null;
             String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
-            if (startUrl == null || startUrl.trim().isEmpty()) {
-                startUrl = getSharedPreferences("lx04_kiosk", MODE_PRIVATE)
-                        .getString("ui_url", BuildConfig.DEFAULT_UI_URL);
+            if (startUrl != null && !startUrl.trim().isEmpty()) {
+                maybeUpdatePersistedUiUrl(startUrl, false);
+            } else {
+                startUrl = readPersistedUiUrl();
             }
             if (audioUrl != null && !audioUrl.trim().isEmpty()) {
                 WakeSpeechHelper.playExternalTtsService(this, startUrl, audioUrl.trim());
@@ -336,6 +614,7 @@ public class KioskKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         mainFocused = false;
+        stopSpeakerHttpServer();
         sendHeartbeatToWatchdog();
         handler.removeCallbacksAndMessages(null);
         hideReopenBubble();

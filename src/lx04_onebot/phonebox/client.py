@@ -200,7 +200,7 @@ def build_custom_html_orb_snippet(
   var barsL = wingL ? wingL.querySelectorAll(".wbar") : [], barsR = wingR ? wingR.querySelectorAll(".wbar") : [];
   var tlabel = document.getElementById("tlabel"), telapsed = document.getElementById("telapsed"), tbar = document.getElementById("tbar");
   var tscroll = document.getElementById("tscroll"), ttext = document.getElementById("ttext");
-  var lastAi = "", lastThink = "", lastAudio = "", spec = null, specStart = 0, ttsDurMs = 0, ttsActive = false;
+  var lastAi = "", lastThink = "", lastAudio = "", spec = null, specStart = 0, ttsDurMs = 0, ttsActive = false, keepOrbActive = false;
   var thinkStage = "", thinkDetail = "", thinkStartMs = 0, lastSeq = 0, lastState = "idle";
   var smoothed = [0, 0, 0, 0, 0];
   var qTimer = null, returnTimer = null, userScrollUntil = 0, thinkScrollUntil = 0;
@@ -349,12 +349,13 @@ def build_custom_html_orb_snippet(
     var prev = lastState;
     lastState = st;
     ttsActive = !!s.tts_active;
+    keepOrbActive = !!s.keep_orb;
     if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
     w.className = "wrap st-" + st;
     w.setAttribute("data-orb-state", st);
 
-    // Any active session state MUST cancel pending auto-return home!
-    if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive) {{
+    // Any active session state (or explicit keep_orb hold) MUST cancel pending auto-return home!
+    if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive || keepOrbActive) {{
       clearTimeout(returnTimer);
       returnTimer = null;
     }}
@@ -415,10 +416,10 @@ def build_custom_html_orb_snippet(
       loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now());
     }} else if (st !== "speaking") {{
       resetWings();
-      if (prev === "speaking" && st === "idle" && !ttsActive) {{
+      if (prev === "speaking" && st === "idle" && !ttsActive && !keepOrbActive) {{
         clearTimeout(returnTimer);
         returnTimer = setTimeout(function () {{
-          if (lastState !== "idle" || ttsActive) return;
+          if (lastState !== "idle" || ttsActive || keepOrbActive) return;
           if (Date.now() < userScrollUntil) return;
           goHome();
         }}, Math.min(2500, IDLE_MS));
@@ -563,6 +564,39 @@ def build_exportable_pages_bundle(
     }
 
 
+def build_orb_push_payload(snap: dict[str, Any]) -> dict[str, Any]:
+    """Convert an authoritative /api/orb snapshot into a PhoneBox POST /api/push/laoai payload."""
+    state = str(snap.get("orb_state") or "idle")
+    subtitle = str(snap.get("subtitle") or "")
+    caption_ai = "" if state == "thinking" else str(snap.get("caption_ai") or subtitle)
+    user_text = str(snap.get("caption_user") or snap.get("user_text") or "")
+    payload: dict[str, Any] = {
+        "orb_state": state,
+        "subtitle": subtitle,
+        "caption_ai": caption_ai,
+        "caption_user": user_text,
+        "user_text": user_text,
+        "thinking_text": str(snap.get("thinking_text") or ""),
+        "thinking_stage": str(snap.get("thinking_stage") or ""),
+        "thinking_detail": str(snap.get("thinking_detail") or ""),
+        "thinking_started_at_ms": int(snap.get("thinking_started_at_ms") or 0),
+        "tts_active": bool(snap.get("tts_active", False)),
+        "tts_started_at_ms": int(snap.get("tts_started_at_ms") or 0),
+        "tts_duration_ms": int(snap.get("tts_duration_ms") or 0),
+        "keep_orb": bool(snap.get("keep_orb", False)),
+    }
+    spec_url = snap.get("audio_spectrum_url")
+    if isinstance(spec_url, str) and spec_url.strip():
+        payload["audio_spectrum_url"] = spec_url.strip()
+    seq = int(snap.get("state_seq") or 0)
+    if seq > 0:
+        payload["state_seq"] = seq
+    pb = snap.get("phonebox")
+    if isinstance(pb, dict) and pb.get("home_page"):
+        payload["phonebox"] = {"home_page": str(pb["home_page"])}
+    return payload
+
+
 class PhoneBoxClient:
     """Thin stdlib HTTP client for PhoneBox PC Agent public endpoints (default :8765)."""
 
@@ -617,6 +651,49 @@ class PhoneBoxClient:
         safe_key = urllib.parse.quote(str(key).strip() or "laoai", safe="")
         q = f"?ttl={int(ttl)}" if ttl is not None and int(ttl) > 0 else ""
         return self._request_json("POST", f"/api/push/{safe_key}{q}", payload)
+
+    def ensure_instant_switch(
+        self,
+        *,
+        orb_page_id: str = DEFAULT_ORB_PAGE_ID,
+        min_idle_sec: int = 120,
+    ) -> bool:
+        """Enforce minDwellSec=0, switchCountdownSec=0, and laoai-orb idleSec>=min_idle_sec.
+
+        Preserves custom-html-only widget config untouched (never rewrites options.url).
+        Returns True if settings were updated via PUT /api/settings, False if already compliant.
+        """
+        cfg = self.get_settings()
+        display = dict(cfg.get("display") or {})
+        need_put = False
+        if int(display.get("minDwellSec") or 0) != 0 or int(display.get("switchCountdownSec") or 0) != 0:
+            display["minDwellSec"] = 0
+            display["switchCountdownSec"] = 0
+            need_put = True
+
+        pages_in = cfg.get("pages")
+        pages_out = list(pages_in) if isinstance(pages_in, list) else None
+        if pages_out is not None:
+            for idx, page in enumerate(pages_out):
+                if isinstance(page, dict) and str(page.get("id") or "") == orb_page_id:
+                    raw_idle = page.get("idleSec")
+                    cur_idle = int(raw_idle) if isinstance(raw_idle, (int, float)) else 0
+                    if 0 < cur_idle < min_idle_sec:
+                        new_page = dict(page)
+                        new_page["idleSec"] = int(min_idle_sec)
+                        pages_out[idx] = new_page
+                        need_put = True
+                    break
+
+        if not need_put:
+            return False
+
+        updated = dict(cfg)
+        updated["display"] = display
+        if pages_out is not None:
+            updated["pages"] = pages_out
+        self.put_settings(updated)
+        return True
 
     def probe(self, *, orb_page_id: str = DEFAULT_ORB_PAGE_ID) -> dict[str, Any]:
         try:

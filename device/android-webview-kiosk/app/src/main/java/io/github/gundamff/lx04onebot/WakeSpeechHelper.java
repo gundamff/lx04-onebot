@@ -96,6 +96,10 @@ public final class WakeSpeechHelper {
         return sessionSeq;
     }
 
+    public static boolean isActiveSession() {
+        return activeSession;
+    }
+
     private WakeSpeechHelper() {}
 
     static String extractOrigin(String rawUrl) {
@@ -271,9 +275,22 @@ public final class WakeSpeechHelper {
             final String serviceUrl,
             final String audioUrl
     ) {
+        playExternalTtsService(context, serviceUrl, audioUrl, null);
+    }
+
+    /**
+     * Service-mode STREAM_ALARM TTS playback with an optional completion/error callback
+     * (used by proactive HTTP /v1/speak to restore idle state and audio policy cleanly).
+     */
+    public static synchronized boolean playExternalTtsService(
+            final Context context,
+            final String serviceUrl,
+            final String audioUrl,
+            final Runnable onFinished
+    ) {
         if (audioUrl == null || audioUrl.trim().isEmpty()) {
             Log.i(TAG, "external_tts_service skipped: empty audioUrl");
-            return;
+            return false;
         }
         stop(context);
         final int mySession = ++sessionSeq;
@@ -281,7 +298,8 @@ public final class WakeSpeechHelper {
         final String origin = extractOrigin(serviceUrl);
         final String cleanedAudio = audioUrl.trim();
         Log.i(TAG, "external_tts start session=" + mySession + " origin=" + origin + " audio=" + cleanedAudio + " host=service");
-        playTtsAudio(mySession, context, null, null, origin, cleanedAudio, "", "");
+        playTtsAudio(mySession, context, null, null, origin, cleanedAudio, "", "", onFinished);
+        return true;
     }
 
     private static void stopRecognizerLocked() {
@@ -1534,6 +1552,30 @@ public final class WakeSpeechHelper {
             final String reply,
             final String userText
     ) {
+        playTtsAudio(mySession, context, webView, uiHandler, origin, audioUrl, reply, userText, null);
+    }
+
+    private static void invokeFinishedQuietly(final Runnable onFinished) {
+        if (onFinished == null) {
+            return;
+        }
+        try {
+            onFinished.run();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void playTtsAudio(
+            final int mySession,
+            final Context context,
+            final WebView webView,
+            final Handler uiHandler,
+            final String origin,
+            final String audioUrl,
+            final String reply,
+            final String userText,
+            final Runnable onFinished
+    ) {
         final String fullUrl = audioUrl.startsWith("http://") || audioUrl.startsWith("https://")
                 ? audioUrl
                 : (origin + (audioUrl.startsWith("/") ? audioUrl : ("/" + audioUrl)));
@@ -1590,6 +1632,7 @@ public final class WakeSpeechHelper {
                     }
                     resetWaveQuiet(webView, uiHandler);
                     postTtsDoneAsync(origin, audioUrl, "tts_completed");
+                    invokeFinishedQuietly(onFinished);
                     if (webView != null && uiHandler != null) {
                         if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
                             eval(webView, uiHandler, "idle", reply, userText);
@@ -1611,6 +1654,7 @@ public final class WakeSpeechHelper {
                     }
                     resetWaveQuiet(webView, uiHandler);
                     postTtsDoneAsync(origin, audioUrl, "tts_error_" + what);
+                    invokeFinishedQuietly(onFinished);
                     if (webView != null && uiHandler != null) {
                         if ((reply != null && !reply.isEmpty()) || (userText != null && !userText.isEmpty())) {
                             eval(webView, uiHandler, "idle", reply, userText);
@@ -1629,6 +1673,7 @@ public final class WakeSpeechHelper {
                 abandonAudioFocusLocked();
             }
             postTtsDoneAsync(origin, audioUrl, "tts_setup_failed");
+            invokeFinishedQuietly(onFinished);
             Log.e(TAG, "tts_play setup failed url=" + fullUrl, t);
         }
     }

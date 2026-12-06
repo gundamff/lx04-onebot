@@ -556,6 +556,7 @@
         lastSeq: 0,
         lastTtsSeq: -1,
         ttsActive: false,
+        keepOrb: false,
         spectrumUrl: "",
         spectrumData: null,
         ttsStartedAtMs: 0,
@@ -644,7 +645,7 @@
       function scheduleAutoReturnHome(delayMs) {
         clearTimeout(state.returnTimer);
         state.returnTimer = setTimeout(function () {
-          if (state.orbState !== "idle" || state.ttsActive) return;
+          if (state.orbState !== "idle" || state.ttsActive || state.keepOrb) return;
           if (Date.now() < state.userScrollPauseUntil) {
             scheduleAutoReturnHome(2500);
             return;
@@ -771,6 +772,7 @@
         var next = snap.orb_state || "idle";
         state.orbState = next;
         state.ttsActive = !!snap.tts_active;
+        state.keepOrb = !!snap.keep_orb;
         if (snap.phonebox && snap.phonebox.home_page) {
           HOME_PAGE = String(snap.phonebox.home_page);
         }
@@ -779,7 +781,7 @@
           stageEl.setAttribute("data-orb-state", next);
         }
 
-        if (next === "listening" || next === "thinking" || next === "speaking" || state.ttsActive) {
+        if (next === "listening" || next === "thinking" || next === "speaking" || state.ttsActive || state.keepOrb) {
           clearTimeout(state.returnTimer);
           state.returnTimer = null;
         }
@@ -822,7 +824,7 @@
           loadSpectrum(snap.audio_spectrum_url, Number(snap.tts_started_at_ms) || Date.now(), Number(snap.tts_seq) || 0);
         } else if (next !== "speaking") {
           resetBarsQuiet();
-          if (prev === "speaking" && next === "idle" && !state.ttsActive) {
+          if (prev === "speaking" && next === "idle" && !state.ttsActive && !state.keepOrb) {
             scheduleAutoReturnHome(AUTO_RETURN_MS);
           }
         }

@@ -54,6 +54,7 @@ from lx04_onebot.phonebox import (
     build_custom_html_orb_snippet,
     build_exportable_pages_bundle,
     build_orb_page_config,
+    build_orb_push_payload,
 )
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
@@ -296,6 +297,7 @@ class PreviewRuntime:
         self._tts_seq: int = 0
         self._tts_started_at_ms: int = 0
         self._tts_duration_ms: int = 0
+        self._keep_orb: bool = False
         self._thinking_text: str = ""
         self._thinking_stage: str = ""
         self._thinking_detail: str = ""
@@ -787,6 +789,7 @@ class PreviewRuntime:
         tts_started_at_ms: int | None = None,
         tts_duration_ms: int | None = None,
         tts_done: bool = False,
+        keep_orb: bool | None = None,
         thinking_text: str | None = None,
         thinking_append: bool = False,
         thinking_stage: str | None = None,
@@ -882,6 +885,10 @@ class PreviewRuntime:
                 self._tts_active = False
                 if tts_done or state in (OrbDisplayState.IDLE, OrbDisplayState.LISTENING, OrbDisplayState.THINKING):
                     self._tts_started_at_ms = 0
+            if keep_orb is not None:
+                self._keep_orb = bool(keep_orb)
+            elif tts_done:
+                self._keep_orb = False
         return self.get_orb_snapshot()
 
     def push_thinking_update(
@@ -928,10 +935,17 @@ class PreviewRuntime:
                 self._subtitle = "思考中…"
         return self.get_orb_snapshot()
 
-    def mark_tts_done(self, *, audio_url: str | None = None, reason: str = "tts_done") -> dict[str, Any]:
+    def mark_tts_done(
+        self,
+        *,
+        audio_url: str | None = None,
+        reason: str = "tts_done",
+        push_phonebox: bool = False,
+    ) -> dict[str, Any]:
         """Record that device/client TTS playback completed and transition orb cleanly to idle."""
         with self._lock:
             self._tts_active = False
+            self._keep_orb = False
             self._tts_started_at_ms = 0
             self._thinking_text = ""
             self._thinking_stage = ""
@@ -943,7 +957,14 @@ class PreviewRuntime:
             if audio_url:
                 self._last_audio_url = audio_url
         self._log("INFO", f"TTS 播报完成（reason={reason}, audio={audio_url or self._last_audio_url or '-'}）")
-        return self.get_orb_snapshot()
+        snap = self.get_orb_snapshot()
+        if push_phonebox and self.config.phonebox.enabled:
+            try:
+                client = PhoneBoxClient(self.config.phonebox.agent_url, timeout=1.5)
+                client.push_value("laoai", build_orb_push_payload(snap), ttl=120)
+            except Exception as exc:
+                self._log("WARN", f"TTS 完成后推送 PhoneBox 状态失败：{exc}")
+        return snap
 
     def _spectrum_for_audio_url_locked(self, audio_url: str | None) -> dict[str, Any] | None:
         if not audio_url or not audio_url.startswith("/api/audio/"):
@@ -1006,6 +1027,7 @@ class PreviewRuntime:
                 "last_audio_url": self._last_audio_url,
                 "audio_spectrum_url": audio_spectrum_url,
                 "tts_active": self._tts_active,
+                "keep_orb": self._keep_orb,
                 "tts_seq": self._tts_seq,
                 "tts_started_at_ms": self._tts_started_at_ms,
                 "tts_duration_ms": self._tts_duration_ms,
@@ -1638,3 +1660,133 @@ class PreviewRuntime:
         resp = client.goto_page(target, countdown=countdown)
         self._log("INFO", f"PhoneBox 切页：POST /api/goto/{target}?countdown={countdown}")
         return {"ok": True, "agent_url": eff_agent, "page": target, "countdown": countdown, "response": resp}
+
+    # ==================== Internal Host-Assist Callbacks for Speaker APK ====================
+    # NOTE: These methods back /api/internal/apk/* endpoints called by the Speaker APK
+    # (io.github.gundamff.lx04onebot) when fulfilling its public :8876/v1/* contract.
+    # They are NOT the primary public API for AstrBot / DSH / external backends.
+
+    def synthesize_tts_for_apk(self, text: str) -> dict[str, Any]:
+        """Internal host assist: synthesize speech for Speaker APK using existing TTS config.
+
+        Preserves the configured provider and default voice (e.g. MiMo mimo-v2.5-tts / 茉莉)
+        with play_audio=False so audio is played only on the speaker's STREAM_ALARM channel.
+        """
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise ValueError("缺少需要合成播报的 text 文本。")
+
+        tts_cfg = replace(self.config.tts, play_audio=False, save_audio=True)
+        tts = create_tts_provider(tts_cfg)
+        res = asyncio.run(tts.speak(cleaned))
+        if res is None or not res.audio_path:
+            raise RuntimeError(
+                f"TTS 合成未产出可播音频文件（provider={res.provider if res else tts_cfg.provider}）。"
+            )
+
+        audio_name = Path(res.audio_path).name
+        audio_url = f"/api/audio/{audio_name}"
+        audio_duration_ms = 0
+        spec = self.get_audio_spectrum(audio_name)
+        if spec:
+            audio_duration_ms = int(spec.get("duration_ms") or 0)
+
+        with self._lock:
+            self._last_audio_url = audio_url
+            self._tts_duration_ms = audio_duration_ms
+
+        self._log(
+            "INFO",
+            f"[APK 协助 TTS] provider={res.provider} audio={audio_url} dur_ms={audio_duration_ms}",
+        )
+        return {
+            "ok": True,
+            "internal_assist": True,
+            "text": cleaned,
+            "audio_url": audio_url,
+            "audio_spectrum_url": f"{audio_url}/spectrum",
+            "audio_duration_ms": audio_duration_ms,
+            "tts_provider": res.provider,
+            "detail": res.detail,
+        }
+
+    def assist_apk_orb(
+        self,
+        *,
+        state: str = "thinking",
+        subtitle: str | None = None,
+        user_text: str | None = None,
+        turn_source: str | None = "proactive",
+        keep_orb: bool = True,
+        goto_orb: bool = True,
+        audio_url: str | None = None,
+        tts_started_at_ms: int | None = None,
+        tts_duration_ms: int | None = None,
+        tts_done: bool = False,
+        thinking_stage: str | None = None,
+        thinking_detail: str | None = None,
+        thinking_text: str | None = None,
+        thinking_started_at_ms: int | None = None,
+        agent_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Internal host assist: update orb snapshot and drive PhoneBox laoai-orb for Speaker APK.
+
+        Enforces minDwellSec=0, switchCountdownSec=0, laoai-orb idleSec>=120, and preserves
+        custom-html-only (never rewrites options.url).
+        """
+        snap = self.set_preview_orb_state(
+            state,
+            subtitle=subtitle,
+            user_text=user_text,
+            turn_source=turn_source,
+            audio_url=audio_url,
+            tts_started_at_ms=tts_started_at_ms,
+            tts_duration_ms=tts_duration_ms,
+            tts_done=tts_done,
+            keep_orb=keep_orb,
+            thinking_stage=thinking_stage,
+            thinking_detail=thinking_detail,
+            thinking_text=thinking_text,
+            thinking_started_at_ms=thinking_started_at_ms,
+        )
+
+        pb = self.config.phonebox
+        phonebox_goto_ok = False
+        phonebox_push_ok = False
+        phonebox_error = ""
+
+        if pb.enabled:
+            eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
+            client = PhoneBoxClient(eff_agent, timeout=2.0)
+            target_page = pb.orb_page_id or "laoai-orb"
+            min_idle = max(120, int(pb.idle_return_seconds or 120))
+            if goto_orb:
+                try:
+                    client.ensure_instant_switch(orb_page_id=target_page, min_idle_sec=min_idle)
+                except Exception as exc:
+                    phonebox_error = str(exc)
+                try:
+                    client.goto_page(target_page, countdown=0)
+                    phonebox_goto_ok = True
+                    phonebox_error = ""
+                except Exception as exc:
+                    phonebox_error = str(exc)
+            try:
+                client.push_value("laoai", build_orb_push_payload(snap), ttl=120)
+                phonebox_push_ok = True
+            except Exception as exc:
+                if not phonebox_error:
+                    phonebox_error = str(exc)
+
+        self._log(
+            "INFO",
+            f"[APK 协助 Orb] state={state} keep_orb={keep_orb} goto={phonebox_goto_ok} push={phonebox_push_ok}",
+        )
+        return {
+            "ok": True,
+            "internal_assist": True,
+            "phonebox_goto": phonebox_goto_ok,
+            "phonebox_push": phonebox_push_ok,
+            "phonebox_error": phonebox_error,
+            "orb": snap,
+        }

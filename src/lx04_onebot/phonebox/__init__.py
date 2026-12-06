@@ -17,6 +17,7 @@ from lx04_onebot.phonebox.client import (
     build_custom_html_orb_snippet,
     build_exportable_pages_bundle,
     build_orb_page_config,
+    build_orb_push_payload,
 )
 
 __all__ = [
@@ -31,4 +32,5 @@ __all__ = [
     "build_custom_html_orb_snippet",
     "build_exportable_pages_bundle",
     "build_orb_page_config",
+    "build_orb_push_payload",
 ]

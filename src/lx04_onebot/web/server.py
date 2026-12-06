@@ -281,6 +281,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 tts_started = body.get("tts_started_at_ms")
                 tts_duration = body.get("tts_duration_ms")
                 tts_done = bool(body.get("tts_done", False))
+                keep_orb = body.get("keep_orb")
                 thinking_text = body.get("thinking_text")
                 thinking_append = bool(body.get("thinking_append", False))
                 thinking_stage = body.get("thinking_stage")
@@ -296,6 +297,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     tts_started_at_ms=int(tts_started) if isinstance(tts_started, (int, float)) else None,
                     tts_duration_ms=int(tts_duration) if isinstance(tts_duration, (int, float)) else None,
                     tts_done=tts_done,
+                    keep_orb=bool(keep_orb) if isinstance(keep_orb, bool) else None,
                     thinking_text=thinking_text if isinstance(thinking_text, str) else None,
                     thinking_append=thinking_append,
                     thinking_stage=thinking_stage if isinstance(thinking_stage, str) else None,
@@ -326,11 +328,60 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/orb/tts-done":
                 audio_url = body.get("audio_url")
                 reason = str(body.get("reason", "tts_done") or "tts_done")
+                push_phonebox = bool(body.get("push_phonebox", False))
                 snap = rt.mark_tts_done(
                     audio_url=audio_url if isinstance(audio_url, str) else None,
                     reason=reason,
+                    push_phonebox=push_phonebox,
                 )
                 self._send_json(HTTPStatus.OK, snap)
+                return
+
+            # Internal host-assist callbacks invoked ONLY by the Speaker APK (:8876/v1/*).
+            # External backends (AstrBot, DSH Tavern, etc.) must call the Speaker APK directly,
+            # NOT these internal host-assist endpoints.
+            if path == "/api/internal/apk/tts":
+                text = str(body.get("text", ""))
+                res = rt.synthesize_tts_for_apk(text)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/internal/apk/orb":
+                state = str(body.get("state", "thinking") or "thinking")
+                subtitle = body.get("subtitle")
+                user_text = body.get("user_text")
+                turn_source = body.get("turn_source")
+                keep_orb = bool(body.get("keep_orb", True))
+                goto_orb = bool(body.get("goto_orb", True))
+                audio_url = body.get("audio_url")
+                tts_started = body.get("tts_started_at_ms")
+                tts_duration = body.get("tts_duration_ms")
+                tts_done = bool(body.get("tts_done", False))
+                thinking_stage = body.get("thinking_stage")
+                thinking_detail = body.get("thinking_detail")
+                thinking_text = body.get("thinking_text")
+                thinking_started = body.get("thinking_started_at_ms")
+                agent_url = body.get("agent_url")
+                res = rt.assist_apk_orb(
+                    state=state,
+                    subtitle=subtitle if isinstance(subtitle, str) else None,
+                    user_text=user_text if isinstance(user_text, str) else None,
+                    turn_source=turn_source if isinstance(turn_source, str) else "proactive",
+                    keep_orb=keep_orb,
+                    goto_orb=goto_orb,
+                    audio_url=audio_url if isinstance(audio_url, str) else None,
+                    tts_started_at_ms=int(tts_started) if isinstance(tts_started, (int, float)) else None,
+                    tts_duration_ms=int(tts_duration) if isinstance(tts_duration, (int, float)) else None,
+                    tts_done=tts_done,
+                    thinking_stage=thinking_stage if isinstance(thinking_stage, str) else None,
+                    thinking_detail=thinking_detail if isinstance(thinking_detail, str) else None,
+                    thinking_text=thinking_text if isinstance(thinking_text, str) else None,
+                    thinking_started_at_ms=(
+                        int(thinking_started) if isinstance(thinking_started, (int, float)) else None
+                    ),
+                    agent_url=agent_url if isinstance(agent_url, str) else None,
+                )
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/phonebox/config":

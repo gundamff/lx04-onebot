@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     public static final String EXTRA_PHONEBOX_ENABLED = "phonebox_enabled";
     public static final String EXTRA_ASR_MODE = "asr_mode";
     public static final String EXTRA_SKIP_WAKE_SPEECH = "skip_wake_speech";
+    public static final String EXTRA_SKIP_AUDIO_MUTE = "skip_audio_mute";
+    public static final String EXTRA_ORB_STATE = "orb_state";
     public static final String EXTRA_TTS_AUDIO_URL = "tts_audio_url";
     public static final String EXTRA_USER_TEXT = "user_text";
     public static final String EXTRA_REPLY_TEXT = "reply_text";
@@ -339,11 +341,25 @@ public class MainActivity extends Activity {
             // Already being brought to front by this intent — only switch UI.
             // Calling returnToOrb()/startActivity here re-enters onNewIntent and storms.
             boolean skipWakeSpeech = isOfficialInterceptIntent(intent);
-            if (skipWakeSpeech) {
+            boolean skipAudioMute = intent != null && intent.getBooleanExtra(EXTRA_SKIP_AUDIO_MUTE, false);
+            if (skipWakeSpeech && !skipAudioMute) {
                 LocalAudioGate.get().muteAsync("return_to_orb");
             }
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            switchToOrbUi(false, skipWakeSpeech, true);
+            switchToOrbUi(false, skipWakeSpeech, !skipAudioMute);
+            if (skipAudioMute && intent != null) {
+                String stateExtra = intent.getStringExtra(EXTRA_ORB_STATE);
+                String replyExtra = intent.getStringExtra(EXTRA_REPLY_TEXT);
+                String userExtra = intent.getStringExtra(EXTRA_USER_TEXT);
+                if (stateExtra != null || replyExtra != null || userExtra != null) {
+                    WakeSpeechHelper.clearCaptionsOnly(
+                            webView,
+                            uiHandler,
+                            stateExtra != null && !stateExtra.trim().isEmpty() ? stateExtra.trim() : "thinking",
+                            replyExtra != null ? replyExtra : ""
+                    );
+                }
+            }
             return;
         }
         if ("settings".equalsIgnoreCase(stage)) {
@@ -933,9 +949,11 @@ public class MainActivity extends Activity {
         if (!fromJs) {
             boolean prewarmOnly = false;
             boolean officialIntercept = skipWakeSpeech;
+            boolean skipAudioMute = false;
             try {
                 Intent it = getIntent();
                 prewarmOnly = it != null && it.getBooleanExtra("prewarm", false);
+                skipAudioMute = it != null && it.getBooleanExtra(EXTRA_SKIP_AUDIO_MUTE, false);
                 if (prewarmOnly) {
                     it.removeExtra("prewarm");
                     setIntent(it);
@@ -949,8 +967,11 @@ public class MainActivity extends Activity {
                 WakeSpeechHelper.start(MainActivity.this, webView, uiHandler, extractOrigin(readPersistedServiceUrl()));
             } else if (!prewarmOnly) {
                 Log.i(WakeSpeechHelper.TAG, "MainActivity.switchToOrbUi asr_mode=official_intercept -> skip WakeSpeechHelper");
-                // Device-local mute BEFORE UI work (Goldloli AudioGate timing).
-                LocalAudioGate.get().muteAsync("switchToOrbUi");
+                // Device-local mute BEFORE UI work (Goldloli AudioGate timing),
+                // skipped for proactive announcements so official alarms/reminders stay audible.
+                if (!skipAudioMute) {
+                    LocalAudioGate.get().muteAsync("switchToOrbUi");
+                }
                 WakeSpeechHelper.stop(MainActivity.this);
                 if (clearCaptionsOnSkip) {
                     WakeSpeechHelper.clearCaptionsOnly(webView, uiHandler, "listening", "我在");
