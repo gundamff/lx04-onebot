@@ -16,6 +16,49 @@ CONVERSATION_MODE_ALIASES: dict[str, str] = {
     "turn_based": "onebot",
 }
 SUPPORTED_WAKE_SOURCES = ("native_xiaoai", "custom_kws")
+SUPPORTED_DIALOGUE_PIPELINES = ("turn", "realtime")
+SUPPORTED_BACKEND_KINDS = ("stock", "onebot", "realtime_adapter")
+SUPPORTED_PROACTIVE_MODES = ("turn", "realtime")
+LIVE_COMBOS = {
+    ("native_xiaoai", "turn", "onebot", "turn"),
+}
+
+
+def derive_axes_from_legacy(conversation_mode: str, wake_source: str) -> dict[str, str]:
+    """Map legacy conversation.mode + wake_source onto four user-facing axes."""
+    mode = normalize_conversation_mode(conversation_mode)
+    wake = (wake_source or "native_xiaoai").strip().lower()
+    if mode == "stock_xiaoai":
+        dialogue, backend = "turn", "stock"
+    elif mode == "realtime_voice":
+        dialogue, backend = "realtime", "realtime_adapter"
+    else:
+        dialogue, backend = "turn", "onebot"
+    if wake not in SUPPORTED_WAKE_SOURCES:
+        wake = "native_xiaoai"
+    return {"wake": wake, "dialogue": dialogue, "backend": backend, "proactive": "turn"}
+
+
+def legacy_mode_from_axes(dialogue: str, backend: str) -> str:
+    """Derive legacy conversation.mode from dialogue x backend."""
+    d = (dialogue or "turn").strip().lower()
+    b = (backend or "onebot").strip().lower()
+    if b == "stock":
+        return "stock_xiaoai"
+    if d == "realtime" or b == "realtime_adapter":
+        return "realtime_voice"
+    return "onebot"
+
+
+def is_combo_live(wake: str, dialogue: str, backend: str, proactive: str = "turn") -> bool:
+    key = (
+        (wake or "").strip().lower(),
+        (dialogue or "").strip().lower(),
+        (backend or "").strip().lower(),
+        (proactive or "turn").strip().lower(),
+    )
+    return key in LIVE_COMBOS
+
 DEFAULT_WEB_PORT = 8875  # Avoids PhoneBox PC admin default port 8765
 PHONEBOX_RESERVED_PORT = 8765
 
@@ -312,6 +355,14 @@ class DailyManagementBridgeConfig:
 
 
 @dataclass(frozen=True)
+class ProactiveConfig:
+    """Proactive dialogue axis (LAN speak API today; realtime proactive not yet)."""
+
+    mode: str = "turn"  # turn | realtime
+    speak_base_url_hint: str = "http://<speaker-lan-ip>:8876"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     device: DeviceConfig = field(default_factory=DeviceConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
@@ -323,6 +374,7 @@ class AppConfig:
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     web: WebConfig = field(default_factory=WebConfig)
     phonebox: PhoneBoxConfig = field(default_factory=PhoneBoxConfig)
+    proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
     daily_management_bridge: DailyManagementBridgeConfig = field(
         default_factory=DailyManagementBridgeConfig
     )
@@ -341,7 +393,7 @@ def validate_config(cfg: AppConfig) -> None:
     if model != SUPPORTED_DEVICE_MODEL:
         raise ConfigError(
             f"Unsupported target device model {cfg.device.expected_model!r}. "
-            "lx04-onebot ONLY targets LX04; never apply LX04 firmware or workflows to X08E or other models."
+            "lx04-onebot only targets the Xiaomi LX04 speaker."
         )
 
     if cfg.device.source_mode not in {"mock", "logcat_stub"}:
@@ -352,6 +404,18 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.pipeline.wake_source not in SUPPORTED_WAKE_SOURCES:
         raise ConfigError(f"Unknown pipeline.wake_source: {cfg.pipeline.wake_source!r}")
+
+    if cfg.proactive.mode not in SUPPORTED_PROACTIVE_MODES:
+        raise ConfigError(f"Unknown proactive.mode: {cfg.proactive.mode!r}")
+
+    axes = derive_axes_from_legacy(cfg.conversation.mode, cfg.pipeline.wake_source)
+    axes["proactive"] = cfg.proactive.mode
+    if axes["backend"] == "stock" and axes["wake"] != "native_xiaoai":
+        raise ConfigError(
+            "Backend 'stock' (official XiaoAI passthrough) requires wake=native_xiaoai; custom KWS is invalid."
+        )
+    if axes["backend"] == "stock" and axes["dialogue"] != "turn":
+        raise ConfigError("Backend 'stock' only supports turn dialogue (official passthrough).")
 
     if cfg.conversation.mode == "stock_xiaoai" and cfg.pipeline.wake_source != "native_xiaoai":
         raise ConfigError(
@@ -618,6 +682,17 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         route_prefixes=tuple(raw_prefixes),
     )
 
+
+    proactive_raw = _as_dict(raw, "proactive") if "proactive" in raw else {}
+    if not isinstance(proactive_raw, dict):
+        raise ConfigError("Config section [proactive] must be a table.")
+    proactive = ProactiveConfig(
+        mode=str(proactive_raw.get("mode", ProactiveConfig.mode)).strip().lower() or "turn",
+        speak_base_url_hint=str(
+            proactive_raw.get("speak_base_url_hint", ProactiveConfig.speak_base_url_hint)
+        ),
+    )
+
     cfg = AppConfig(
         device=device,
         conversation=conversation,
@@ -629,6 +704,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         maintenance=maintenance,
         web=web,
         phonebox=phonebox,
+        proactive=proactive,
         daily_management_bridge=bridge,
     )
     validate_config(cfg)
@@ -768,6 +844,10 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"port = {_toml_val(cfg.web.port)}",
         f"status_data_file = {_toml_val(cfg.web.status_data_file)}",
         "",
+        "[proactive]",
+        f"mode = {_toml_val(cfg.proactive.mode)}",
+        f"speak_base_url_hint = {_toml_val(cfg.proactive.speak_base_url_hint)}",
+        "",
         "[phonebox]",
         f"enabled = {_toml_val(cfg.phonebox.enabled)}",
         f"agent_url = {_toml_val(cfg.phonebox.agent_url)}",
@@ -808,7 +888,22 @@ def config_to_basic_settings_dict(
     Intentionally excludes: quota dashboard config, smart home, extra platform LLM keys/models,
     and plugin-specific options. Secrets are represented as boolean presence flags only.
     """
+    axes = derive_axes_from_legacy(cfg.conversation.mode, cfg.pipeline.wake_source)
+    axes["proactive"] = cfg.proactive.mode
+    live = is_combo_live(axes["wake"], axes["dialogue"], axes["backend"], axes["proactive"])
     return {
+        "axes": {
+            "wake": axes["wake"],
+            "dialogue": axes["dialogue"],
+            "backend": axes["backend"],
+            "proactive": axes["proactive"],
+            "live": live,
+            "delivery_note": (
+                "当前已交付：原生唤醒 + 轮次对话 + OneBot + 主动播报 :8876"
+                if live
+                else "当前组合含尚未交付能力；可先配置，但请勿期待现网已可用"
+            ),
+        },
         "conversation": {
             "mode": cfg.conversation.mode,
             "disable_mijia_in_stock_mode": cfg.conversation.disable_mijia_in_stock_mode,
@@ -873,6 +968,13 @@ def config_to_basic_settings_dict(
             "listening_label": cfg.display.listening_label,
             "thinking_label": cfg.display.thinking_label,
             "speaking_label": cfg.display.speaking_label,
+        },
+        "proactive": {
+            "mode": cfg.proactive.mode,
+            "speak_base_url_hint": cfg.proactive.speak_base_url_hint,
+            "apk_port": 8876,
+            "endpoints": ["/v1/health", "/v1/show-orb", "/v1/speak", "/v1/stop"],
+            "live": cfg.proactive.mode == "turn",
         },
         "maintenance": {
             "expected_model": cfg.device.expected_model,

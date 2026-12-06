@@ -3,468 +3,595 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>老爱桌面 · PhoneBox 电脑管理配置页</title>
+  <title>老爱桌面 · 电脑管理配置</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #070b14;
-      --card: #101726;
-      --card-2: #151e31;
-      --border: rgba(148, 163, 184, 0.2);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --primary: #38bdf8;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --danger: #fb7185;
+      --bg: #070b14; --card: #101726; --card-2: #151e31; --border: rgba(148,163,184,.2);
+      --text: #f1f5f9; --muted: #94a3b8; --primary: #38bdf8; --ok: #34d399; --warn: #fbbf24; --danger: #fb7185;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 20px;
-      background: var(--bg);
-      color: var(--text);
-      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-      line-height: 1.5;
-    }
-    .wrap { max-width: 920px; margin: 0 auto; }
-    .head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-bottom: 16px;
-    }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text);
+      font-family: "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; line-height: 1.5; }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    .head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
     .head h1 { margin: 0; font-size: 20px; }
     .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
     .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
-    .pill {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      background: rgba(56, 189, 248, 0.14);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      color: #bae6fd;
-    }
-    .pill.ok { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.38); color: #a7f3d0; }
-    .pill.warn { background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.4); color: #fde68a; }
-    .pill.danger { background: rgba(251, 113, 133, 0.14); border-color: rgba(251, 113, 133, 0.45); color: #fecdd3; }
-    .banner {
-      padding: 10px 14px;
-      border-radius: 12px;
-      background: rgba(56, 189, 248, 0.08);
-      border: 1px solid rgba(56, 189, 248, 0.25);
-      font-size: 13px;
-      color: #cbd5e1;
-      margin-bottom: 16px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 16px 18px;
-      margin-bottom: 16px;
-    }
-    .card h2 { margin: 0 0 10px; font-size: 16px; }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 14px;
-    }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+      background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.35); color: #bae6fd; }
+    .pill.ok { background: rgba(52,211,153,.14); border-color: rgba(52,211,153,.38); color: #a7f3d0; }
+    .pill.warn { background: rgba(251,191,36,.14); border-color: rgba(251,191,36,.4); color: #fde68a; }
+    .pill.danger { background: rgba(251,113,133,.14); border-color: rgba(251,113,133,.45); color: #fecdd3; }
+    .banner { padding: 10px 14px; border-radius: 12px; background: rgba(56,189,248,.08);
+      border: 1px solid rgba(56,189,248,.25); font-size: 13px; color: #cbd5e1; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 6px; font-size: 16px; }
+    .card .step-hint { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
     @media (max-width: 680px) { .grid-2 { grid-template-columns: 1fr; } }
     label.field { display: block; margin-bottom: 10px; font-size: 13px; }
     label.field > span { display: block; margin-bottom: 5px; color: #cbd5e1; font-weight: 600; }
-    select, input[type="text"], input[type="number"], input[type="url"], textarea {
-      width: 100%;
-      padding: 9px 11px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: var(--card-2);
-      color: var(--text);
-      font-size: 13.5px;
-    }
-    textarea { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; min-height: 110px; }
+    select, input[type="text"], input[type="number"], input[type="url"], input[type="password"], textarea {
+      width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--card-2); color: var(--text); font-size: 13.5px; }
+    textarea { font-family: ui-monospace,Consolas,monospace; font-size: 11.5px; min-height: 110px; }
     .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
     .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
-    .btn {
-      padding: 8px 14px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: var(--card-2);
-      color: var(--text);
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-    }
+    .btn { padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--card-2);
+      color: var(--text); cursor: pointer; font-size: 13px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; }
     .btn-primary { background: #0284c7; border-color: #38bdf8; color: #f0f9ff; }
     .btn-ok { background: #047857; border-color: #34d399; color: #ecfdf5; }
     .status-line { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
     .status-line.ok { color: var(--ok); }
     .status-line.err { color: var(--danger); }
-    code { background: rgba(148, 163, 184, 0.14); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+    code { background: rgba(148,163,184,.14); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+    .nested { margin-top: 10px; padding: 12px; border-radius: 12px; background: rgba(15,23,42,.55); border: 1px dashed var(--border); }
+    .nested h3 { margin: 0 0 8px; font-size: 13px; color: #e2e8f0; }
+    .hidden { display: none !important; }
+    .badge-live { color: var(--ok); font-weight: 700; }
+    .badge-soon { color: var(--warn); font-weight: 700; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="head">
       <div>
-        <h1>老爱桌面 · PhoneBox 电脑管理配置页</h1>
-        <div class="sub">音箱 4 寸屏仅显示 PhoneBox 表情球页面与点按，正式配置统一在电脑端管理页完成。</div>
+        <h1>老爱桌面 · 电脑管理配置</h1>
+        <div class="sub">先选要做什么，再只展开这一步真正需要的配置。音箱 4 寸屏只负责表情球与点按。</div>
       </div>
       <div class="pill-row">
-        <span id="portBadge" class="pill ok">本仓服务 :8875（未占 PhoneBox :8765）</span>
+        <span id="portBadge" class="pill ok">本仓服务 :8875</span>
+        <span id="deliveryBadge" class="pill warn">交付状态检测中…</span>
         <span id="pbProbeBadge" class="pill warn">PhoneBox 检测中…</span>
       </div>
     </div>
 
     <div class="banner">
-      <strong>架构边界：</strong>
-      表情球以官方 PhoneBox <code>Pages + Custom HTML / 网页地址</code> 页面呈现（<code>laoai-orb</code>）；
-      唤醒截流（Path B 官方 ASR）、设备侧 <code>LocalAudioGate</code> mute、TTS 播报与保活仍由本仓桥接与服务完成。
-      <a href="/settings" style="color:#7dd3fc;margin-left:8px;">打开完整高级设置 →</a>
-      <a href="/phonebox/orb" target="_blank" style="color:#6ee7b7;margin-left:10px;">预览表情球页 ↗</a>
+      <strong>当前已交付：</strong>原生唤醒 + 轮次对话 + OneBot（AstrBot 等插件）+ 主动播报 <code>:8876</code>。
+      其他组合可先配置，但会标明「尚未交付」。
+      <a href="/settings" style="color:#7dd3fc;margin-left:8px;">高级设置 →</a>
+      <a href="/phonebox/orb" target="_blank" style="color:#6ee7b7;margin-left:10px;">预览表情球 ↗</a>
     </div>
 
-    <!-- Core Two Orthogonal Dropdowns -->
-    <form id="coreSettingsForm" class="card">
-      <h2>1. 对话与唤醒设置（两个正交维度）</h2>
-      <div class="grid-2">
-        <label class="field">
-          <span>对话管道 / 后端</span>
-          <select id="pbConvMode" name="conversation_mode">
-            <option value="stock_xiaoai">官方原版小爱 (stock_xiaoai · 不接管问答、保留米家)</option>
-            <option value="onebot">轮次对话 (turn_based / onebot · 现网 Path B 官方截流主路)</option>
-            <option value="realtime_voice">实时对话 (realtime_voice · 全双工预留，最后做)</option>
-          </select>
-          <p class="hint">决定一轮对话如何流转；不改系统 HOME、不装 Nabu。</p>
-        </label>
-
+    <form id="coreSettingsForm">
+      <!-- 1 Wake -->
+      <div class="card">
+        <h2>1. 唤醒</h2>
+        <p class="step-hint">先选怎么唤醒音箱。</p>
         <label class="field">
           <span>唤醒来源</span>
-          <select id="pbWakeSource" name="wake_source">
-            <option value="native_xiaoai">原生「小爱同学」（推荐 · 多设备仲裁 + Path B 截流）</option>
-            <option value="custom_kws">自定义 KWS（预留 · 尚未完整实现）</option>
-          </select>
-          <p id="matrixHint" class="hint">官方原版小爱仅支持原生唤醒；轮次/实时模式均与唤醒来源正交。</p>
-        </label>
-      </div>
-
-      <div class="grid-2">
-        <label class="field">
-          <span>OneBot 连接模式（轮次对话）</span>
-          <select id="pbObMode">
-            <option value="reverse_ws">OneBot 反向 WebSocket（连 AstrBot :6199）</option>
-            <option value="local_echo_ws">本机 OneBot WS 回声测试</option>
-            <option value="mock">离线 Mock</option>
-            <option value="forward_ws">OneBot 正向 WebSocket</option>
+          <select id="axWake">
+            <option value="native_xiaoai">原生「小爱同学」（已交付 · Path B 官方截流）</option>
+            <option value="custom_kws">自定义 KWS（尚未交付）</option>
           </select>
         </label>
-        <label class="field">
-          <span>OneBot 反向 WS 地址</span>
-          <input id="pbObReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
-        </label>
+        <div id="wakeCustomPanel" class="nested hidden">
+          <h3>自定义唤醒（尚未交付）</h3>
+          <label class="field">
+            <span>唤醒词</span>
+            <input id="wakeWord" type="text" placeholder="例如：小爱同学" />
+          </label>
+          <p class="hint">完整自定义 KWS 引擎尚未实装；此处仅预留配置。</p>
+        </div>
       </div>
 
-      <div class="btn-row">
-        <button type="submit" id="pbSaveCoreBtn" class="btn btn-primary">保存配置至本地 config.local.toml</button>
-        <button type="button" id="pbTestConnBtn" class="btn">测试 OneBot 连通</button>
-        <span id="pbCoreFeedback" class="status-line" style="margin:0;"></span>
+      <!-- 2 Dialogue -->
+      <div class="card">
+        <h2>2. 对话</h2>
+        <p class="step-hint">选轮次或实时后，再出现对应语音配置。</p>
+        <label class="field">
+          <span>对话管道</span>
+          <select id="axDialogue">
+            <option value="turn">轮次对话（已交付主路）</option>
+            <option value="realtime">实时 / 全双工（尚未交付）</option>
+          </select>
+        </label>
+
+        <div id="dialogueTurnPanel" class="nested">
+          <h3>轮次对话 · 语音</h3>
+          <div id="turnAsrPanel" class="hidden">
+            <label class="field">
+              <span>ASR 超时（秒）</span>
+              <input id="asrTimeout" type="number" min="1" max="60" step="0.5" value="10" />
+            </label>
+            <p class="hint">自定义唤醒路径下才会用到独立 ASR 超时；原生唤醒走官方截流。</p>
+          </div>
+          <label class="field">
+            <span>TTS 引擎</span>
+            <select id="ttsProvider">
+              <option value="auto">自动（有 MiMo Key 优先 MiMo，否则本机/兜底）</option>
+              <option value="mimo_tts">小米 MiMo TTS</option>
+              <option value="system_tts">本机系统 TTS</option>
+              <option value="edge_tts">edge-tts</option>
+              <option value="local_command">本地命令行引擎</option>
+              <option value="http">HTTP TTS 服务</option>
+              <option value="wav_fallback">WAV 兜底提示音</option>
+            </select>
+          </label>
+          <div id="ttsMimoPanel" class="nested hidden">
+            <h3>MiMo TTS</h3>
+            <label class="field"><span>音色</span><input id="mimoVoice" type="text" placeholder="茉莉" /></label>
+            <label class="field"><span>API Key（只写入本机 secrets，不进仓库）</span>
+              <input id="mimoKey" type="password" placeholder="留空=不改动已保存密钥" autocomplete="off" /></label>
+            <p id="mimoKeyHint" class="hint"></p>
+          </div>
+          <div id="ttsLocalPanel" class="nested hidden">
+            <h3>本地 TTS 命令</h3>
+            <label class="field"><span>命令（空格分隔，写入配置）</span>
+              <input id="ttsLocalCmd" type="text" placeholder="piper --model xxx.onnx --output_file -" /></label>
+          </div>
+          <div id="ttsHttpPanel" class="nested hidden">
+            <h3>HTTP TTS</h3>
+            <label class="field"><span>Endpoint</span><input id="ttsHttpEndpoint" type="url" placeholder="http://127.0.0.1:5000/tts" /></label>
+          </div>
+          <div id="ttsEdgePanel" class="nested hidden">
+            <h3>edge-tts</h3>
+            <label class="field"><span>音色</span><input id="edgeVoice" type="text" placeholder="zh-CN-XiaoxiaoNeural" /></label>
+          </div>
+        </div>
+
+        <div id="dialogueRealtimePanel" class="nested hidden">
+          <h3>实时全双工（尚未交付）</h3>
+          <label class="field">
+            <span>对接厂家 / Provider</span>
+            <select id="rtProvider">
+              <option value="local_loopback">本机回环（调试桩）</option>
+              <option value="openai_realtime">OpenAI Realtime</option>
+              <option value="gemini_live">Gemini Live</option>
+              <option value="doubao_seeduplex">豆包 Seeduplex</option>
+              <option value="hermes">Hermes</option>
+              <option value="custom">自定义</option>
+            </select>
+          </label>
+          <div id="rtEndpointPanel" class="hidden">
+            <label class="field"><span>Endpoint URL</span>
+              <input id="rtEndpoint" type="text" placeholder="wss://…" /></label>
+          </div>
+          <div id="rtKeyPanel" class="hidden">
+            <label class="field"><span>API Key（只写入本机 secrets）</span>
+              <input id="rtKey" type="password" placeholder="留空=不改动" autocomplete="off" /></label>
+            <p id="rtKeyHint" class="hint"></p>
+          </div>
+          <p class="hint">云端实时实流尚未接通；保存配置不会假装已可用。</p>
+        </div>
+      </div>
+
+      <!-- 3 Backend -->
+      <div class="card">
+        <h2>3. 后端</h2>
+        <p class="step-hint">选 OneBot 或其他后端后，再展开连接方式。</p>
+        <label class="field">
+          <span>后端处理</span>
+          <select id="axBackend">
+            <option value="onebot">OneBot（AstrBot 等 agent 插件 · 已交付）</option>
+            <option value="stock">原版小爱透传（不接管问答）</option>
+            <option value="realtime_adapter">实时适配器（随实时对话 · 尚未交付）</option>
+          </select>
+        </label>
+        <div id="backendOnebotPanel" class="nested">
+          <h3>OneBot 连接</h3>
+          <div class="grid-2">
+            <label class="field">
+              <span>连接模式</span>
+              <select id="obMode">
+                <option value="reverse_ws">反向 WebSocket（连 AstrBot）</option>
+                <option value="local_echo_ws">本机回声测试</option>
+                <option value="mock">离线 Mock</option>
+                <option value="forward_ws">正向 WebSocket</option>
+              </select>
+            </label>
+            <label class="field" id="obUrlField">
+              <span>反向 WS 地址</span>
+              <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
+            </label>
+          </div>
+        </div>
+        <div id="backendStockPanel" class="nested hidden">
+          <h3>原版透传</h3>
+          <p class="hint">不接管问答，保留官方小爱链路。此后端要求原生唤醒。</p>
+        </div>
+        <div id="backendRtPanel" class="nested hidden">
+          <h3>实时适配器</h3>
+          <p class="hint">与上方「实时对话」厂家配置共用；尚未交付云端实流。</p>
+        </div>
+      </div>
+
+      <!-- 4 Proactive -->
+      <div class="card">
+        <h2>4. 主动对话</h2>
+        <p class="step-hint">可不经用户唤醒发起播报 / 会话。</p>
+        <label class="field">
+          <span>主动对话方式</span>
+          <select id="axProactive">
+            <option value="turn">轮次主动播报（已交付 · APK :8876）</option>
+            <option value="realtime">实时主动会话（尚未交付）</option>
+          </select>
+        </label>
+        <div id="proactiveTurnPanel" class="nested">
+          <h3>轮次主动播报合约</h3>
+          <p class="hint">音箱 APK 对外：<code>/v1/health</code> <code>/v1/show-orb</code> <code>/v1/speak</code> <code>/v1/stop</code>（默认端口 <code>8876</code>）。宿主机 <code>:8875</code> 不是公开主动入口。</p>
+        </div>
+        <div id="proactiveRtPanel" class="nested hidden">
+          <h3>实时主动（尚未交付）</h3>
+          <p class="hint">规划中：不经唤醒直接进入实时会话。当前不可用。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary">保存到本机 config.local.toml</button>
+          <button type="button" id="pbTestConnBtn" class="btn">测试连通</button>
+          <span id="pbCoreFeedback" class="status-line" style="margin:0;"></span>
+        </div>
       </div>
     </form>
 
-    <!-- PhoneBox Public API Page Installer -->
+    <!-- PhoneBox -->
     <div class="card">
-      <h2>2. 表情球注册为 PhoneBox 页面（官方公开接口）</h2>
+      <h2>5. PhoneBox 表情球页面</h2>
+      <p class="step-hint">与上轴正交：把表情球注册进官方 PhoneBox。</p>
       <div class="grid-2">
-        <label class="field">
-          <span>PhoneBox 电脑 Agent 地址（默认 :8765）</span>
-          <input id="pbAgentUrl" type="url" value="http://127.0.0.1:8765" />
-        </label>
-        <label class="field">
-          <span>本仓局域网访问地址（供音箱加载，避开 :8765）</span>
-          <input id="pbPublicBaseUrl" type="url" placeholder="http://192.168.31.161:8875" />
-        </label>
+        <label class="field"><span>PhoneBox Agent（默认 :8765）</span>
+          <input id="pbAgentUrl" type="url" value="http://127.0.0.1:8765" /></label>
+        <label class="field"><span>本仓局域网地址（供音箱加载）</span>
+          <input id="pbPublicBaseUrl" type="url" placeholder="http://192.168.x.x:8875" /></label>
       </div>
       <div class="grid-2">
-        <label class="field">
-          <span>表情球页面 ID（用于 /api/goto/&lt;id&gt;）</span>
-          <input id="pbOrbPageId" type="text" value="laoai-orb" />
-        </label>
-        <label class="field">
-          <span>PhoneBox 待机主页（ID 或页码，播完回主页）</span>
-          <input id="pbHomePage" type="text" value="home" />
-        </label>
+        <label class="field"><span>表情球页面 ID</span>
+          <input id="pbOrbPageId" type="text" value="laoai-orb" /></label>
+        <label class="field"><span>待机主页</span>
+          <input id="pbHomePage" type="text" value="home" /></label>
       </div>
       <div class="grid-2">
-        <label class="field">
-          <span>空闲自动回主页兜底秒数（PhoneBox 页面 idleSec）</span>
-          <input id="pbIdleSec" type="number" min="0" max="600" value="120" />
-        </label>
-        <label class="field">
-          <span>组件承载方式</span>
+        <label class="field"><span>空闲回主页秒数</span>
+          <input id="pbIdleSec" type="number" min="0" max="600" value="120" /></label>
+        <label class="field"><span>组件方式</span>
           <select id="pbWidgetMode">
-            <option value="html" selected>Custom HTML 沙盒组件（推荐 · 4 寸 LX04 稳定渲染）</option>
-            <option value="url">Web 网页地址组件（可选 · 载入 /phonebox/orb）</option>
+            <option value="html" selected>Custom HTML（推荐）</option>
+            <option value="url">Web 网页地址</option>
           </select>
         </label>
       </div>
-
       <div class="btn-row">
-        <button type="button" id="pbInstallBtn" class="btn btn-ok">一键写入 PhoneBox (PUT /api/settings)</button>
-        <button type="button" id="pbGotoOrbBtn" class="btn">切到表情球页</button>
-        <button type="button" id="pbGotoHomeBtn" class="btn">回到待机主页</button>
-        <button type="button" id="pbDownloadJsonBtn" class="btn">下载 PhoneBox 页面 JSON</button>
-        <a id="pbOpenOfficialAdmin" class="btn" href="http://127.0.0.1:8765/settings" target="_blank" rel="noopener noreferrer">打开 PhoneBox 管理页 ↗</a>
+        <button type="button" id="pbInstallBtn" class="btn btn-ok">写入 PhoneBox</button>
+        <button type="button" id="pbGotoOrbBtn" class="btn">切到表情球</button>
+        <button type="button" id="pbGotoHomeBtn" class="btn">回待机主页</button>
+        <button type="button" id="pbDownloadJsonBtn" class="btn">下载页面 JSON</button>
+        <a id="pbOpenOfficialAdmin" class="btn" href="http://127.0.0.1:8765/settings" target="_blank" rel="noopener noreferrer">PhoneBox 管理页 ↗</a>
       </div>
       <div id="pbInstallFeedback" class="status-line">尚未同步 PhoneBox。</div>
-
-      <div style="margin-top: 12px;">
-        <label class="field">
-          <span>Custom HTML 片段预览（也可手动粘贴进 PhoneBox Custom HTML 组件）</span>
-          <textarea id="pbCustomHtmlPreview" readonly></textarea>
-        </label>
-      </div>
+      <label class="field" style="margin-top:12px;"><span>Custom HTML 预览</span>
+        <textarea id="pbCustomHtmlPreview" readonly></textarea></label>
     </div>
   </div>
 
   <script>
-    (function () {
-      "use strict";
-      var $ = function (id) { return document.getElementById(id); };
-
-      function api(url, opts) {
-        opts = opts || {};
-        var headers = { "Content-Type": "application/json" };
-        return fetch(url, {
-          method: opts.method || "GET",
-          headers: headers,
-          body: opts.body ? JSON.stringify(opts.body) : undefined,
-        }).then(function (r) {
-          return r.json().catch(function () { return {}; }).then(function (data) {
-            if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
-            return data;
-          });
+  (function () {
+    "use strict";
+    var $ = function (id) { return document.getElementById(id); };
+    function show(el, on) { if (!el) return; if (on) el.classList.remove("hidden"); else el.classList.add("hidden"); }
+    function api(url, opts) {
+      opts = opts || {};
+      return fetch(url, {
+        method: opts.method || "GET",
+        headers: { "Content-Type": "application/json" },
+        body: opts.body ? JSON.stringify(opts.body) : undefined
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+          return data;
         });
+      });
+    }
+
+    function refreshWizard() {
+      var wake = $("axWake").value;
+      var dialogue = $("axDialogue").value;
+      var backend = $("axBackend").value;
+      var proactive = $("axProactive").value;
+
+      show($("wakeCustomPanel"), wake === "custom_kws");
+
+      show($("dialogueTurnPanel"), dialogue === "turn");
+      show($("dialogueRealtimePanel"), dialogue === "realtime");
+      show($("turnAsrPanel"), dialogue === "turn" && wake === "custom_kws");
+
+      if (backend === "stock" && wake !== "native_xiaoai") {
+        $("axWake").value = "native_xiaoai";
+        wake = "native_xiaoai";
+        show($("wakeCustomPanel"), false);
+      }
+      if (dialogue === "realtime" && backend === "stock") {
+        $("axBackend").value = "realtime_adapter";
+        backend = "realtime_adapter";
+      }
+      if (dialogue === "realtime" && backend === "onebot") {
+        // allow but nudge UI toward realtime_adapter
       }
 
-      function enforceMatrixRule() {
-        var mode = $("pbConvMode").value;
-        var wakeSel = $("pbWakeSource");
-        var kwsOpt = wakeSel.querySelector('option[value="custom_kws"]');
-        if (mode === "stock_xiaoai") {
-          wakeSel.value = "native_xiaoai";
-          if (kwsOpt) kwsOpt.disabled = true;
-          $("matrixHint").textContent = "官方原版小爱模式仅允许原生「小爱同学」唤醒（已自动锁定）。";
-        } else {
-          if (kwsOpt) kwsOpt.disabled = false;
-          $("matrixHint").textContent = wakeSel.value === "custom_kws"
-            ? "自定义 KWS 为预留选项（尚未完整实现）；现网主路仍使用原生唤醒 + Path B 官方截流。"
-            : "原生唤醒 + 轮次/实时模式为推荐组合；维度 A 与维度 B 相互正交。";
+      show($("backendOnebotPanel"), backend === "onebot");
+      show($("backendStockPanel"), backend === "stock");
+      show($("backendRtPanel"), backend === "realtime_adapter");
+
+      show($("proactiveTurnPanel"), proactive === "turn");
+      show($("proactiveRtPanel"), proactive === "realtime");
+
+      refreshTtsPanels();
+      refreshRealtimePanels();
+      refreshDeliveryBadge();
+    }
+
+    function refreshTtsPanels() {
+      var p = $("ttsProvider").value;
+      show($("ttsMimoPanel"), p === "mimo_tts" || p === "auto");
+      show($("ttsLocalPanel"), p === "local_command");
+      show($("ttsHttpPanel"), p === "http");
+      show($("ttsEdgePanel"), p === "edge_tts");
+    }
+
+    function refreshRealtimePanels() {
+      var p = $("rtProvider").value;
+      var needsCloud = p !== "local_loopback";
+      show($("rtEndpointPanel"), needsCloud);
+      show($("rtKeyPanel"), needsCloud);
+    }
+
+    function refreshDeliveryBadge() {
+      var live = ($("axWake").value === "native_xiaoai"
+        && $("axDialogue").value === "turn"
+        && $("axBackend").value === "onebot"
+        && $("axProactive").value === "turn");
+      var el = $("deliveryBadge");
+      if (live) {
+        el.className = "pill ok";
+        el.textContent = "当前组合：已交付主路";
+      } else {
+        el.className = "pill warn";
+        el.textContent = "当前组合：含尚未交付能力";
+      }
+    }
+
+    ["axWake","axDialogue","axBackend","axProactive","ttsProvider","rtProvider","obMode"].forEach(function (id) {
+      $(id).addEventListener("change", refreshWizard);
+    });
+
+    function loadAll() {
+      api("/api/settings").then(function (payload) {
+        var s = payload.settings || {};
+        var axes = s.axes || {};
+        $("axWake").value = axes.wake || (s.wake && s.wake.wake_source) || "native_xiaoai";
+        $("axDialogue").value = axes.dialogue || "turn";
+        $("axBackend").value = axes.backend || "onebot";
+        $("axProactive").value = (s.proactive && s.proactive.mode) || axes.proactive || "turn";
+        if (s.wake) $("wakeWord").value = s.wake.wake_word || "";
+        if (s.wake && s.wake.asr_timeout_seconds != null) $("asrTimeout").value = s.wake.asr_timeout_seconds;
+        if (s.connection) {
+          $("obMode").value = s.connection.mode || "reverse_ws";
+          $("obReverseUrl").value = s.connection.reverse_ws_url || "ws://127.0.0.1:6199/ws";
         }
-      }
+        if (s.playback) {
+          $("ttsProvider").value = s.playback.provider || "auto";
+          $("mimoVoice").value = s.playback.mimo_voice || "茉莉";
+          $("mimoKeyHint").textContent = s.playback.has_mimo_api_key ? "本机已保存 MiMo Key。" : "尚未保存 MiMo Key。";
+        }
+        if (s.realtime) {
+          $("rtProvider").value = s.realtime.provider || "local_loopback";
+          $("rtEndpoint").value = s.realtime.endpoint_url || "";
+          $("rtKeyHint").textContent = s.realtime.has_api_key ? "本机已保存实时 Key。" : "尚未保存实时 Key。";
+        }
+        refreshWizard();
 
-      $("pbConvMode").addEventListener("change", enforceMatrixRule);
-      $("pbWakeSource").addEventListener("change", enforceMatrixRule);
+        var web = payload.web || {};
+        var port = web.port || 8875;
+        var badge = $("portBadge");
+        if (web.port_conflict || port === 8765) {
+          badge.className = "pill danger";
+          badge.textContent = "端口 " + port + " 与 PhoneBox :8765 冲突";
+        } else {
+          badge.className = "pill ok";
+          badge.textContent = "本仓服务 :" + port + "（避开 :8765）";
+        }
+        var pb = payload.phonebox || {};
+        $("pbAgentUrl").value = pb.agent_url || "http://127.0.0.1:8765";
+        $("pbPublicBaseUrl").value = pb.public_base_url || window.location.origin;
+        $("pbOrbPageId").value = pb.orb_page_id || "laoai-orb";
+        $("pbHomePage").value = pb.home_page || "home";
+        $("pbIdleSec").value = pb.idle_return_seconds != null ? pb.idle_return_seconds : 120;
+        $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
+      }).catch(function (err) {
+        $("pbCoreFeedback").textContent = "读取配置失败：" + err.message;
+        $("pbCoreFeedback").className = "status-line err";
+      });
 
-      function loadAll() {
-        api("/api/settings").then(function (payload) {
-          var s = payload.settings || {};
-          $("pbConvMode").value = (s.conversation && s.conversation.mode) || "onebot";
-          $("pbWakeSource").value = (s.wake && s.wake.wake_source) || "native_xiaoai";
-          $("pbObMode").value = (s.connection && s.connection.mode) || "reverse_ws";
-          $("pbObReverseUrl").value = (s.connection && s.connection.reverse_ws_url) || "ws://127.0.0.1:6199/ws";
-          enforceMatrixRule();
+      api("/api/phonebox/status").then(function (st) {
+        var probe = st.probe || {};
+        var el = $("pbProbeBadge");
+        if (probe.reachable) {
+          el.className = "pill ok";
+          el.textContent = probe.orb_page_installed ? ("PhoneBox 在线 · 已注册 " + ((st.config||{}).orb_page_id||"")) : "PhoneBox 在线 · 待写入表情球";
+        } else {
+          el.className = "pill warn";
+          el.textContent = "PhoneBox 未检测到";
+        }
+        if (!$("pbPublicBaseUrl").value && st.lx04_base_url) $("pbPublicBaseUrl").value = st.lx04_base_url;
+      }).catch(function () {});
+      refreshSnippet();
+    }
 
-          var web = payload.web || {};
-          var port = web.port || 8875;
-          var badge = $("portBadge");
-          if (web.port_conflict || port === 8765) {
-            badge.className = "pill danger";
-            badge.textContent = "警告：本仓端口 " + port + " 与 PhoneBox :8765 冲突！";
-          } else {
-            badge.className = "pill ok";
-            badge.textContent = "本仓服务 :" + port + "（已避开 PhoneBox :8765）";
-          }
+    function refreshSnippet() {
+      var base = encodeURIComponent($("pbPublicBaseUrl").value.trim());
+      var useUrl = $("pbWidgetMode").value === "url" ? "1" : "0";
+      api("/api/phonebox/page-json?base_url=" + base + "&use_url_widget=" + useUrl)
+        .then(function (data) { $("pbCustomHtmlPreview").value = data.custom_html || ""; })
+        .catch(function () {});
+    }
+    $("pbWidgetMode").addEventListener("change", refreshSnippet);
+    $("pbPublicBaseUrl").addEventListener("change", refreshSnippet);
 
-          var pb = payload.phonebox || {};
-          $("pbAgentUrl").value = pb.agent_url || "http://127.0.0.1:8765";
-          $("pbPublicBaseUrl").value = pb.public_base_url || window.location.origin;
-          $("pbOrbPageId").value = pb.orb_page_id || "laoai-orb";
-          $("pbHomePage").value = pb.home_page || "home";
-          $("pbIdleSec").value = pb.idle_return_seconds !== undefined ? pb.idle_return_seconds : 120;
-          $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
-        }).catch(function (err) {
-          $("pbCoreFeedback").textContent = "读取配置失败：" + err.message;
-          $("pbCoreFeedback").className = "status-line err";
-        });
+    $("coreSettingsForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var fb = $("pbCoreFeedback");
+      fb.textContent = "正在保存…";
+      fb.className = "status-line";
+      var body = {
+        axes: {
+          wake: $("axWake").value,
+          dialogue: $("axDialogue").value,
+          backend: $("axBackend").value,
+          proactive: $("axProactive").value
+        },
+        wake: {
+          wake_source: $("axWake").value,
+          wake_word: $("wakeWord").value,
+          asr_timeout_seconds: Number($("asrTimeout").value) || 10
+        },
+        connection: {
+          mode: $("obMode").value,
+          reverse_ws_url: $("obReverseUrl").value.trim()
+        },
+        playback: {
+          provider: $("ttsProvider").value,
+          mimo_voice: $("mimoVoice").value,
+          mimo_api_key: $("mimoKey").value.trim()
+        },
+        realtime: {
+          provider: $("rtProvider").value,
+          endpoint_url: $("rtEndpoint").value.trim(),
+          api_key: $("rtKey").value.trim()
+        },
+        proactive: { mode: $("axProactive").value },
+        phonebox: {
+          agent_url: $("pbAgentUrl").value.trim(),
+          public_base_url: $("pbPublicBaseUrl").value.trim(),
+          orb_page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
+          home_page: $("pbHomePage").value.trim() || "home",
+          idle_return_seconds: $("pbIdleSec").value === "" ? 120 : Math.max(0, Number($("pbIdleSec").value) || 0)
+        },
+        secrets: {}
+      };
+      if ($("mimoKey").value.trim()) body.secrets.mimo_api_key = $("mimoKey").value.trim();
+      if ($("rtKey").value.trim()) body.secrets.realtime_api_key = $("rtKey").value.trim();
+      api("/api/settings", { method: "POST", body: body }).then(function () {
+        fb.textContent = "已保存（唤醒=" + body.axes.wake + "，对话=" + body.axes.dialogue + "，后端=" + body.axes.backend + "，主动=" + body.axes.proactive + "）";
+        fb.className = "status-line ok";
+        $("mimoKey").value = "";
+        $("rtKey").value = "";
+        loadAll();
+      }).catch(function (err) {
+        fb.textContent = "保存失败：" + err.message;
+        fb.className = "status-line err";
+      });
+    });
 
-        api("/api/phonebox/status").then(function (st) {
-          var probe = st.probe || {};
-          var el = $("pbProbeBadge");
-          if (probe.reachable) {
-            el.className = "pill ok";
-            el.textContent = probe.orb_page_installed
-              ? "PhoneBox 在线 · 已注册 " + st.config.orb_page_id
-              : "PhoneBox 在线 · 待写入表情球页";
-          } else {
-            el.className = "pill warn";
-            el.textContent = "PhoneBox 未检测到（可导出 JSON 手动导入）";
-          }
-          if (!$("pbPublicBaseUrl").value && st.lx04_base_url) {
-            $("pbPublicBaseUrl").value = st.lx04_base_url;
-          }
-        }).catch(function () {});
-
-        refreshSnippet();
-      }
-
-      function refreshSnippet() {
-        var base = encodeURIComponent($("pbPublicBaseUrl").value.trim());
-        var useUrl = $("pbWidgetMode").value === "url" ? "1" : "0";
-        api("/api/phonebox/page-json?base_url=" + base + "&use_url_widget=" + useUrl)
-          .then(function (data) {
-            $("pbCustomHtmlPreview").value = data.custom_html || "";
-          })
-          .catch(function () {});
-      }
-
-      $("pbWidgetMode").addEventListener("change", refreshSnippet);
-      $("pbPublicBaseUrl").addEventListener("change", refreshSnippet);
-
-      $("coreSettingsForm").addEventListener("submit", function (e) {
-        e.preventDefault();
-        var fb = $("pbCoreFeedback");
-        fb.textContent = "正在保存…";
-        fb.className = "status-line";
-        api("/api/settings", {
-          method: "POST",
-          body: {
-            conversation: { mode: $("pbConvMode").value },
-            wake: { wake_source: $("pbWakeSource").value },
-            connection: {
-              mode: $("pbObMode").value,
-              reverse_ws_url: $("pbObReverseUrl").value.trim(),
-            },
-            phonebox: {
-              agent_url: $("pbAgentUrl").value.trim(),
-              public_base_url: $("pbPublicBaseUrl").value.trim(),
-              orb_page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
-              home_page: $("pbHomePage").value.trim() || "home",
-              idle_return_seconds: $("pbIdleSec").value === "" ? 120 : Math.max(0, Number($("pbIdleSec").value) || 0),
-            },
-          },
-        }).then(function () {
-          fb.textContent = "已保存到 config/config.local.toml（维度 A=" + $("pbConvMode").value + "，维度 B=" + $("pbWakeSource").value + "）";
-          fb.className = "status-line ok";
-        }).catch(function (err) {
-          fb.textContent = "保存失败：" + err.message;
+    $("pbTestConnBtn").addEventListener("click", function () {
+      var fb = $("pbCoreFeedback");
+      fb.textContent = "正在测试连通…";
+      fb.className = "status-line";
+      api("/api/connection/test", { method: "POST", body: {} })
+        .then(function (res) {
+          fb.textContent = res.detail || (res.ok ? "连通正常" : "连通失败");
+          fb.className = "status-line " + (res.ok ? "ok" : "err");
+        })
+        .catch(function (err) {
+          fb.textContent = "测试失败：" + err.message;
           fb.className = "status-line err";
         });
-      });
+    });
 
-      $("pbTestConnBtn").addEventListener("click", function () {
-        var fb = $("pbCoreFeedback");
-        fb.textContent = "正在测试连通…";
-        fb.className = "status-line";
-        api("/api/connection/test", { method: "POST", body: {} })
-          .then(function (res) {
-            fb.textContent = res.detail || (res.ok ? "连通正常" : "连通失败");
-            fb.className = "status-line " + (res.ok ? "ok" : "err");
-          })
-          .catch(function (err) {
-            fb.textContent = "测试失败：" + err.message;
-            fb.className = "status-line err";
-          });
+    $("pbInstallBtn").addEventListener("click", function () {
+      var fb = $("pbInstallFeedback");
+      fb.textContent = "正在写入 PhoneBox…";
+      fb.className = "status-line";
+      api("/api/phonebox/install", {
+        method: "POST",
+        body: {
+          agent_url: $("pbAgentUrl").value.trim(),
+          public_base_url: $("pbPublicBaseUrl").value.trim(),
+          orb_page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
+          home_page: $("pbHomePage").value.trim() || "home",
+          idle_return_seconds: Number($("pbIdleSec").value) || 120,
+          use_url_widget: $("pbWidgetMode").value === "url"
+        }
+      }).then(function (res) {
+        fb.textContent = res.detail || "写入完成";
+        fb.className = "status-line ok";
+      }).catch(function (err) {
+        fb.textContent = "写入失败：" + err.message;
+        fb.className = "status-line err";
       });
+    });
 
-      $("pbInstallBtn").addEventListener("click", function () {
-        var fb = $("pbInstallFeedback");
-        fb.textContent = "正在通过 PhoneBox PUT /api/settings 写入表情球页面…";
-        fb.className = "status-line";
-        api("/api/phonebox/install", {
-          method: "POST",
-          body: {
-            agent_url: $("pbAgentUrl").value.trim(),
-            public_base_url: $("pbPublicBaseUrl").value.trim(),
-            page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
-            home_page: $("pbHomePage").value.trim() || "home",
-            idle_return_seconds: $("pbIdleSec").value === "" ? 120 : Math.max(0, Number($("pbIdleSec").value) || 0),
-            use_url_widget: $("pbWidgetMode").value === "url",
-            include_admin_page: true,
-          },
-        }).then(function (res) {
-          fb.textContent = res.detail || "已写入 PhoneBox 页面。";
-          fb.className = "status-line ok";
-          loadAll();
-        }).catch(function (err) {
-          fb.textContent = "写入失败（请确认电脑 PhoneBox 已运行在 :8765，或改用下载页面 JSON 导入）：" + err.message;
-          fb.className = "status-line err";
+    $("pbGotoOrbBtn").addEventListener("click", function () {
+      var fb = $("pbInstallFeedback");
+      api("/api/phonebox/goto", {
+        method: "POST",
+        body: { agent_url: $("pbAgentUrl").value.trim(), page: $("pbOrbPageId").value.trim() || "laoai-orb", countdown: 0 }
+      }).then(function () {
+        fb.textContent = "已切到表情球页";
+        fb.className = "status-line ok";
+      }).catch(function (err) {
+        fb.textContent = "切换失败：" + err.message;
+        fb.className = "status-line err";
+      });
+    });
+
+    $("pbGotoHomeBtn").addEventListener("click", function () {
+      var fb = $("pbInstallFeedback");
+      api("/api/phonebox/goto", {
+        method: "POST",
+        body: { agent_url: $("pbAgentUrl").value.trim(), page: $("pbHomePage").value.trim() || "home", countdown: 0 }
+      }).then(function () {
+        fb.textContent = "已回待机主页";
+        fb.className = "status-line ok";
+      }).catch(function (err) {
+        fb.textContent = "回主页失败：" + err.message;
+        fb.className = "status-line err";
+      });
+    });
+
+    $("pbDownloadJsonBtn").addEventListener("click", function () {
+      var base = encodeURIComponent($("pbPublicBaseUrl").value.trim());
+      var useUrl = $("pbWidgetMode").value === "url" ? "1" : "0";
+      api("/api/phonebox/page-json?base_url=" + base + "&use_url_widget=" + useUrl)
+        .then(function (data) {
+          var blob = new Blob([JSON.stringify(data.bundle, null, 2)], { type: "application/json" });
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "phonebox-laoai-orb-page.json";
+          a.click();
+          URL.revokeObjectURL(a.href);
+          $("pbInstallFeedback").textContent = "已导出 JSON";
+          $("pbInstallFeedback").className = "status-line ok";
+        })
+        .catch(function (err) {
+          $("pbInstallFeedback").textContent = "导出失败：" + err.message;
+          $("pbInstallFeedback").className = "status-line err";
         });
-      });
+    });
 
-      $("pbGotoOrbBtn").addEventListener("click", function () {
-        var fb = $("pbInstallFeedback");
-        api("/api/phonebox/goto", {
-          method: "POST",
-          body: {
-            agent_url: $("pbAgentUrl").value.trim(),
-            page: $("pbOrbPageId").value.trim() || "laoai-orb",
-            countdown: 0,
-          },
-        }).then(function () {
-          fb.textContent = "已触发 PhoneBox 切到表情球页 (" + ($("pbOrbPageId").value.trim() || "laoai-orb") + ")";
-          fb.className = "status-line ok";
-        }).catch(function (err) {
-          fb.textContent = "切页失败：" + err.message;
-          fb.className = "status-line err";
-        });
-      });
-
-      $("pbGotoHomeBtn").addEventListener("click", function () {
-        var fb = $("pbInstallFeedback");
-        api("/api/phonebox/goto", {
-          method: "POST",
-          body: {
-            agent_url: $("pbAgentUrl").value.trim(),
-            page: $("pbHomePage").value.trim() || "home",
-            countdown: 0,
-          },
-        }).then(function () {
-          fb.textContent = "已触发 PhoneBox 回到待机主页 (" + ($("pbHomePage").value.trim() || "home") + ")";
-          fb.className = "status-line ok";
-        }).catch(function (err) {
-          fb.textContent = "回主页失败：" + err.message;
-          fb.className = "status-line err";
-        });
-      });
-
-      $("pbDownloadJsonBtn").addEventListener("click", function () {
-        var base = encodeURIComponent($("pbPublicBaseUrl").value.trim());
-        var useUrl = $("pbWidgetMode").value === "url" ? "1" : "0";
-        api("/api/phonebox/page-json?base_url=" + base + "&use_url_widget=" + useUrl)
-          .then(function (data) {
-            var blob = new Blob([JSON.stringify(data.bundle, null, 2)], { type: "application/json" });
-            var a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = "phonebox-laoai-orb-page.json";
-            a.click();
-            URL.revokeObjectURL(a.href);
-            $("pbInstallFeedback").textContent = "已导出 phonebox-laoai-orb-page.json（可在 PhoneBox 设置 -> Pages -> Import 导入）。";
-            $("pbInstallFeedback").className = "status-line ok";
-          })
-          .catch(function (err) {
-            $("pbInstallFeedback").textContent = "导出失败：" + err.message;
-            $("pbInstallFeedback").className = "status-line err";
-          });
-      });
-
-      loadAll();
-    })();
+    loadAll();
+  })();
   </script>
 </body>
 </html>

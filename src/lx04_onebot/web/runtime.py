@@ -25,10 +25,13 @@ from lx04_onebot.asr import (
 )
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
+    ProactiveConfig,
     AppConfig,
     ConfigError,
     PHONEBOX_RESERVED_PORT,
     config_to_basic_settings_dict,
+    legacy_mode_from_axes,
+    derive_axes_from_legacy,
     load_config,
     normalize_conversation_mode,
     save_config_toml,
@@ -527,18 +530,39 @@ class PreviewRuntime:
 
             cfg = self.config
             conv = payload.get("conversation", {})
+            axes_in = payload.get("axes", {})
+            if not isinstance(axes_in, dict):
+                axes_in = {}
             rt = payload.get("realtime", {})
             conn = payload.get("connection", {})
             wake = payload.get("wake", {})
             play = payload.get("playback", {})
             disp = payload.get("display", {})
             maint = payload.get("maintenance", {})
+            proactive_in = payload.get("proactive", {})
+            if not isinstance(proactive_in, dict):
+                proactive_in = {}
 
-            new_conv_mode = normalize_conversation_mode(str(conv.get("mode", cfg.conversation.mode)))
-            raw_wake_source = wake.get("wake_source", conv.get("wake_source", cfg.pipeline.wake_source))
-            new_wake_source = str(raw_wake_source).strip().lower() or cfg.pipeline.wake_source
+            # Prefer explicit four-axis payload; fall back to legacy conversation.mode.
+            if axes_in:
+                dialogue = str(axes_in.get("dialogue", "turn")).strip().lower() or "turn"
+                backend = str(axes_in.get("backend", "onebot")).strip().lower() or "onebot"
+                new_conv_mode = legacy_mode_from_axes(dialogue, backend)
+                new_wake_source = str(
+                    axes_in.get("wake", wake.get("wake_source", cfg.pipeline.wake_source))
+                ).strip().lower() or cfg.pipeline.wake_source
+                new_proactive_mode = str(
+                    axes_in.get("proactive", proactive_in.get("mode", cfg.proactive.mode))
+                ).strip().lower() or cfg.proactive.mode
+            else:
+                new_conv_mode = normalize_conversation_mode(str(conv.get("mode", cfg.conversation.mode)))
+                raw_wake_source = wake.get("wake_source", conv.get("wake_source", cfg.pipeline.wake_source))
+                new_wake_source = str(raw_wake_source).strip().lower() or cfg.pipeline.wake_source
+                new_proactive_mode = str(
+                    proactive_in.get("mode", cfg.proactive.mode)
+                ).strip().lower() or cfg.proactive.mode
             # Keep matrix valid when switching to stock_xiaoai without explicitly passing wake_source.
-            if new_conv_mode == "stock_xiaoai" and "wake_source" not in wake and "wake_source" not in conv:
+            if new_conv_mode == "stock_xiaoai" and "wake_source" not in wake and "wake_source" not in conv and "wake" not in axes_in:
                 new_wake_source = "native_xiaoai"
             pb_in = payload.get("phonebox", {})
             if not isinstance(pb_in, dict):
@@ -624,6 +648,7 @@ class PreviewRuntime:
                     rate=float(play.get("rate", cfg.tts.rate)),
                     volume=int(play.get("volume", cfg.tts.volume)),
                     play_audio=bool(play.get("play_audio", cfg.tts.play_audio)),
+                    mimo_voice=str(play.get("mimo_voice", cfg.tts.mimo_voice)).strip() or cfg.tts.mimo_voice,
                 ),
                 display=replace(
                     cfg.display,
@@ -660,6 +685,14 @@ class PreviewRuntime:
                 ),
                 web=cfg.web,
                 phonebox=new_phonebox,
+                proactive=ProactiveConfig(
+                    mode=new_proactive_mode,
+                    speak_base_url_hint=str(
+                        proactive_in.get(
+                            "speak_base_url_hint", cfg.proactive.speak_base_url_hint
+                        )
+                    ),
+                ),
                 daily_management_bridge=cfg.daily_management_bridge,
             )
             validate_config(new_cfg)
@@ -675,6 +708,14 @@ class PreviewRuntime:
                 secret_updates["realtime_api_key"] = rt["api_key"]
             if rt.get("clear_api_key") is True:
                 secret_updates["realtime_api_key"] = ""
+            if isinstance(play.get("mimo_api_key"), str) and play["mimo_api_key"].strip():
+                secret_updates["MIMO_API_KEY"] = play["mimo_api_key"]
+            secrets_in = payload.get("secrets", {})
+            if isinstance(secrets_in, dict):
+                if isinstance(secrets_in.get("mimo_api_key"), str) and secrets_in["mimo_api_key"].strip():
+                    secret_updates["MIMO_API_KEY"] = secrets_in["mimo_api_key"]
+                if isinstance(secrets_in.get("realtime_api_key"), str) and secrets_in["realtime_api_key"].strip():
+                    secret_updates["realtime_api_key"] = secrets_in["realtime_api_key"]
             if isinstance(maint.get("settings_pin"), str) and maint["settings_pin"].strip():
                 secret_updates["settings_pin"] = maint["settings_pin"]
             if maint.get("clear_settings_pin") is True:
@@ -686,8 +727,7 @@ class PreviewRuntime:
             self._reset_persistent_reverse_ws()
             self._log(
                 "INFO",
-                f"基础设置已保存至 {self.local_config_path}（对话模式={new_cfg.conversation.mode}, "
-                f"唤醒来源={new_cfg.pipeline.wake_source}, OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
+                f"基础设置已保存至 {self.local_config_path}（唤醒={new_cfg.pipeline.wake_source}, 派生模式={new_cfg.conversation.mode}, 主动={new_cfg.proactive.mode}, OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
             )
             return self.get_basic_settings_payload()
 

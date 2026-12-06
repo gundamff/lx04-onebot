@@ -7,7 +7,7 @@
 
 [device]
 # 目标设备型号保护红线：仅面向小米小爱触屏音箱 LX04。
-# 绝对不要将任何 LX04 固件或刷机操作用于家里现有的 X08E 或其他型号！
+# 本项目仅适用于小米小爱触屏音箱 LX04。
 expected_model = "LX04"
 device_id = "lx04-desk-01"
 device_name = "老爱桌面"
@@ -30,12 +30,12 @@ tts_card_regex = "TtsCard"
 asr_final_regex = ""
 
 [conversation]
-# 维度 A · 对话模式（与维度 B 唤醒来源正交；配置在电脑 PhoneBox 管理页完成）：
-# - "stock_xiaoai"   : 官方原版小爱（不接管问答，唤醒后走原厂小爱；此模式下绝不停用米家）
-# - "onebot"         : 轮次对话（turn_based / onebot，现网 Path B 官方 ASR 截流主路 -> OneBot -> TTS）
-# - "realtime_voice" : 实时对话（双向实时语音；OpenAI Realtime / Gemini Live / 豆包 Seeduplex / Hermes，最后做）
+# 遗留派生字段（由「对话管道 × 后端」推导，向导式配置页优先写 axes）：
+# - "stock_xiaoai"   : 后端=stock（原版透传）+ 对话=轮次；不可停用米家
+# - "onebot"         : 后端=onebot + 对话=轮次（当前已交付主路）
+# - "realtime_voice" : 对话=实时 + 后端=realtime_adapter（尚未交付）
 mode = "onebot"
-# 模式 1 红线保护：官方原版小爱模式下绝不可停用米家（若为 true 校验会直接拒绝）
+# 原版透传时不可停用米家（若为 true 校验会直接拒绝）
 disable_mijia_in_stock_mode = false
 
 [realtime]
@@ -54,9 +54,9 @@ handoff_after_xiaoai_wake = true
 auto_reconnect = true
 
 [pipeline]
-# 维度 B · 唤醒来源（与维度 A 对话模式正交）：
-# - "native_xiaoai" : 原生「小爱同学」唤醒与多设备就近仲裁（推荐，Path B 官方截流已实机跑通）
-# - "custom_kws"    : 自定义 KWS 关键词检测（预留，尚未完整实现；官方原版模式下不可选）
+# 唤醒轴：
+# - "native_xiaoai" : 原生「小爱同学」（当前已交付）
+# - "custom_kws"    : 自定义 KWS（尚未交付；后端=stock 时不可选）
 wake_source = "native_xiaoai"
 # 唤醒词（原生模式下固定沿用「小爱同学」）
 wake_word = "小爱同学"
@@ -193,6 +193,11 @@ port = 8875
 # 运行 `python3 -m lx04_onebot --collect-status` 后会写入被忽略的 config/status.local.json 并自动优先加载。
 # 采集源配置见 config/status.sources.example.toml → 复制为 config/status.sources.local.toml
 status_data_file = "config/status.sample.json"
+
+[proactive]
+# 主动对话轴：turn=音箱 APK :8876 轮次播报（已交付）；realtime=尚未交付
+mode = "turn"
+speak_base_url_hint = "http://<speaker-lan-ip>:8876"
 
 [phonebox]
 # 官方 PhoneBox 公开接口集成（仅走 Pages + Custom HTML / Web 网页地址 / GET & PUT /api/settings / POST /api/goto）

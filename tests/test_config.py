@@ -84,16 +84,50 @@ def test_basic_settings_dict_excludes_non_basic_domains() -> None:
     cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
     basic = config_to_basic_settings_dict(cfg)
     assert set(basic.keys()) == {
+        "axes",
         "conversation",
         "realtime",
         "connection",
         "wake",
         "playback",
         "display",
+        "proactive",
         "maintenance",
     }
+    assert basic["axes"]["wake"] == "native_xiaoai"
+    assert basic["axes"]["dialogue"] == "turn"
+    assert basic["axes"]["backend"] == "onebot"
+    assert basic["axes"]["proactive"] == "turn"
+    assert basic["axes"]["live"] is True
+    assert basic["proactive"]["mode"] == "turn"
+    assert basic["proactive"]["apk_port"] == 8876
     # Ensure quota dashboard, smart home, plugins, and bridge are NOT inside Basic Settings
     assert "quotas" not in basic
     assert "status_data_file" not in str(basic)
     assert "daily_management_bridge" not in basic
     assert "plugins" not in basic
+
+
+def test_derive_axes_and_legacy_roundtrip() -> None:
+    from lx04_onebot.config import derive_axes_from_legacy, legacy_mode_from_axes, is_combo_live
+
+    axes = derive_axes_from_legacy("onebot", "native_xiaoai")
+    assert axes["dialogue"] == "turn"
+    assert axes["backend"] == "onebot"
+    assert legacy_mode_from_axes("turn", "onebot") == "onebot"
+    assert legacy_mode_from_axes("realtime", "realtime_adapter") == "realtime_voice"
+    assert legacy_mode_from_axes("turn", "stock") == "stock_xiaoai"
+    assert is_combo_live("native_xiaoai", "turn", "onebot", "turn") is True
+    assert is_combo_live("custom_kws", "turn", "onebot", "turn") is False
+
+
+def test_reject_stock_with_custom_kws() -> None:
+    from lx04_onebot.config import AppConfig, ConversationConfig, PipelineConfig, validate_config, ConfigError
+
+    bad = AppConfig(
+        conversation=ConversationConfig(mode="stock_xiaoai"),
+        pipeline=PipelineConfig(wake_source="custom_kws"),
+    )
+    with pytest.raises(ConfigError):
+        validate_config(bad)
+

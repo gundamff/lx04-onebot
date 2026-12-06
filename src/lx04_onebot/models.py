@@ -14,18 +14,40 @@ def utc_now() -> datetime:
 
 
 class ConversationMode(str, Enum):
-    """Dimension A: three orthogonal conversation modes selectable in Settings."""
+    """Legacy derived mode (backend × dialogue). Prefer four axes in settings UI."""
 
     STOCK_XIAOAI = "stock_xiaoai"
-    ONEBOT = "onebot"  # turn_based (輪次對話)
-    REALTIME_VOICE = "realtime_voice"
+    ONEBOT = "onebot"  # turn pipeline + onebot backend
+    REALTIME_VOICE = "realtime_voice"  # realtime pipeline + realtime_adapter
 
 
 class WakeSource(str, Enum):
-    """Dimension B: wake-word source selectable independently from conversation mode."""
+    """Wake axis: native XiaoAI vs custom KWS."""
 
     NATIVE_XIAOAI = "native_xiaoai"
     CUSTOM_KWS = "custom_kws"
+
+
+class DialoguePipeline(str, Enum):
+    """Dialogue axis: turn-based vs realtime full-duplex."""
+
+    TURN = "turn"
+    REALTIME = "realtime"
+
+
+class BackendKind(str, Enum):
+    """Backend axis: stock passthrough, OneBot plugins, or realtime adapter."""
+
+    STOCK = "stock"
+    ONEBOT = "onebot"
+    REALTIME_ADAPTER = "realtime_adapter"
+
+
+class ProactiveMode(str, Enum):
+    """Proactive-dialogue axis (may start without user wake)."""
+
+    TURN = "turn"
+    REALTIME = "realtime"
 
 
 class PipelineState(str, Enum):

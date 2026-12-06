@@ -342,13 +342,17 @@ def test_web_server_phonebox_pages_install_goto_cors_spectrum_and_two_dropdowns(
         assert "<form" not in orb_html.lower()
         assert "pbConvMode" not in orb_html
 
-        # 2) /phonebox/settings has the TWO orthogonal dropdowns (Dialogue Mode + Wake Source)
+        # 2) /phonebox/settings is a four-axis progressive wizard (wake/dialogue/backend/proactive)
         st, _, set_html = _http_json(f"{base}/phonebox/settings")
         assert st == 200
-        assert 'id="pbConvMode"' in set_html
-        assert 'id="pbWakeSource"' in set_html
-        assert "stock_xiaoai" in set_html and "onebot" in set_html and "realtime_voice" in set_html
+        assert 'id="axWake"' in set_html
+        assert 'id="axDialogue"' in set_html
+        assert 'id="axBackend"' in set_html
+        assert 'id="axProactive"' in set_html
+        assert "尚未交付" in set_html
         assert "native_xiaoai" in set_html and "custom_kws" in set_html
+        assert 'value="turn"' in set_html and 'value="realtime"' in set_html
+        assert 'value="onebot"' in set_html and 'value="stock"' in set_html and 'value="realtime_adapter"' in set_html
         assert "8765" in set_html
 
         # 3) GET /api/phonebox/page-json returns valid official PhoneBox export bundle
