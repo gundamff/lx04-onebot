@@ -354,6 +354,14 @@ def test_web_server_phonebox_pages_install_goto_cors_spectrum_and_two_dropdowns(
         assert 'value="turn"' in set_html and 'value="realtime"' in set_html
         assert 'value="onebot"' in set_html and 'value="stock"' in set_html and 'value="realtime_adapter"' in set_html
         assert "8765" in set_html
+        # Multi-step wizard chrome: one step at a time, progress + prev/next
+        assert 'data-wizard="true"' in set_html
+        assert 'id="wizardStepCounter"' in set_html
+        assert 'id="wizardPrevBtn"' in set_html
+        assert 'id="wizardNextBtn"' in set_html
+        assert "上一步" in set_html and "下一步" in set_html
+        assert 'data-step="axes"' in set_html
+        assert 'data-step="phonebox"' in set_html
 
         # 3) GET /api/phonebox/page-json returns valid official PhoneBox export bundle
         #    Default is custom-html-only (options.url == "", options.html populated) with safe idleSec >= 120.

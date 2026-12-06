@@ -3,54 +3,265 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>老爱桌面 · 电脑管理配置</title>
+  <title>老爱桌面 · 电脑管理配置向导</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #070b14; --card: #101726; --card-2: #151e31; --border: rgba(148,163,184,.2);
-      --text: #f1f5f9; --muted: #94a3b8; --primary: #38bdf8; --ok: #34d399; --warn: #fbbf24; --danger: #fb7185;
+      --bg: #070b14;
+      --card: #101726;
+      --card-2: #151e31;
+      --border: rgba(148,163,184,.2);
+      --border-strong: rgba(56,189,248,.42);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #fb7185;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text);
-      font-family: "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; line-height: 1.5; }
-    .wrap { max-width: 960px; margin: 0 auto; }
-    .head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-    .head h1 { margin: 0; font-size: 20px; }
-    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
-    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
-    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
-      background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.35); color: #bae6fd; }
+    body {
+      margin: 0;
+      padding: 18px 20px 28px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    .head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      margin-bottom: 14px;
+    }
+    .head h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+    .head-links { margin-top: 4px; font-size: 12.5px; display: flex; gap: 12px; flex-wrap: wrap; }
+    .head-links a { text-decoration: none; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: rgba(56,189,248,.14);
+      border: 1px solid rgba(56,189,248,.35);
+      color: #bae6fd;
+      white-space: nowrap;
+    }
     .pill.ok { background: rgba(52,211,153,.14); border-color: rgba(52,211,153,.38); color: #a7f3d0; }
     .pill.warn { background: rgba(251,191,36,.14); border-color: rgba(251,191,36,.4); color: #fde68a; }
     .pill.danger { background: rgba(251,113,133,.14); border-color: rgba(251,113,133,.45); color: #fecdd3; }
-    .banner { padding: 10px 14px; border-radius: 12px; background: rgba(56,189,248,.08);
-      border: 1px solid rgba(56,189,248,.25); font-size: 13px; color: #cbd5e1; margin-bottom: 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
-    .card h2 { margin: 0 0 6px; font-size: 16px; }
-    .card .step-hint { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+
+    /* Wizard chrome */
+    .wizard-shell {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0,0,0,.32);
+    }
+    .wizard-top {
+      padding: 14px 18px 12px;
+      background: rgba(15,23,42,.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .wizard-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .wizard-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .step-counter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: .4px;
+      background: rgba(56,189,248,.18);
+      border: 1px solid var(--border-strong);
+      color: #e0f2fe;
+    }
+    .wizard-step-title { margin: 0; font-size: 16px; font-weight: 700; }
+    .wizard-step-sub { color: var(--muted); font-size: 12.5px; }
+    .progress-track {
+      height: 5px;
+      width: 100%;
+      border-radius: 999px;
+      background: rgba(148,163,184,.16);
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 20%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+      transition: width .22s ease;
+    }
+    .step-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .step-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(15,23,42,.6);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color .15s ease, color .15s ease, background .15s ease;
+    }
+    .step-chip:hover { color: var(--text); border-color: rgba(148,163,184,.45); }
+    .step-chip.active {
+      background: rgba(56,189,248,.18);
+      border-color: var(--border-strong);
+      color: #e0f2fe;
+      font-weight: 600;
+    }
+    .step-chip.done {
+      border-color: rgba(52,211,153,.35);
+      color: #a7f3d0;
+    }
+
+    /* Step body */
+    .wizard-body { padding: 18px; min-height: 290px; }
+    .wizard-step { animation: fadeStep .16s ease; }
+    @keyframes fadeStep {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .step-hint { color: var(--muted); font-size: 12.5px; margin: 0 0 14px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 14px; }
     @media (max-width: 680px) { .grid-2 { grid-template-columns: 1fr; } }
     label.field { display: block; margin-bottom: 10px; font-size: 13px; }
     label.field > span { display: block; margin-bottom: 5px; color: #cbd5e1; font-weight: 600; }
     select, input[type="text"], input[type="number"], input[type="url"], input[type="password"], textarea {
-      width: 100%; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
-      background: var(--card-2); color: var(--text); font-size: 13.5px; }
-    textarea { font-family: ui-monospace,Consolas,monospace; font-size: 11.5px; min-height: 110px; }
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 13.5px;
+    }
+    select:focus, input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+    textarea {
+      font-family: ui-monospace,Consolas,monospace;
+      font-size: 11.5px;
+      min-height: 110px;
+      resize: vertical;
+    }
     .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
-    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
-    .btn { padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--card-2);
-      color: var(--text); cursor: pointer; font-size: 13px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; }
+    code { background: rgba(148,163,184,.14); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+
+    .nested {
+      margin-top: 10px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(15,23,42,.55);
+      border: 1px dashed var(--border);
+    }
+    .nested h3 { margin: 0 0 8px; font-size: 13.5px; color: #e2e8f0; }
+
+    .delivery-box {
+      margin-top: 12px;
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: rgba(56,189,248,.08);
+      border: 1px solid rgba(56,189,248,.26);
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+    .delivery-box.is-live {
+      background: rgba(52,211,153,.09);
+      border-color: rgba(52,211,153,.35);
+    }
+    .delivery-box.is-soon {
+      background: rgba(251,191,36,.08);
+      border-color: rgba(251,191,36,.35);
+    }
+    .delivery-box strong { color: var(--text); }
+    .flow-preview {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(2,minmax(0,1fr));
+      gap: 8px 12px;
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15,23,42,.55);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    @media (max-width: 680px) { .summary-grid { grid-template-columns: 1fr; } }
+    .summary-item span { color: var(--muted); margin-right: 6px; }
+
+    /* Buttons & Footer */
+    .btn-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 12px; align-items: center; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn:hover:not(:disabled) { border-color: rgba(148,163,184,.48); }
+    .btn:disabled { opacity: .42; cursor: not-allowed; }
     .btn-primary { background: #0284c7; border-color: #38bdf8; color: #f0f9ff; }
+    .btn-primary:hover:not(:disabled) { background: #0369a1; }
     .btn-ok { background: #047857; border-color: #34d399; color: #ecfdf5; }
+    .btn-ok:hover:not(:disabled) { background: #065f46; }
+
+    .wizard-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 18px;
+      background: rgba(15,23,42,.72);
+      border-top: 1px solid var(--border);
+    }
+    .wizard-foot-mid {
+      flex: 1;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 140px;
+    }
     .status-line { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
     .status-line.ok { color: var(--ok); }
     .status-line.err { color: var(--danger); }
-    code { background: rgba(148,163,184,.14); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
-    .nested { margin-top: 10px; padding: 12px; border-radius: 12px; background: rgba(15,23,42,.55); border: 1px dashed var(--border); }
-    .nested h3 { margin: 0 0 8px; font-size: 13px; color: #e2e8f0; }
     .hidden { display: none !important; }
-    .badge-live { color: var(--ok); font-weight: 700; }
-    .badge-soon { color: var(--warn); font-weight: 700; }
   </style>
 </head>
 <body>
@@ -58,7 +269,11 @@
     <div class="head">
       <div>
         <h1>老爱桌面 · 电脑管理配置</h1>
-        <div class="sub">先选要做什么，再只展开这一步真正需要的配置。音箱 4 寸屏只负责表情球与点按。</div>
+        <div class="sub">分步向导：先选四轴能力组合，再只填写该组合真正需要的配置。音箱 4 寸屏只负责表情球与点按。</div>
+        <div class="head-links">
+          <a href="/settings" style="color:#7dd3fc;">高级设置 →</a>
+          <a href="/phonebox/orb" target="_blank" rel="noopener noreferrer" style="color:#6ee7b7;">预览表情球 ↗</a>
+        </div>
       </div>
       <div class="pill-row">
         <span id="portBadge" class="pill ok">本仓服务 :8875</span>
@@ -67,230 +282,304 @@
       </div>
     </div>
 
-    <div class="banner">
-      <strong>当前已交付：</strong>原生唤醒 + 轮次对话 + OneBot（AstrBot 等插件）+ 主动播报 <code>:8876</code>。
-      其他组合可先配置，但会标明「尚未交付」。
-      <a href="/settings" style="color:#7dd3fc;margin-left:8px;">高级设置 →</a>
-      <a href="/phonebox/orb" target="_blank" style="color:#6ee7b7;margin-left:10px;">预览表情球 ↗</a>
-    </div>
-
     <form id="coreSettingsForm">
-      <!-- 1 Wake -->
-      <div class="card">
-        <h2>1. 唤醒</h2>
-        <p class="step-hint">先选怎么唤醒音箱。</p>
-        <label class="field">
-          <span>唤醒来源</span>
-          <select id="axWake">
-            <option value="native_xiaoai">原生「小爱同学」（已交付 · Path B 官方截流）</option>
-            <option value="custom_kws">自定义 KWS（尚未交付）</option>
-          </select>
-        </label>
-        <div id="wakeCustomPanel" class="nested hidden">
-          <h3>自定义唤醒（尚未交付）</h3>
-          <label class="field">
-            <span>唤醒词</span>
-            <input id="wakeWord" type="text" placeholder="例如：小爱同学" />
-          </label>
-          <p class="hint">完整自定义 KWS 引擎尚未实装；此处仅预留配置。</p>
+      <div id="wizardShell" class="wizard-shell" data-wizard="true">
+        <div class="wizard-top">
+          <div class="wizard-meta">
+            <div class="wizard-title-row">
+              <span id="wizardStepCounter" class="step-counter" aria-live="polite">1/5</span>
+              <h2 id="wizardStepTitle" class="wizard-step-title">选择四轴能力组合</h2>
+            </div>
+            <span id="wizardStepSub" class="wizard-step-sub">每次只看当前这一步</span>
+          </div>
+          <div id="wizardProgressBar" class="progress-track" role="progressbar" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1">
+            <div id="wizardProgressFill" class="progress-fill" style="width:20%;"></div>
+          </div>
+          <div id="wizardStepNav" class="step-nav" role="tablist" aria-label="配置步骤"></div>
         </div>
-      </div>
 
-      <!-- 2 Dialogue -->
-      <div class="card">
-        <h2>2. 对话</h2>
-        <p class="step-hint">选轮次或实时后，再出现对应语音配置。</p>
-        <label class="field">
-          <span>对话管道</span>
-          <select id="axDialogue">
-            <option value="turn">轮次对话（已交付主路）</option>
-            <option value="realtime">实时 / 全双工（尚未交付）</option>
-          </select>
-        </label>
+        <div class="wizard-body">
+          <!-- Step: axes (always step 1, visible by default) -->
+          <section class="wizard-step" data-step="axes" data-active="true">
+            <p class="step-hint">按四个正交轴决定「怎么唤醒、怎么对话、接哪个后端、如何主动发起」，后续步骤只展示这一组合需要的配置。</p>
+            <div class="grid-2">
+              <label class="field">
+                <span>1. 唤醒来源</span>
+                <select id="axWake">
+                  <option value="native_xiaoai">原生「小爱同学」（已交付 · Path B 官方截流）</option>
+                  <option value="custom_kws">自定义 KWS（尚未交付）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>2. 对话管道</span>
+                <select id="axDialogue">
+                  <option value="turn">轮次对话（已交付主路）</option>
+                  <option value="realtime">实时 / 全双工（尚未交付）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>3. 后端处理</span>
+                <select id="axBackend">
+                  <option value="onebot">OneBot（AstrBot 等插件 · 已交付）</option>
+                  <option value="stock">原版小爱透传（不接管问答）</option>
+                  <option value="realtime_adapter">实时适配器（随实时对话 · 尚未交付）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>4. 主动对话</span>
+                <select id="axProactive">
+                  <option value="turn">轮次主动播报（已交付 · APK :8876）</option>
+                  <option value="realtime">实时主动会话（尚未交付）</option>
+                </select>
+              </label>
+            </div>
+            <div id="axesConstraintHint" class="status-line hidden" style="margin-top:2px;"></div>
+            <div id="deliverySummaryBox" class="delivery-box is-live">
+              <strong id="deliverySummaryTitle">当前已交付主路：</strong>
+              <span id="deliverySummaryDesc">原生唤醒 + 轮次对话 + OneBot（AstrBot 等插件）+ 主动播报 <code>:8876</code>。</span>
+              <div id="wizardFlowPreview" class="flow-preview">本组合将依次配置：能力组合 → 语音与 TTS → OneBot 后端 → 主动对话与保存 → PhoneBox 表情球</div>
+            </div>
+          </section>
 
-        <div id="dialogueTurnPanel" class="nested">
-          <h3>轮次对话 · 语音</h3>
-          <div id="turnAsrPanel" class="hidden">
-            <label class="field">
-              <span>ASR 超时（秒）</span>
-              <input id="asrTimeout" type="number" min="1" max="60" step="0.5" value="10" />
+          <!-- Step: wake (only when axWake === custom_kws) -->
+          <section class="wizard-step hidden" data-step="wake" data-active="false" hidden>
+            <p class="step-hint">仅自定义 KWS 唤醒需要配置唤醒词与独立 ASR 超时；原生唤醒走官方截流，会自动跳过本步。</p>
+            <div id="wakeCustomPanel" class="nested">
+              <h3>自定义唤醒（尚未交付）</h3>
+              <label class="field">
+                <span>唤醒词</span>
+                <input id="wakeWord" type="text" placeholder="例如：小爱同学" />
+              </label>
+              <div id="turnAsrPanel">
+                <label class="field">
+                  <span>ASR 超时（秒）</span>
+                  <input id="asrTimeout" type="number" min="1" max="60" step="0.5" value="10" />
+                </label>
+                <p class="hint">自定义唤醒 + 轮次对话路径下才会用到独立 ASR 超时。</p>
+              </div>
+              <p class="hint">完整自定义 KWS 引擎尚未实装；此处仅预留配置，不会假装已交付。</p>
+            </div>
+          </section>
+
+          <!-- Step: dialogue (TTS for turn, or Realtime vendor+key for realtime) -->
+          <section class="wizard-step hidden" data-step="dialogue" data-active="false" hidden>
+            <div id="dialogueTurnPanel">
+              <p class="step-hint">轮次对话的播报声音配置：选择 TTS 引擎后，只展开该引擎需要的参数与本机密钥。</p>
+              <label class="field">
+                <span>TTS 引擎</span>
+                <select id="ttsProvider">
+                  <option value="auto">自动（有 MiMo Key 优先 MiMo，否则本机/兜底）</option>
+                  <option value="mimo_tts">小米 MiMo TTS</option>
+                  <option value="system_tts">本机系统 TTS</option>
+                  <option value="edge_tts">edge-tts</option>
+                  <option value="local_command">本地命令行引擎</option>
+                  <option value="http">HTTP TTS 服务</option>
+                  <option value="wav_fallback">WAV 兜底提示音</option>
+                </select>
+              </label>
+              <div id="ttsMimoPanel" class="nested">
+                <h3>MiMo TTS</h3>
+                <div class="grid-2">
+                  <label class="field">
+                    <span>音色</span>
+                    <input id="mimoVoice" type="text" placeholder="茉莉" />
+                  </label>
+                  <label class="field">
+                    <span>API Key（只写入本机 secrets，不进仓库）</span>
+                    <input id="mimoKey" type="password" placeholder="留空=不改动已保存密钥" autocomplete="off" />
+                  </label>
+                </div>
+                <p id="mimoKeyHint" class="hint"></p>
+              </div>
+              <div id="ttsLocalPanel" class="nested hidden">
+                <h3>本地 TTS 命令</h3>
+                <label class="field">
+                  <span>命令（空格分隔，写入配置）</span>
+                  <input id="ttsLocalCmd" type="text" placeholder="piper --model xxx.onnx --output_file -" />
+                </label>
+              </div>
+              <div id="ttsHttpPanel" class="nested hidden">
+                <h3>HTTP TTS</h3>
+                <label class="field">
+                  <span>Endpoint</span>
+                  <input id="ttsHttpEndpoint" type="url" placeholder="http://127.0.0.1:5000/tts" />
+                </label>
+              </div>
+              <div id="ttsEdgePanel" class="nested hidden">
+                <h3>edge-tts</h3>
+                <label class="field">
+                  <span>音色</span>
+                  <input id="edgeVoice" type="text" placeholder="zh-CN-XiaoxiaoNeural" />
+                </label>
+              </div>
+            </div>
+
+            <div id="dialogueRealtimePanel" class="hidden">
+              <p class="step-hint">实时 / 全双工对话当前尚未交付；可先预填厂家与本机密钥，不会假装已可用。</p>
+              <div class="nested">
+                <h3>实时全双工（尚未交付）</h3>
+                <label class="field">
+                  <span>对接厂家 / Provider</span>
+                  <select id="rtProvider">
+                    <option value="local_loopback">本机回环（调试桩）</option>
+                    <option value="openai_realtime">OpenAI Realtime</option>
+                    <option value="gemini_live">Gemini Live</option>
+                    <option value="doubao_seeduplex">豆包 Seeduplex</option>
+                    <option value="hermes">Hermes</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                </label>
+                <div id="rtEndpointPanel" class="hidden">
+                  <label class="field">
+                    <span>Endpoint URL</span>
+                    <input id="rtEndpoint" type="text" placeholder="wss://…" />
+                  </label>
+                </div>
+                <div id="rtKeyPanel" class="hidden">
+                  <label class="field">
+                    <span>API Key（只写入本机 secrets，不进仓库）</span>
+                    <input id="rtKey" type="password" placeholder="留空=不改动" autocomplete="off" />
+                  </label>
+                  <p id="rtKeyHint" class="hint"></p>
+                </div>
+                <p class="hint">云端实时实流尚未接通；保存配置仅写入本地文件。</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Step: backend (only when axBackend === onebot) -->
+          <section class="wizard-step hidden" data-step="backend" data-active="false" hidden>
+            <p class="step-hint">配置 OneBot 后端连接方式；若前面选择了「原版透传」或「实时适配器」，本步会自动跳过。</p>
+            <div id="backendOnebotPanel" class="nested">
+              <h3>OneBot 连接（已交付 · 对接 AstrBot 等插件）</h3>
+              <div class="grid-2">
+                <label class="field">
+                  <span>连接模式</span>
+                  <select id="obMode">
+                    <option value="reverse_ws">反向 WebSocket（连 AstrBot）</option>
+                    <option value="local_echo_ws">本机回声测试</option>
+                    <option value="mock">离线 Mock</option>
+                    <option value="forward_ws">正向 WebSocket</option>
+                  </select>
+                </label>
+                <label class="field" id="obUrlField">
+                  <span>反向 WS 地址</span>
+                  <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
+                </label>
+              </div>
+              <p id="obModeHint" class="hint">反向 WebSocket 模式下，由本仓主动连向 AstrBot 等 OneBot 服务端。</p>
+              <div class="btn-row">
+                <button type="button" id="pbTestConnBtnInline" class="btn">测试 OneBot 连通</button>
+                <span id="pbConnInlineFeedback" class="status-line" style="margin:0;"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Step: proactive (Proactive contract + combo review + Save) -->
+          <section class="wizard-step hidden" data-step="proactive" data-active="false" hidden>
+            <p class="step-hint">核对主动对话合约与当前四轴组合，并将核心配置保存到本机 <code>config.local.toml</code>（密钥仅写本机 secrets）。</p>
+            <div id="proactiveTurnPanel" class="nested">
+              <h3>轮次主动播报合约（已交付 · APK :8876）</h3>
+              <p class="hint">音箱 APK 对外：<code>/v1/health</code> <code>/v1/show-orb</code> <code>/v1/speak</code> <code>/v1/stop</code>（默认端口 <code>8876</code>）。宿主机 <code>:8875</code> 不是公开主动入口。</p>
+            </div>
+            <div id="proactiveRtPanel" class="nested hidden">
+              <h3>实时主动会话（尚未交付）</h3>
+              <p class="hint">规划中：不经用户唤醒直接进入实时全双工会话。当前不可用。</p>
+            </div>
+            <div id="backendStockPanel" class="nested hidden">
+              <h3>后端：原版小爱透传</h3>
+              <p class="hint">不接管问答，保留官方小爱链路；兼容旧别名 <code>conversation.mode = "stock_xiaoai"</code>，要求原生唤醒。</p>
+            </div>
+            <div id="backendRtPanel" class="nested hidden">
+              <h3>后端：实时适配器（尚未交付）</h3>
+              <p class="hint">与上一步「实时对话」厂家及本机密钥配置共用；兼容旧别名 <code>conversation.mode = "realtime_voice"</code>。</p>
+            </div>
+
+            <div id="comboReviewGrid" class="summary-grid">
+              <div class="summary-item"><span>唤醒：</span><strong id="revWake">原生小爱</strong></div>
+              <div class="summary-item"><span>对话：</span><strong id="revDialogue">轮次对话</strong></div>
+              <div class="summary-item"><span>后端：</span><strong id="revBackend">OneBot</strong></div>
+              <div class="summary-item"><span>主动：</span><strong id="revProactive">轮次播报 :8876</strong></div>
+            </div>
+
+            <div class="btn-row">
+              <button type="submit" id="pbSaveBtn" class="btn btn-primary">保存到本机 config.local.toml</button>
+              <button type="button" id="pbTestConnBtn" class="btn">测试连通</button>
+              <span id="pbCoreFeedback" class="status-line" style="margin:0;"></span>
+            </div>
+          </section>
+
+          <!-- Step: phonebox (ALWAYS LAST — HTML preview ONLY on this step) -->
+          <section class="wizard-step hidden" data-step="phonebox" data-active="false" hidden>
+            <p class="step-hint">最后一步（与四轴正交）：把表情球页面注册进官方 PhoneBox（默认 <code>:8765</code>）。Custom HTML 预览仅在本步展示。</p>
+            <div class="grid-2">
+              <label class="field">
+                <span>PhoneBox Agent（默认 :8765）</span>
+                <input id="pbAgentUrl" type="url" value="http://127.0.0.1:8765" />
+              </label>
+              <label class="field">
+                <span>本仓局域网地址（供音箱加载）</span>
+                <input id="pbPublicBaseUrl" type="url" placeholder="http://192.168.x.x:8875" />
+              </label>
+              <label class="field">
+                <span>表情球页面 ID</span>
+                <input id="pbOrbPageId" type="text" value="laoai-orb" />
+              </label>
+              <label class="field">
+                <span>待机主页</span>
+                <input id="pbHomePage" type="text" value="home" />
+              </label>
+              <label class="field">
+                <span>空闲回主页秒数</span>
+                <input id="pbIdleSec" type="number" min="0" max="600" value="120" />
+              </label>
+              <label class="field">
+                <span>组件方式</span>
+                <select id="pbWidgetMode">
+                  <option value="html" selected>Custom HTML（推荐）</option>
+                  <option value="url">Web 网页地址</option>
+                </select>
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="pbInstallBtn" class="btn btn-ok">写入 PhoneBox</button>
+              <button type="button" id="pbSaveAllBtn" class="btn btn-primary">保存全部配置</button>
+              <button type="button" id="pbGotoOrbBtn" class="btn">切到表情球</button>
+              <button type="button" id="pbGotoHomeBtn" class="btn">回待机主页</button>
+              <button type="button" id="pbDownloadJsonBtn" class="btn">下载页面 JSON</button>
+              <a id="pbOpenOfficialAdmin" class="btn" href="http://127.0.0.1:8765/settings" target="_blank" rel="noopener noreferrer">PhoneBox 管理页 ↗</a>
+            </div>
+            <div id="pbInstallFeedback" class="status-line">尚未同步 PhoneBox。</div>
+            <label class="field" style="margin-top:12px;">
+              <span>Custom HTML 预览（仅最后一步显示）</span>
+              <textarea id="pbCustomHtmlPreview" readonly></textarea>
             </label>
-            <p class="hint">自定义唤醒路径下才会用到独立 ASR 超时；原生唤醒走官方截流。</p>
-          </div>
-          <label class="field">
-            <span>TTS 引擎</span>
-            <select id="ttsProvider">
-              <option value="auto">自动（有 MiMo Key 优先 MiMo，否则本机/兜底）</option>
-              <option value="mimo_tts">小米 MiMo TTS</option>
-              <option value="system_tts">本机系统 TTS</option>
-              <option value="edge_tts">edge-tts</option>
-              <option value="local_command">本地命令行引擎</option>
-              <option value="http">HTTP TTS 服务</option>
-              <option value="wav_fallback">WAV 兜底提示音</option>
-            </select>
-          </label>
-          <div id="ttsMimoPanel" class="nested hidden">
-            <h3>MiMo TTS</h3>
-            <label class="field"><span>音色</span><input id="mimoVoice" type="text" placeholder="茉莉" /></label>
-            <label class="field"><span>API Key（只写入本机 secrets，不进仓库）</span>
-              <input id="mimoKey" type="password" placeholder="留空=不改动已保存密钥" autocomplete="off" /></label>
-            <p id="mimoKeyHint" class="hint"></p>
-          </div>
-          <div id="ttsLocalPanel" class="nested hidden">
-            <h3>本地 TTS 命令</h3>
-            <label class="field"><span>命令（空格分隔，写入配置）</span>
-              <input id="ttsLocalCmd" type="text" placeholder="piper --model xxx.onnx --output_file -" /></label>
-          </div>
-          <div id="ttsHttpPanel" class="nested hidden">
-            <h3>HTTP TTS</h3>
-            <label class="field"><span>Endpoint</span><input id="ttsHttpEndpoint" type="url" placeholder="http://127.0.0.1:5000/tts" /></label>
-          </div>
-          <div id="ttsEdgePanel" class="nested hidden">
-            <h3>edge-tts</h3>
-            <label class="field"><span>音色</span><input id="edgeVoice" type="text" placeholder="zh-CN-XiaoxiaoNeural" /></label>
-          </div>
+          </section>
         </div>
 
-        <div id="dialogueRealtimePanel" class="nested hidden">
-          <h3>实时全双工（尚未交付）</h3>
-          <label class="field">
-            <span>对接厂家 / Provider</span>
-            <select id="rtProvider">
-              <option value="local_loopback">本机回环（调试桩）</option>
-              <option value="openai_realtime">OpenAI Realtime</option>
-              <option value="gemini_live">Gemini Live</option>
-              <option value="doubao_seeduplex">豆包 Seeduplex</option>
-              <option value="hermes">Hermes</option>
-              <option value="custom">自定义</option>
-            </select>
-          </label>
-          <div id="rtEndpointPanel" class="hidden">
-            <label class="field"><span>Endpoint URL</span>
-              <input id="rtEndpoint" type="text" placeholder="wss://…" /></label>
-          </div>
-          <div id="rtKeyPanel" class="hidden">
-            <label class="field"><span>API Key（只写入本机 secrets）</span>
-              <input id="rtKey" type="password" placeholder="留空=不改动" autocomplete="off" /></label>
-            <p id="rtKeyHint" class="hint"></p>
-          </div>
-          <p class="hint">云端实时实流尚未接通；保存配置不会假装已可用。</p>
-        </div>
-      </div>
-
-      <!-- 3 Backend -->
-      <div class="card">
-        <h2>3. 后端</h2>
-        <p class="step-hint">选 OneBot 或其他后端后，再展开连接方式。</p>
-        <label class="field">
-          <span>后端处理</span>
-          <select id="axBackend">
-            <option value="onebot">OneBot（AstrBot 等 agent 插件 · 已交付）</option>
-            <option value="stock">原版小爱透传（不接管问答）</option>
-            <option value="realtime_adapter">实时适配器（随实时对话 · 尚未交付）</option>
-          </select>
-        </label>
-        <div id="backendOnebotPanel" class="nested">
-          <h3>OneBot 连接</h3>
-          <div class="grid-2">
-            <label class="field">
-              <span>连接模式</span>
-              <select id="obMode">
-                <option value="reverse_ws">反向 WebSocket（连 AstrBot）</option>
-                <option value="local_echo_ws">本机回声测试</option>
-                <option value="mock">离线 Mock</option>
-                <option value="forward_ws">正向 WebSocket</option>
-              </select>
-            </label>
-            <label class="field" id="obUrlField">
-              <span>反向 WS 地址</span>
-              <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
-            </label>
-          </div>
-        </div>
-        <div id="backendStockPanel" class="nested hidden">
-          <h3>原版透传</h3>
-          <p class="hint">不接管问答，保留官方小爱链路。此后端要求原生唤醒。</p>
-        </div>
-        <div id="backendRtPanel" class="nested hidden">
-          <h3>实时适配器</h3>
-          <p class="hint">与上方「实时对话」厂家配置共用；尚未交付云端实流。</p>
-        </div>
-      </div>
-
-      <!-- 4 Proactive -->
-      <div class="card">
-        <h2>4. 主动对话</h2>
-        <p class="step-hint">可不经用户唤醒发起播报 / 会话。</p>
-        <label class="field">
-          <span>主动对话方式</span>
-          <select id="axProactive">
-            <option value="turn">轮次主动播报（已交付 · APK :8876）</option>
-            <option value="realtime">实时主动会话（尚未交付）</option>
-          </select>
-        </label>
-        <div id="proactiveTurnPanel" class="nested">
-          <h3>轮次主动播报合约</h3>
-          <p class="hint">音箱 APK 对外：<code>/v1/health</code> <code>/v1/show-orb</code> <code>/v1/speak</code> <code>/v1/stop</code>（默认端口 <code>8876</code>）。宿主机 <code>:8875</code> 不是公开主动入口。</p>
-        </div>
-        <div id="proactiveRtPanel" class="nested hidden">
-          <h3>实时主动（尚未交付）</h3>
-          <p class="hint">规划中：不经唤醒直接进入实时会话。当前不可用。</p>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="btn-row">
-          <button type="submit" class="btn btn-primary">保存到本机 config.local.toml</button>
-          <button type="button" id="pbTestConnBtn" class="btn">测试连通</button>
-          <span id="pbCoreFeedback" class="status-line" style="margin:0;"></span>
+        <div class="wizard-foot">
+          <button type="button" id="wizardPrevBtn" class="btn" disabled>← 上一步</button>
+          <div id="wizardFootHint" class="wizard-foot-mid">步骤 1/5 · 选完四轴点「下一步」</div>
+          <button type="button" id="wizardNextBtn" class="btn btn-primary">下一步 →</button>
         </div>
       </div>
     </form>
-
-    <!-- PhoneBox -->
-    <div class="card">
-      <h2>5. PhoneBox 表情球页面</h2>
-      <p class="step-hint">与上轴正交：把表情球注册进官方 PhoneBox。</p>
-      <div class="grid-2">
-        <label class="field"><span>PhoneBox Agent（默认 :8765）</span>
-          <input id="pbAgentUrl" type="url" value="http://127.0.0.1:8765" /></label>
-        <label class="field"><span>本仓局域网地址（供音箱加载）</span>
-          <input id="pbPublicBaseUrl" type="url" placeholder="http://192.168.x.x:8875" /></label>
-      </div>
-      <div class="grid-2">
-        <label class="field"><span>表情球页面 ID</span>
-          <input id="pbOrbPageId" type="text" value="laoai-orb" /></label>
-        <label class="field"><span>待机主页</span>
-          <input id="pbHomePage" type="text" value="home" /></label>
-      </div>
-      <div class="grid-2">
-        <label class="field"><span>空闲回主页秒数</span>
-          <input id="pbIdleSec" type="number" min="0" max="600" value="120" /></label>
-        <label class="field"><span>组件方式</span>
-          <select id="pbWidgetMode">
-            <option value="html" selected>Custom HTML（推荐）</option>
-            <option value="url">Web 网页地址</option>
-          </select>
-        </label>
-      </div>
-      <div class="btn-row">
-        <button type="button" id="pbInstallBtn" class="btn btn-ok">写入 PhoneBox</button>
-        <button type="button" id="pbGotoOrbBtn" class="btn">切到表情球</button>
-        <button type="button" id="pbGotoHomeBtn" class="btn">回待机主页</button>
-        <button type="button" id="pbDownloadJsonBtn" class="btn">下载页面 JSON</button>
-        <a id="pbOpenOfficialAdmin" class="btn" href="http://127.0.0.1:8765/settings" target="_blank" rel="noopener noreferrer">PhoneBox 管理页 ↗</a>
-      </div>
-      <div id="pbInstallFeedback" class="status-line">尚未同步 PhoneBox。</div>
-      <label class="field" style="margin-top:12px;"><span>Custom HTML 预览</span>
-        <textarea id="pbCustomHtmlPreview" readonly></textarea></label>
-    </div>
   </div>
 
   <script>
   (function () {
     "use strict";
     var $ = function (id) { return document.getElementById(id); };
-    function show(el, on) { if (!el) return; if (on) el.classList.remove("hidden"); else el.classList.add("hidden"); }
+    function show(el, on) {
+      if (!el) return;
+      if (on) {
+        el.classList.remove("hidden");
+        el.hidden = false;
+      } else {
+        el.classList.add("hidden");
+        el.hidden = true;
+      }
+    }
     function api(url, opts) {
       opts = opts || {};
       return fetch(url, {
@@ -305,32 +594,168 @@
       });
     }
 
+    var currentStepKey = "axes";
+    var activeSteps = [];
+
+    function deriveLegacyConversationMode(dialogue, backend) {
+      if (dialogue === "realtime" || backend === "realtime_adapter") return "realtime_voice";
+      if (backend === "stock") return "stock_xiaoai";
+      return "onebot";
+    }
+
+    function deriveAxesFromLegacyMode(convMode) {
+      var m = String(convMode || "onebot").toLowerCase();
+      if (m === "stock_xiaoai") return { dialogue: "turn", backend: "stock" };
+      if (m === "realtime_voice") return { dialogue: "realtime", backend: "realtime_adapter" };
+      return { dialogue: "turn", backend: "onebot" };
+    }
+
+    function computeStepList() {
+      var wake = $("axWake").value;
+      var dialogue = $("axDialogue").value;
+      var backend = $("axBackend").value;
+      var steps = [
+        { key: "axes", label: "能力组合", title: "选择四轴能力组合", sub: "唤醒 / 对话 / 后端 / 主动对话" }
+      ];
+      if (wake === "custom_kws") {
+        steps.push({ key: "wake", label: "自定义唤醒", title: "自定义唤醒配置（尚未交付）", sub: "唤醒词与独立 ASR 超时" });
+      }
+      if (dialogue === "realtime") {
+        steps.push({ key: "dialogue", label: "实时全双工", title: "实时全双工厂家与密钥（尚未交付）", sub: "按所选厂家展开连接地址与本机密钥" });
+      } else {
+        steps.push({ key: "dialogue", label: "语音与 TTS", title: "轮次对话 · 语音与 TTS", sub: "按所选 TTS 引擎展开参数与本机密钥" });
+      }
+      if (backend === "onebot") {
+        steps.push({ key: "backend", label: "OneBot 后端", title: "OneBot 后端连接", sub: "对接 AstrBot 等插件并可测试连通" });
+      }
+      steps.push({ key: "proactive", label: "主动与保存", title: "主动对话合约与保存", sub: "核对四轴并写入 config.local.toml" });
+      steps.push({ key: "phonebox", label: "PhoneBox 表情球", title: "PhoneBox 表情球安装", sub: "将表情球注册进官方 PhoneBox" });
+      return steps;
+    }
+
+    function renderWizardStep() {
+      activeSteps = computeStepList();
+      var idx = -1;
+      for (var i = 0; i < activeSteps.length; i++) {
+        if (activeSteps[i].key === currentStepKey) { idx = i; break; }
+      }
+      if (idx < 0) {
+        idx = 0;
+        currentStepKey = activeSteps[0].key;
+      }
+      var total = activeSteps.length;
+      var cur = activeSteps[idx];
+      var progressStr = (idx + 1) + "/" + total;
+      var pct = Math.round(((idx + 1) / total) * 100);
+
+      $("wizardStepCounter").textContent = progressStr;
+      $("wizardStepTitle").textContent = cur.title;
+      $("wizardStepSub").textContent = cur.sub;
+      $("wizardProgressBar").setAttribute("aria-valuemax", String(total));
+      $("wizardProgressBar").setAttribute("aria-valuenow", String(idx + 1));
+      $("wizardProgressFill").style.width = pct + "%";
+
+      // Show strictly ONE step section at a time
+      var panels = document.querySelectorAll(".wizard-step");
+      for (var p = 0; p < panels.length; p++) {
+        var isMatch = panels[p].getAttribute("data-step") === cur.key;
+        show(panels[p], isMatch);
+        panels[p].setAttribute("data-active", isMatch ? "true" : "false");
+      }
+
+      // Render clickable step chips
+      var nav = $("wizardStepNav");
+      nav.innerHTML = "";
+      for (var j = 0; j < activeSteps.length; j++) {
+        (function (stepObj, stepIdx) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "step-chip" + (stepIdx === idx ? " active" : (stepIdx < idx ? " done" : ""));
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", stepIdx === idx ? "true" : "false");
+          btn.setAttribute("data-step-target", stepObj.key);
+          btn.textContent = (stepIdx + 1) + ". " + stepObj.label;
+          btn.addEventListener("click", function () { goToStep(stepObj.key); });
+          nav.appendChild(btn);
+        })(activeSteps[j], j);
+      }
+
+      // Prev / Next buttons
+      var prevBtn = $("wizardPrevBtn");
+      var nextBtn = $("wizardNextBtn");
+      prevBtn.disabled = idx === 0;
+      if (idx >= total - 1) {
+        nextBtn.disabled = true;
+        nextBtn.textContent = "已是最后一步";
+      } else {
+        nextBtn.disabled = false;
+        nextBtn.textContent = "下一步：" + activeSteps[idx + 1].label + " →";
+      }
+
+      var footHint = $("wizardFootHint");
+      if (cur.key === "axes") {
+        footHint.textContent = "步骤 " + progressStr + " · 选好四轴后点「下一步」";
+      } else if (cur.key === "proactive") {
+        footHint.textContent = "步骤 " + progressStr + " · 建议先保存配置，再进入 PhoneBox 表情球";
+      } else if (cur.key === "phonebox") {
+        footHint.textContent = "步骤 " + progressStr + " · 写入 PhoneBox 即完成设备端配置";
+        refreshSnippet();
+      } else {
+        footHint.textContent = "步骤 " + progressStr + " · " + cur.label;
+      }
+
+      // Flow preview on step 1
+      var names = [];
+      for (var k = 0; k < activeSteps.length; k++) names.push(activeSteps[k].label);
+      $("wizardFlowPreview").textContent = "本组合共 " + total + " 步：" + names.join(" → ");
+    }
+
+    function goToStep(stepKey) {
+      currentStepKey = stepKey;
+      renderWizardStep();
+    }
+
+    $("wizardPrevBtn").addEventListener("click", function () {
+      var idx = activeSteps.findIndex(function (s) { return s.key === currentStepKey; });
+      if (idx > 0) goToStep(activeSteps[idx - 1].key);
+    });
+
+    $("wizardNextBtn").addEventListener("click", function () {
+      var idx = activeSteps.findIndex(function (s) { return s.key === currentStepKey; });
+      if (idx >= 0 && idx < activeSteps.length - 1) goToStep(activeSteps[idx + 1].key);
+    });
+
     function refreshWizard() {
       var wake = $("axWake").value;
       var dialogue = $("axDialogue").value;
       var backend = $("axBackend").value;
       var proactive = $("axProactive").value;
-
-      show($("wakeCustomPanel"), wake === "custom_kws");
-
-      show($("dialogueTurnPanel"), dialogue === "turn");
-      show($("dialogueRealtimePanel"), dialogue === "realtime");
-      show($("turnAsrPanel"), dialogue === "turn" && wake === "custom_kws");
+      var constraintMsg = "";
 
       if (backend === "stock" && wake !== "native_xiaoai") {
         $("axWake").value = "native_xiaoai";
         wake = "native_xiaoai";
-        show($("wakeCustomPanel"), false);
+        constraintMsg = "原版小爱透传要求使用「原生唤醒」，已自动切回原生唤醒。";
       }
       if (dialogue === "realtime" && backend === "stock") {
         $("axBackend").value = "realtime_adapter";
         backend = "realtime_adapter";
-      }
-      if (dialogue === "realtime" && backend === "onebot") {
-        // allow but nudge UI toward realtime_adapter
+        constraintMsg = "实时全双工对话不可与原版透传混用，已自动切至「实时适配器」。";
       }
 
-      show($("backendOnebotPanel"), backend === "onebot");
+      var cHint = $("axesConstraintHint");
+      if (constraintMsg) {
+        cHint.textContent = constraintMsg;
+        cHint.className = "status-line";
+        show(cHint, true);
+      } else {
+        show(cHint, false);
+      }
+
+      show($("turnAsrPanel"), dialogue === "turn" && wake === "custom_kws");
+      show($("dialogueTurnPanel"), dialogue === "turn");
+      show($("dialogueRealtimePanel"), dialogue === "realtime");
+
       show($("backendStockPanel"), backend === "stock");
       show($("backendRtPanel"), backend === "realtime_adapter");
 
@@ -339,7 +764,10 @@
 
       refreshTtsPanels();
       refreshRealtimePanels();
+      refreshOnebotPanels();
       refreshDeliveryBadge();
+      refreshComboReview();
+      renderWizardStep();
     }
 
     function refreshTtsPanels() {
@@ -357,19 +785,66 @@
       show($("rtKeyPanel"), needsCloud);
     }
 
+    function refreshOnebotPanels() {
+      var m = $("obMode").value;
+      show($("obUrlField"), m === "reverse_ws");
+      var hint = $("obModeHint");
+      if (m === "reverse_ws") {
+        hint.textContent = "反向 WebSocket 模式下，由本仓主动连向 AstrBot 等 OneBot 服务端。";
+      } else if (m === "local_echo_ws") {
+        hint.textContent = "本机回声测试：启动本地模拟回环，无需外部 OneBot 服务端即可自测链路。";
+      } else if (m === "mock") {
+        hint.textContent = "离线 Mock：使用内置固定回复，不建立网络连接。";
+      } else {
+        hint.textContent = "正向 WebSocket：由外部客户端连接本仓（地址与端口可在「高级设置」调整）。";
+      }
+    }
+
     function refreshDeliveryBadge() {
-      var live = ($("axWake").value === "native_xiaoai"
-        && $("axDialogue").value === "turn"
-        && $("axBackend").value === "onebot"
-        && $("axProactive").value === "turn");
+      var wake = $("axWake").value;
+      var dialogue = $("axDialogue").value;
+      var backend = $("axBackend").value;
+      var proactive = $("axProactive").value;
+      var live = (wake === "native_xiaoai" && dialogue === "turn" && backend === "onebot" && proactive === "turn");
+
       var el = $("deliveryBadge");
+      var box = $("deliverySummaryBox");
+      var title = $("deliverySummaryTitle");
+      var desc = $("deliverySummaryDesc");
+
       if (live) {
         el.className = "pill ok";
         el.textContent = "当前组合：已交付主路";
+        box.className = "delivery-box is-live";
+        title.textContent = "当前已交付主路：";
+        desc.innerHTML = "原生唤醒 + 轮次对话 + OneBot（AstrBot 等插件）+ 主动播报 <code>:8876</code>。";
       } else {
+        var pending = [];
+        if (wake !== "native_xiaoai") pending.push("自定义 KWS 唤醒");
+        if (dialogue !== "turn") pending.push("实时全双工对话");
+        if (backend === "realtime_adapter") pending.push("实时适配器");
+        if (proactive !== "turn") pending.push("实时主动会话");
         el.className = "pill warn";
         el.textContent = "当前组合：含尚未交付能力";
+        box.className = "delivery-box is-soon";
+        title.textContent = "交付提示：";
+        if (pending.length) {
+          desc.textContent = "包含尚未交付能力（" + pending.join("、") + "）。可先保存预留配置，实际可用主路为：原生唤醒 + 轮次对话 + OneBot + 主动播报 :8876。";
+        } else {
+          desc.textContent = "当前为原版小爱透传组合（不接管问答）。已交付接管主路为：原生唤醒 + 轮次对话 + OneBot + 主动播报 :8876。";
+        }
       }
+    }
+
+    function refreshComboReview() {
+      var wakeMap = { native_xiaoai: "原生小爱（已交付）", custom_kws: "自定义 KWS（尚未交付）" };
+      var dlgMap = { turn: "轮次对话（已交付）", realtime: "实时全双工（尚未交付）" };
+      var bkMap = { onebot: "OneBot（已交付）", stock: "原版小爱透传", realtime_adapter: "实时适配器（尚未交付）" };
+      var proMap = { turn: "轮次主动播报 :8876（已交付）", realtime: "实时主动会话（尚未交付）" };
+      $("revWake").textContent = wakeMap[$("axWake").value] || $("axWake").value;
+      $("revDialogue").textContent = dlgMap[$("axDialogue").value] || $("axDialogue").value;
+      $("revBackend").textContent = bkMap[$("axBackend").value] || $("axBackend").value;
+      $("revProactive").textContent = proMap[$("axProactive").value] || $("axProactive").value;
     }
 
     ["axWake","axDialogue","axBackend","axProactive","ttsProvider","rtProvider","obMode"].forEach(function (id) {
@@ -380,9 +855,10 @@
       api("/api/settings").then(function (payload) {
         var s = payload.settings || {};
         var axes = s.axes || {};
+        var fallback = deriveAxesFromLegacyMode(s.conversation && s.conversation.mode);
         $("axWake").value = axes.wake || (s.wake && s.wake.wake_source) || "native_xiaoai";
-        $("axDialogue").value = axes.dialogue || "turn";
-        $("axBackend").value = axes.backend || "onebot";
+        $("axDialogue").value = axes.dialogue || fallback.dialogue;
+        $("axBackend").value = axes.backend || fallback.backend;
         $("axProactive").value = (s.proactive && s.proactive.mode) || axes.proactive || "turn";
         if (s.wake) $("wakeWord").value = s.wake.wake_word || "";
         if (s.wake && s.wake.asr_timeout_seconds != null) $("asrTimeout").value = s.wake.asr_timeout_seconds;
@@ -393,6 +869,9 @@
         if (s.playback) {
           $("ttsProvider").value = s.playback.provider || "auto";
           $("mimoVoice").value = s.playback.mimo_voice || "茉莉";
+          if (s.playback.voice && s.playback.voice !== "default") {
+            $("edgeVoice").value = s.playback.voice;
+          }
           $("mimoKeyHint").textContent = s.playback.has_mimo_api_key ? "本机已保存 MiMo Key。" : "尚未保存 MiMo Key。";
         }
         if (s.realtime) {
@@ -400,7 +879,6 @@
           $("rtEndpoint").value = s.realtime.endpoint_url || "";
           $("rtKeyHint").textContent = s.realtime.has_api_key ? "本机已保存实时 Key。" : "尚未保存实时 Key。";
         }
-        refreshWizard();
 
         var web = payload.web || {};
         var port = web.port || 8875;
@@ -412,6 +890,7 @@
           badge.className = "pill ok";
           badge.textContent = "本仓服务 :" + port + "（避开 :8765）";
         }
+
         var pb = payload.phonebox || {};
         $("pbAgentUrl").value = pb.agent_url || "http://127.0.0.1:8765";
         $("pbPublicBaseUrl").value = pb.public_base_url || window.location.origin;
@@ -419,9 +898,12 @@
         $("pbHomePage").value = pb.home_page || "home";
         $("pbIdleSec").value = pb.idle_return_seconds != null ? pb.idle_return_seconds : 120;
         $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
+
+        refreshWizard();
       }).catch(function (err) {
         $("pbCoreFeedback").textContent = "读取配置失败：" + err.message;
         $("pbCoreFeedback").className = "status-line err";
+        refreshWizard();
       });
 
       api("/api/phonebox/status").then(function (st) {
@@ -429,14 +911,15 @@
         var el = $("pbProbeBadge");
         if (probe.reachable) {
           el.className = "pill ok";
-          el.textContent = probe.orb_page_installed ? ("PhoneBox 在线 · 已注册 " + ((st.config||{}).orb_page_id||"")) : "PhoneBox 在线 · 待写入表情球";
+          el.textContent = probe.orb_page_installed
+            ? ("PhoneBox 在线 · 已注册 " + ((st.config || {}).orb_page_id || ""))
+            : "PhoneBox 在线 · 待写入表情球";
         } else {
           el.className = "pill warn";
           el.textContent = "PhoneBox 未检测到";
         }
         if (!$("pbPublicBaseUrl").value && st.lx04_base_url) $("pbPublicBaseUrl").value = st.lx04_base_url;
       }).catch(function () {});
-      refreshSnippet();
     }
 
     function refreshSnippet() {
@@ -448,18 +931,33 @@
     }
     $("pbWidgetMode").addEventListener("change", refreshSnippet);
     $("pbPublicBaseUrl").addEventListener("change", refreshSnippet);
+    $("pbAgentUrl").addEventListener("change", function () {
+      $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
+    });
 
-    $("coreSettingsForm").addEventListener("submit", function (e) {
-      e.preventDefault();
-      var fb = $("pbCoreFeedback");
+    function saveSettings(feedbackEl) {
+      var fb = feedbackEl || $("pbCoreFeedback");
       fb.textContent = "正在保存…";
       fb.className = "status-line";
+      var dialogue = $("axDialogue").value;
+      var backend = $("axBackend").value;
+      var playback = {
+        provider: $("ttsProvider").value,
+        mimo_voice: $("mimoVoice").value,
+        mimo_api_key: $("mimoKey").value.trim()
+      };
+      if ($("ttsProvider").value === "edge_tts" && $("edgeVoice").value.trim()) {
+        playback.voice = $("edgeVoice").value.trim();
+      }
       var body = {
         axes: {
           wake: $("axWake").value,
-          dialogue: $("axDialogue").value,
-          backend: $("axBackend").value,
+          dialogue: dialogue,
+          backend: backend,
           proactive: $("axProactive").value
+        },
+        conversation: {
+          mode: deriveLegacyConversationMode(dialogue, backend)
         },
         wake: {
           wake_source: $("axWake").value,
@@ -470,11 +968,7 @@
           mode: $("obMode").value,
           reverse_ws_url: $("obReverseUrl").value.trim()
         },
-        playback: {
-          provider: $("ttsProvider").value,
-          mimo_voice: $("mimoVoice").value,
-          mimo_api_key: $("mimoKey").value.trim()
-        },
+        playback: playback,
         realtime: {
           provider: $("rtProvider").value,
           endpoint_url: $("rtEndpoint").value.trim(),
@@ -502,10 +996,19 @@
         fb.textContent = "保存失败：" + err.message;
         fb.className = "status-line err";
       });
+    }
+
+    $("coreSettingsForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      saveSettings($("pbCoreFeedback"));
     });
 
-    $("pbTestConnBtn").addEventListener("click", function () {
-      var fb = $("pbCoreFeedback");
+    $("pbSaveAllBtn").addEventListener("click", function () {
+      saveSettings($("pbInstallFeedback"));
+    });
+
+    function runConnectionTest(feedbackEl) {
+      var fb = feedbackEl || $("pbCoreFeedback");
       fb.textContent = "正在测试连通…";
       fb.className = "status-line";
       api("/api/connection/test", { method: "POST", body: {} })
@@ -517,7 +1020,10 @@
           fb.textContent = "测试失败：" + err.message;
           fb.className = "status-line err";
         });
-    });
+    }
+
+    $("pbTestConnBtn").addEventListener("click", function () { runConnectionTest($("pbCoreFeedback")); });
+    $("pbTestConnBtnInline").addEventListener("click", function () { runConnectionTest($("pbConnInlineFeedback")); });
 
     $("pbInstallBtn").addEventListener("click", function () {
       var fb = $("pbInstallFeedback");
@@ -590,6 +1096,7 @@
         });
     });
 
+    refreshWizard();
     loadAll();
   })();
   </script>
