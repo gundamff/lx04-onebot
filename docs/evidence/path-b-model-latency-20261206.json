@@ -1,0 +1,567 @@
+{
+  "started_at": "2026-12-06T18:51:51+08:00",
+  "timezone": "Asia/Shanghai",
+  "api": "http://127.0.0.1:8875",
+  "umo": "lx04_onebot:FriendMessage:200000001",
+  "prompt": "用一句话介绍你自己，不超过20字。",
+  "method": "POST /api/chat play_on_host_speaker=false; AstrBot chat_request_stats duration_s; separate /api/tts/test baseline",
+  "before_provider": {
+    "time": "2026-12-06T18:52:06+08:00",
+    "wall_ms": 14894.729699997697,
+    "reply": "## 对话模型提供商\n1. google_gemini_38_flash (gemini-3.8-flash)\n2. opencode_go_deepseek_v41_flash (deepseek-v4.1-flash) 👈\n3. opencode_go_deepseek_v41_pro (deepseek-v4-pro)\n4. opencode_go_qwen38_flash (qwen3.8-flash)\n5. opencode_go_glm53_flash (glm-5.3-flash)\n6. opencode_go_kimi_k3 (kimi-k3)\n7. opencode_go_gpt56_luna (gpt-5.6-luna)\n8. openrouter_deepseek_v41_flash (deepseek/deepseek-v4.1-flash)\n\n使用 /provider <序号> 切换对话模型提供商。"
+  },
+  "tts_baseline": {
+    "time": "2026-12-06T18:52:08+08:00",
+    "wall_ms": 1953.8155999907758,
+    "tts_provider": "mimo_tts",
+    "detail": "已通过 Xiaomi MiMo (mimo-v2.5-tts, voice=茉莉) 合成音频：tts_mimo_1796554328368_2ee33a2cf2.wav （TTS 系列官方标注为限时免费）",
+    "keys": [
+      "audio_path",
+      "audio_url",
+      "detail",
+      "fallback_used",
+      "ok",
+      "played_locally",
+      "provider",
+      "text"
+    ]
+  },
+  "models": [
+    {
+      "meta": {
+        "idx": 2,
+        "id": "opencode_go_deepseek_v41_flash",
+        "model": "deepseek-v4.1-flash",
+        "source": "opencode",
+        "rounds": 3
+      },
+      "switched_at": "2026-12-06T18:52:11+08:00",
+      "switch_reply": "✅ 已成功切换到 opencode_go_deepseek_v41_flash。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:52:23+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/opencode_go_deepseek_v41_flash）",
+          "wall_ms": 11313.302199996542,
+          "error": null,
+          "reply_text": "大肥鱼，替你写字、改表格、搞定电脑的那个人。",
+          "reply_chars": 22,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5280,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 982,
+            "created_at": "2026-12-06 10:52:15.528788",
+            "provider_id": "opencode_go_deepseek_v41_flash",
+            "provider_model": "deepseek-v4.1-flash",
+            "status": "completed",
+            "duration_s": 5.219000000011874,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.219000000011874,
+          "observed_provider_id": "opencode_go_deepseek_v41_flash",
+          "residual_ms": 6094.302199984668
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:52:37+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/opencode_go_deepseek_v41_flash）",
+          "wall_ms": 12903.533899981994,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、改表、跑设备，一句就干。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4320,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 984,
+            "created_at": "2026-12-06 10:52:28.790894",
+            "provider_id": "opencode_go_deepseek_v41_flash",
+            "provider_model": "deepseek-v4.1-flash",
+            "status": "completed",
+            "duration_s": 4.39000000001397,
+            "ttft": null
+          },
+          "astrbot_duration_s": 4.39000000001397,
+          "observed_provider_id": "opencode_go_deepseek_v41_flash",
+          "residual_ms": 8513.533899968024
+        },
+        {
+          "round": 3,
+          "time": "2026-12-06T18:52:50+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第3轮/opencode_go_deepseek_v41_flash）",
+          "wall_ms": 11933.688199991593,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、整理表格、运行设备，说到就做。",
+          "reply_chars": 22,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4960,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 986,
+            "created_at": "2026-12-06 10:52:43.101938",
+            "provider_id": "opencode_go_deepseek_v41_flash",
+            "provider_model": "deepseek-v4.1-flash",
+            "status": "completed",
+            "duration_s": 5.625,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.625,
+          "observed_provider_id": "opencode_go_deepseek_v41_flash",
+          "residual_ms": 6308.688199991593
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 1,
+        "id": "google_gemini_38_flash",
+        "model": "gemini-3.8-flash",
+        "source": "google",
+        "rounds": 3
+      },
+      "switched_at": "2026-12-06T18:52:54+08:00",
+      "switch_reply": "✅ 已成功切换到 google_gemini_38_flash。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:53:06+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/google_gemini_38_flash）",
+          "wall_ms": 11644.076299999142,
+          "error": null,
+          "reply_text": "我是大肥鱼，帮你写稿、改表、操控设备的帮手。",
+          "reply_chars": 22,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 6880,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 988,
+            "created_at": "2026-12-06 10:52:58.393910",
+            "provider_id": "google_gemini_38_flash",
+            "provider_model": "gemini-3.8-flash",
+            "status": "completed",
+            "duration_s": 5.01600000000326,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.01600000000326,
+          "observed_provider_id": "google_gemini_38_flash",
+          "residual_ms": 6628.076299995882
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:53:19+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/google_gemini_38_flash）",
+          "wall_ms": 11508.554800006095,
+          "error": null,
+          "reply_text": "大肥鱼，写字、改表、跑活，不讲废话。",
+          "reply_chars": 18,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4640,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 991,
+            "created_at": "2026-12-06 10:53:11.521484",
+            "provider_id": "google_gemini_38_flash",
+            "provider_model": "gemini-3.8-flash",
+            "status": "completed",
+            "duration_s": 5.0,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.0,
+          "observed_provider_id": "google_gemini_38_flash",
+          "residual_ms": 6508.554800006095
+        },
+        {
+          "round": 3,
+          "time": "2026-12-06T18:53:29+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第3轮/google_gemini_38_flash）",
+          "wall_ms": 8667.344199988293,
+          "error": null,
+          "reply_text": "大肥鱼，接单干活、写稿改表，一句就办。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4640,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 993,
+            "created_at": "2026-12-06 10:53:23.407476",
+            "provider_id": "google_gemini_38_flash",
+            "provider_model": "gemini-3.8-flash",
+            "status": "completed",
+            "duration_s": 3.0469999999913853,
+            "ttft": null
+          },
+          "astrbot_duration_s": 3.0469999999913853,
+          "observed_provider_id": "google_gemini_38_flash",
+          "residual_ms": 5620.344199996907
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 4,
+        "id": "opencode_go_qwen38_flash",
+        "model": "qwen3.8-flash",
+        "source": "opencode",
+        "rounds": 3
+      },
+      "switched_at": "2026-12-06T18:53:32+08:00",
+      "switch_reply": "✅ 已成功切换到 opencode_go_qwen38_flash。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:53:43+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/opencode_go_qwen38_flash）",
+          "wall_ms": 10914.861400000518,
+          "error": null,
+          "reply_text": "我是大肥鱼，写稿、改表、控设备，都能接。",
+          "reply_chars": 20,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5440,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 998,
+            "created_at": "2026-12-06 10:53:35.667082",
+            "provider_id": "opencode_go_qwen38_flash",
+            "provider_model": "qwen3.8-flash",
+            "status": "completed",
+            "duration_s": 5.717999999993481,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.717999999993481,
+          "observed_provider_id": "opencode_go_qwen38_flash",
+          "residual_ms": 5196.861400007037
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:53:58+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/opencode_go_qwen38_flash）",
+          "wall_ms": 13197.179900016636,
+          "error": null,
+          "reply_text": "大肥鱼，写稿改表、操控设备，接活不废话。",
+          "reply_chars": 20,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5120,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1000,
+            "created_at": "2026-12-06 10:53:49.461825",
+            "provider_id": "opencode_go_qwen38_flash",
+            "provider_model": "qwen3.8-flash",
+            "status": "completed",
+            "duration_s": 5.39100000000326,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.39100000000326,
+          "observed_provider_id": "opencode_go_qwen38_flash",
+          "residual_ms": 7806.179900013376
+        },
+        {
+          "round": 3,
+          "time": "2026-12-06T18:54:11+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第3轮/opencode_go_qwen38_flash）",
+          "wall_ms": 11625.746500008972,
+          "error": null,
+          "reply_text": "大肥鱼，写文案、改表格、操控本机。",
+          "reply_chars": 17,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4640,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1003,
+            "created_at": "2026-12-06 10:54:03.486340",
+            "provider_id": "opencode_go_qwen38_flash",
+            "provider_model": "qwen3.8-flash",
+            "status": "completed",
+            "duration_s": 4.85899999999674,
+            "ttft": null
+          },
+          "astrbot_duration_s": 4.85899999999674,
+          "observed_provider_id": "opencode_go_qwen38_flash",
+          "residual_ms": 6766.746500012232
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 5,
+        "id": "opencode_go_glm53_flash",
+        "model": "glm-5.3-flash",
+        "source": "opencode",
+        "rounds": 3
+      },
+      "switched_at": "2026-12-06T18:54:15+08:00",
+      "switch_reply": "✅ 已成功切换到 opencode_go_glm53_flash。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:54:28+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/opencode_go_glm53_flash）",
+          "wall_ms": 12157.78290000162,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、改表、控设备，说到做到。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5280,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1006,
+            "created_at": "2026-12-06 10:54:19.062017",
+            "provider_id": "opencode_go_glm53_flash",
+            "provider_model": "glm-5.3-flash",
+            "status": "completed",
+            "duration_s": 6.4689999999827705,
+            "ttft": null
+          },
+          "astrbot_duration_s": 6.4689999999827705,
+          "observed_provider_id": "opencode_go_glm53_flash",
+          "residual_ms": 5688.78290001885
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:54:39+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/opencode_go_glm53_flash）",
+          "wall_ms": 9508.91160001629,
+          "error": null,
+          "reply_text": "大肥鱼，代写稿件、整理表格、调度设备。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4320,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1008,
+            "created_at": "2026-12-06 10:54:32.511984",
+            "provider_id": "opencode_go_glm53_flash",
+            "provider_model": "glm-5.3-flash",
+            "status": "completed",
+            "duration_s": 4.0,
+            "ttft": null
+          },
+          "astrbot_duration_s": 4.0,
+          "observed_provider_id": "opencode_go_glm53_flash",
+          "residual_ms": 5508.91160001629
+        },
+        {
+          "round": 3,
+          "time": "2026-12-06T18:54:50+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第3轮/opencode_go_glm53_flash）",
+          "wall_ms": 10195.93950000126,
+          "error": null,
+          "reply_text": "大肥鱼，替你执笔、改表、控设备，不磨蹭。",
+          "reply_chars": 20,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5280,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1010,
+            "created_at": "2026-12-06 10:54:43.536043",
+            "provider_id": "opencode_go_glm53_flash",
+            "provider_model": "glm-5.3-flash",
+            "status": "completed",
+            "duration_s": 4.48399999999674,
+            "ttft": null
+          },
+          "astrbot_duration_s": 4.48399999999674,
+          "observed_provider_id": "opencode_go_glm53_flash",
+          "residual_ms": 5711.939500004519
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 8,
+        "id": "openrouter_deepseek_v41_flash",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "source": "openrouter",
+        "rounds": 2
+      },
+      "switched_at": "2026-12-06T18:54:54+08:00",
+      "switch_reply": "✅ 已成功切换到 openrouter_deepseek_v41_flash。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:55:07+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/openrouter_deepseek_v41_flash）",
+          "wall_ms": 12000.90069998987,
+          "error": null,
+          "reply_text": "大肥鱼，执笔、整表、开设备，干完就停。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4480,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1013,
+            "created_at": "2026-12-06 10:54:58.422884",
+            "provider_id": "openrouter_deepseek_v41_flash",
+            "provider_model": "deepseek/deepseek-v4.1-flash",
+            "status": "completed",
+            "duration_s": 6.203000000008615,
+            "ttft": null
+          },
+          "astrbot_duration_s": 6.203000000008615,
+          "observed_provider_id": "openrouter_deepseek_v41_flash",
+          "residual_ms": 5797.9006999812555
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:55:20+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/openrouter_deepseek_v41_flash）",
+          "wall_ms": 11549.966799997492,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、制表、操设备，绝不拖。",
+          "reply_chars": 18,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5120,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1015,
+            "created_at": "2026-12-06 10:55:11.719213",
+            "provider_id": "openrouter_deepseek_v41_flash",
+            "provider_model": "deepseek/deepseek-v4.1-flash",
+            "status": "completed",
+            "duration_s": 5.937999999994645,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.937999999994645,
+          "observed_provider_id": "openrouter_deepseek_v41_flash",
+          "residual_ms": 5611.966800002847
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 6,
+        "id": "opencode_go_kimi_k3",
+        "model": "kimi-k3",
+        "source": "opencode",
+        "rounds": 2
+      },
+      "switched_at": "2026-12-06T18:55:23+08:00",
+      "switch_reply": "✅ 已成功切换到 opencode_go_kimi_k3。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:55:35+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/opencode_go_kimi_k3）",
+          "wall_ms": 11127.29170001694,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、改表、跑设备，说干就干。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 4640,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1018,
+            "created_at": "2026-12-06 10:55:27.031877",
+            "provider_id": "opencode_go_kimi_k3",
+            "provider_model": "kimi-k3",
+            "status": "completed",
+            "duration_s": 6.0,
+            "ttft": null
+          },
+          "astrbot_duration_s": 6.0,
+          "observed_provider_id": "opencode_go_kimi_k3",
+          "residual_ms": 5127.29170001694
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:55:47+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/opencode_go_kimi_k3）",
+          "wall_ms": 11073.64879999659,
+          "error": null,
+          "reply_text": "大肥鱼，写字、修表、控设备，说动就动。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5280,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1020,
+            "created_at": "2026-12-06 10:55:39.542529",
+            "provider_id": "opencode_go_kimi_k3",
+            "provider_model": "kimi-k3",
+            "status": "completed",
+            "duration_s": 5.578000000008615,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.578000000008615,
+          "observed_provider_id": "opencode_go_kimi_k3",
+          "residual_ms": 5495.6487999879755
+        }
+      ]
+    },
+    {
+      "meta": {
+        "idx": 3,
+        "id": "opencode_go_deepseek_v41_pro",
+        "model": "deepseek-v4-pro",
+        "source": "opencode",
+        "rounds": 2
+      },
+      "switched_at": "2026-12-06T18:55:51+08:00",
+      "switch_reply": "✅ 已成功切换到 opencode_go_deepseek_v41_pro。",
+      "runs": [
+        {
+          "round": 1,
+          "time": "2026-12-06T18:56:03+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第1轮/opencode_go_deepseek_v41_pro）",
+          "wall_ms": 11513.988099992275,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、改表、控设备，说一句就动。",
+          "reply_chars": 20,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 6240,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1025,
+            "created_at": "2026-12-06 10:55:55.662693",
+            "provider_id": "opencode_go_deepseek_v41_pro",
+            "provider_model": "deepseek-v4-pro",
+            "status": "completed",
+            "duration_s": 5.328000000008615,
+            "ttft": null
+          },
+          "astrbot_duration_s": 5.328000000008615,
+          "observed_provider_id": "opencode_go_deepseek_v41_pro",
+          "residual_ms": 6185.9880999836605
+        },
+        {
+          "round": 2,
+          "time": "2026-12-06T18:56:14+08:00",
+          "prompt": "用一句话介绍你自己，不超过20字。（第2轮/opencode_go_deepseek_v41_pro）",
+          "wall_ms": 9613.71340000187,
+          "error": null,
+          "reply_text": "大肥鱼，写稿、整表、操设备，接了就动。",
+          "reply_chars": 19,
+          "tts_provider": "mimo_tts",
+          "audio_duration_ms": 5280,
+          "spoken": true,
+          "astrbot_stat": {
+            "id": 1027,
+            "created_at": "2026-12-06 10:56:07.994402",
+            "provider_id": "opencode_go_deepseek_v41_pro",
+            "provider_model": "deepseek-v4-pro",
+            "status": "completed",
+            "duration_s": 3.764999999984866,
+            "ttft": null
+          },
+          "astrbot_duration_s": 3.764999999984866,
+          "observed_provider_id": "opencode_go_deepseek_v41_pro",
+          "residual_ms": 5848.7134000170045
+        }
+      ]
+    }
+  ],
+  "final_provider": {
+    "time": "2026-12-06T18:56:33+08:00",
+    "switch_reply": "✅ 已成功切换到 google_gemini_38_flash。",
+    "listing": "## 对话模型提供商\n1. google_gemini_38_flash (gemini-3.8-flash) 👈\n2. opencode_go_deepseek_v41_flash (deepseek-v4.1-flash)\n3. opencode_go_deepseek_v41_pro (deepseek-v4-pro)\n4. opencode_go_qwen38_flash (qwen3.8-flash)\n5. opencode_go_glm53_flash (glm-5.3-flash)\n6. opencode_go_kimi_k3 (kimi-k3)\n7. opencode_go_gpt56_luna (gpt-5.6-luna)\n8. openrouter_deepseek_v41_flash (deepseek/deepseek-v4.1-flash)\n\n使用 /provider <序号> 切换对话模型提供商。"
+  },
+  "ended_at": "2026-12-06T18:56:33+08:00",
+  "notes": [
+    "Spoken wake / official ASR intercept / PhoneBox page-switch not re-run here; text /api/chat starts after ASR text.",
+    "astrbot_duration_s from chat_request_stats for this LX04 umo.",
+    "wall_ms = /api/chat RTT including OneBot + model + TTS WAV synth (no host speaker play).",
+    "residual_ms ~= wall_ms - astrbot_duration_s*1000 (OneBot framing + TTS synth + local overhead).",
+    "Session left on google_gemini_38_flash after tests unless switch failed."
+  ]
+}
