@@ -1108,19 +1108,16 @@ def handle_query(
         )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
-            # Keep master_mute held. Device MediaPlayer uses STREAM_ALARM so our reply
-            # can still be heard while stock Speak stays silenced (avoids 叠音).
+            # LX04 master_mute also silences STREAM_ALARM. Unmute before our reply;
+            # stock Speak stays held by micolauncher PLAY_AUDIO=ignore + ScrollText suppress.
             if use_adb:
                 _suppress_competing_playback()
                 try:
-                    guard = get_mute_guard()
-                    if hasattr(guard, "bump_watchdog"):
-                        guard.bump_watchdog(reason="before_our_tts_play")
+                    get_mute_guard().release(reason="before_our_tts_audible")
                 except Exception:
                     pass
-                _device_local_mute("before_our_tts")
-            if mute_active:
-                log("single_channel: device_mute+STREAM_ALARM (stock Speak held)")
+                _device_local_restore("before_our_tts_audible")
+            log("single_channel: unmute for STREAM_ALARM reply (stock Speak held by appops)")
             with _lock:
                 _device_speech_active = True
             started_ms = int(time.time() * 1000)
@@ -1476,13 +1473,12 @@ def main(argv: list[str] | None = None) -> int:
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
-    # Path B keeps mute through our TTS. Device MediaPlayer uses STREAM_ALARM so
-    # replies can remain audible under master_mute (LX04 probe: stream_music_mute
-    # does not flip dumpsys; prefer master_mute / auto).
+    # Path B mutes stock Speak after arb/ASR, then UNMUTES before our STREAM_ALARM
+    # reply — on LX04 master_mute also silences ALARM (keep-mute-during-TTS is silent).
     mute_backend = args.mute_backend
     if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and mute_backend == "auto":
         mute_backend = "master_mute"
-        log("Path B: mute_backend auto -> master_mute (STREAM_ALARM TTS under keep-mute)")
+        log("Path B: mute_backend auto -> master_mute (unmute before our STREAM_ALARM TTS)")
 
     set_mute_guard(
         AudioServiceMuteGuard(

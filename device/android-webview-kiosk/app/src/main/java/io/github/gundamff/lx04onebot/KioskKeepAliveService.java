@@ -191,9 +191,9 @@ public class KioskKeepAliveService extends Service {
             LocalAudioGate.get().restoreAsync("keepalive_restore");
         } else if (ACTION_PLAY_TTS.equals(action)) {
             // PhoneBox Page mode: play TTS directly on STREAM_ALARM inside this foreground service
-            // without launching an overlay Activity over PhoneBox!
-            LocalAudioGate.get().muteAsync("service_play_tts");
-            LocalAudioGate.get().bumpAsync("service_play_tts");
+            // without launching an overlay Activity over PhoneBox.
+            // LX04 master_mute also silences STREAM_ALARM — unmute before our reply.
+            LocalAudioGate.get().restoreAsync("service_play_tts_unmute");
             String audioUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_TTS_AUDIO_URL) : null;
             String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
             if (startUrl == null || startUrl.trim().isEmpty()) {

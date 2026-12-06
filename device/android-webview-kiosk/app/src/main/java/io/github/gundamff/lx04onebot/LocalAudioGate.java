@@ -115,15 +115,24 @@ public final class LocalAudioGate {
         synchronized (lock) {
             cancelWatchdogLocked();
             if (!active.getAndSet(false)) {
+                // Even if our gate was inactive, force-unmute: LX04 master_mute also
+                // silences STREAM_ALARM, and a stuck mute leaves Path B replies silent.
+                try {
+                    if (queryMasterMute()) {
+                        setMasterMute(false);
+                        Log.i(TAG, "restore forced unmute (gate inactive) reason=" + reason);
+                        return true;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "restore force check failed reason=" + reason + " " + t);
+                }
                 Log.i(TAG, "restore noop reason=" + reason);
                 return false;
             }
-            boolean target = originalMuted;
+            // Always clear master_mute when releasing Path B gate. LX04 master_mute
+            // mutes STREAM_ALARM too, so "keep-mute while playing ALARM" is inaudible.
+            // Stock Speak remains held by micolauncher PLAY_AUDIO=ignore in Path B.
             originalMuted = false;
-            if (target) {
-                Log.i(TAG, "restore skipped (snapshot already muted) reason=" + reason);
-                return true;
-            }
             try {
                 setMasterMute(false);
                 Log.i(TAG, "restored reason=" + reason);

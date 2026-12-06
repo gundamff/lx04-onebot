@@ -315,8 +315,8 @@ public class MainActivity extends Activity {
         }
         if (ACTION_PLAY_TTS.equals(action) || (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty())) {
             cancelPendingAutoStandby();
-            LocalAudioGate.get().muteAsync("play_tts");
-            LocalAudioGate.get().bumpAsync("play_tts");
+            LocalAudioGate.get().restoreAsync("play_tts_unmute");
+            
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
             // Show orb stage WITHOUT calling returnToOrb(true) (which would clobber reply captions to "我在")
             // and WITHOUT opening AudioRecord(MIC).

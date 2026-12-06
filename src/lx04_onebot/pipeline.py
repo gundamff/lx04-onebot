@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -220,12 +221,14 @@ class TurnBasedPipeline:
         )
 
         await self._set_state(PipelineState.WAITING_AGENT, text)
+        t0 = time.perf_counter()
         try:
             reply = await self._dispatch_utterance(transcript)
         except Exception:
             logger.exception("Failed to obtain reply for utterance %r", text)
             await self._reset_async("")
             raise
+        onebot_ms = int((time.perf_counter() - t0) * 1000)
 
         spoken = False
         audio_path: str | None = None
@@ -235,7 +238,16 @@ class TurnBasedPipeline:
         if reply_text:
             await self._set_state(PipelineState.SPEAKING, reply_text)
             try:
+                t1 = time.perf_counter()
                 tts_res = await self._tts.speak(reply_text)
+                tts_ms = int((time.perf_counter() - t1) * 1000)
+                logger.info(
+                    "turn timing onebot_ms=%s tts_ms=%s reply_chars=%s source=%s",
+                    onebot_ms,
+                    tts_ms,
+                    len(reply_text),
+                    getattr(reply, "source", ""),
+                )
                 if isinstance(tts_res, TTSResult):
                     audio_path = tts_res.audio_path
                     tts_provider = tts_res.provider

@@ -600,16 +600,22 @@ class AudioServiceMuteGuard:
             self._was_already_muted = False
             self._muted_at = 0.0
 
+            # Always clear mute on release. LX04 master_mute also silences STREAM_ALARM,
+            # and a sticky "already muted" snapshot left Path B replies inaudible.
             if was_already:
-                self._log(f"release skipped unmute ({reason}): snapshot was already muted")
-                return True
+                self._log(
+                    f"release forcing unmute ({reason}): snapshot was already muted "
+                    f"(LX04 ALARM is also silenced by master_mute)"
+                )
 
-            if backend_used == "master_mute":
+            if backend_used == "master_mute" or was_already:
                 ok, detail = self._call_set_master_mute(False)
+                backend_used = backend_used if backend_used != "none" else "master_mute"
             elif backend_used == "stream_music_mute":
                 ok, detail = self._call_adjust_stream_music_mute(False)
             else:
-                return False
+                ok, detail = self._call_set_master_mute(False)
+                backend_used = "master_mute"
 
             self._log(
                 f"restored main playback ({backend_used}) reason={reason} "
