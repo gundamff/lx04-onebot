@@ -37,6 +37,7 @@ SUPPORTED_TTS_PROVIDERS = (
     "auto",
     "system_tts",
     "edge_tts",
+    "mimo_tts",
     "wav_fallback",
     "local_command",
     "http",
@@ -203,9 +204,33 @@ class TTSConfig:
     http_timeout_seconds: float = 15.0
     http_voice: str = "default"
     http_api_key_env: str = "LX04_TTS_API_KEY"
+    # Xiaomi MiMo Open Platform TTS (mimo-v2.5-tts). Official pricing marks TTS as 限时免费.
+    mimo_base_url: str = "https://api.xiaomimimo.com/v1"
+    mimo_model: str = "mimo-v2.5-tts"
+    mimo_voice: str = "茉莉"
+    mimo_api_key_env: str = "MIMO_API_KEY"
+    mimo_timeout_seconds: float = 60.0
+    mimo_style_prompt: str = (
+        "用自然、清晰、温和的中文女声播报，语速适中，适合桌面助手短回复，不要额外发挥。"
+    )
+    mimo_audio_format: str = "wav"
 
     def resolve_http_api_key(self, secrets_file: Path | None = None) -> str | None:
         return resolve_secret(self.http_api_key_env, "tts_http_api_key", secrets_file=secrets_file)
+
+    def resolve_mimo_api_key(self, secrets_file: Path | None = None) -> str | None:
+        """Resolve MiMo API key: env MIMO_API_KEY / LX04_MIMO_API_KEY, then secrets.local.json."""
+        for env_name in (self.mimo_api_key_env, "MIMO_API_KEY", "LX04_MIMO_API_KEY"):
+            if not env_name:
+                continue
+            env_val = os.environ.get(env_name, "").strip()
+            if env_val:
+                return env_val
+        for local_key in ("MIMO_API_KEY", "mimo_api_key"):
+            val = _read_local_secret(local_key, secrets_file=secrets_file)
+            if val:
+                return val
+        return None
 
 
 @dataclass(frozen=True)
@@ -511,6 +536,15 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         ),
         http_voice=str(tts_raw.get("http_voice", TTSConfig.http_voice)),
         http_api_key_env=str(tts_raw.get("http_api_key_env", TTSConfig.http_api_key_env)),
+        mimo_base_url=str(tts_raw.get("mimo_base_url", TTSConfig.mimo_base_url)),
+        mimo_model=str(tts_raw.get("mimo_model", TTSConfig.mimo_model)),
+        mimo_voice=str(tts_raw.get("mimo_voice", TTSConfig.mimo_voice)),
+        mimo_api_key_env=str(tts_raw.get("mimo_api_key_env", TTSConfig.mimo_api_key_env)),
+        mimo_timeout_seconds=float(
+            tts_raw.get("mimo_timeout_seconds", TTSConfig.mimo_timeout_seconds)
+        ),
+        mimo_style_prompt=str(tts_raw.get("mimo_style_prompt", TTSConfig.mimo_style_prompt)),
+        mimo_audio_format=str(tts_raw.get("mimo_audio_format", TTSConfig.mimo_audio_format)),
     )
 
     disp_raw = _as_dict(raw, "display")
@@ -698,6 +732,13 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"http_timeout_seconds = {_toml_val(cfg.tts.http_timeout_seconds)}",
         f"http_voice = {_toml_val(cfg.tts.http_voice)}",
         f"http_api_key_env = {_toml_val(cfg.tts.http_api_key_env)}",
+        f"mimo_base_url = {_toml_val(cfg.tts.mimo_base_url)}",
+        f"mimo_model = {_toml_val(cfg.tts.mimo_model)}",
+        f"mimo_voice = {_toml_val(cfg.tts.mimo_voice)}",
+        f"mimo_api_key_env = {_toml_val(cfg.tts.mimo_api_key_env)}",
+        f"mimo_timeout_seconds = {_toml_val(cfg.tts.mimo_timeout_seconds)}",
+        f"mimo_style_prompt = {_toml_val(cfg.tts.mimo_style_prompt)}",
+        f"mimo_audio_format = {_toml_val(cfg.tts.mimo_audio_format)}",
         "",
         "[display]",
         f"theme = {_toml_val(cfg.display.theme)}",
@@ -811,6 +852,9 @@ def config_to_basic_settings_dict(
             "rate": cfg.tts.rate,
             "volume": cfg.tts.volume,
             "play_audio": cfg.tts.play_audio,
+            "mimo_voice": cfg.tts.mimo_voice,
+            "mimo_model": cfg.tts.mimo_model,
+            "has_mimo_api_key": bool(cfg.tts.resolve_mimo_api_key(secrets_file=secrets_file)),
             "allow_barge_in_on_new_wake": cfg.pipeline.allow_barge_in_on_new_wake,
         },
         "display": {

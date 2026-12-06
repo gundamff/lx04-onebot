@@ -621,7 +621,8 @@
               <label class="field">
                 <span>TTS 引擎</span>
                 <select id="ttsProvider">
-                  <option value="auto">自动（优先系统离线语音，无引擎则生成磁盘 WAV）</option>
+                  <option value="auto">自动（有 MiMo Key 优先小米 TTS，否则系统离线/edge/WAV）</option>
+                  <option value="mimo_tts">小米 MiMo TTS（mimo-v2.5-tts，官方限时免费）</option>
                   <option value="system_tts">本机离线系统语音（Windows SAPI / macOS say / espeak）</option>
                   <option value="edge_tts">edge-tts（需额外 pip install edge-tts）</option>
                   <option value="wav_fallback">纯标准库提示音 WAV 落盘</option>

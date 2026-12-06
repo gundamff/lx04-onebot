@@ -15,6 +15,7 @@ from lx04_onebot.tts.base import TTSProvider
 from lx04_onebot.tts.console_stub import ConsoleStubTTS
 from lx04_onebot.tts.http_tts import HttpTTSProvider
 from lx04_onebot.tts.local_command import LocalCommandTTS
+from lx04_onebot.tts.mimo_tts import MiMoTTSProvider
 from lx04_onebot.tts.system_tts import SystemTTSProvider
 from lx04_onebot.tts.wav_fallback import WavFallbackTTS
 
@@ -82,13 +83,15 @@ class EdgeTTSProvider(TTSProvider):
 
 
 class AutoTTSProvider(TTSProvider):
-    """Best-effort real TTS: tries SystemTTS -> EdgeTTS (if installed) -> pure-stdlib WAV file on disk.
+    """Best-effort real TTS: MiMo (if key) -> SystemTTS -> EdgeTTS -> pure-stdlib WAV.
 
     Guarantees a playable audio file on disk even when no external speech engine is installed.
+    When a Xiaomi MiMo API key is present, prefer mimo-v2.5-tts (官方 TTS 系列限时免费).
     """
 
     def __init__(self, config: TTSConfig) -> None:
         self._config = config
+        self._mimo = MiMoTTSProvider(config)
         self._system = SystemTTSProvider(config)
         self._edge = EdgeTTSProvider(config)
         self._fallback = WavFallbackTTS(
@@ -102,6 +105,13 @@ class AutoTTSProvider(TTSProvider):
         cleaned = text.strip()
         if not cleaned:
             return None
+
+        if MiMoTTSProvider.has_api_key(self._config):
+            self._active = self._mimo
+            try:
+                return await self._mimo.speak(cleaned)
+            except Exception as exc:
+                logger.warning("MiMoTTSProvider failed (%s); falling back.", exc)
 
         if SystemTTSProvider.is_available():
             self._active = self._system
@@ -144,6 +154,11 @@ def create_tts_provider(config: TTSConfig) -> TTSProvider:
         if EdgeTTSProvider.is_installed():
             return EdgeTTSProvider(config)
         logger.warning("edge-tts is not installed; falling back to AutoTTSProvider.")
+        return AutoTTSProvider(config)
+    if provider == "mimo_tts":
+        if MiMoTTSProvider.has_api_key(config):
+            return MiMoTTSProvider(config)
+        logger.warning("mimo_tts selected but no MiMo API key; falling back to AutoTTSProvider.")
         return AutoTTSProvider(config)
     if provider == "wav_fallback":
         return WavFallbackTTS(

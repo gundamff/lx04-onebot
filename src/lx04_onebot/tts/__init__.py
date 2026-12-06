@@ -5,6 +5,7 @@ from lx04_onebot.tts.console_stub import ConsoleStubTTS
 from lx04_onebot.tts.factory import AutoTTSProvider, EdgeTTSProvider, create_tts_provider
 from lx04_onebot.tts.http_tts import AudioPlayerCallback, HttpTTSProvider
 from lx04_onebot.tts.local_command import LocalCommandTTS
+from lx04_onebot.tts.mimo_tts import MiMoTTSProvider
 from lx04_onebot.tts.spectrum import (
     DEFAULT_FRAME_MS,
     SILENCE_RMS_GATE,
@@ -23,6 +24,7 @@ __all__ = [
     "EdgeTTSProvider",
     "HttpTTSProvider",
     "LocalCommandTTS",
+    "MiMoTTSProvider",
     "SILENCE_RMS_GATE",
     "SPECTRUM_BAND_CENTERS_HZ",
     "SystemTTSProvider",

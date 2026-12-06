@@ -12,6 +12,14 @@
 
 ---
 
+
+### TTS / 播报
+
+- 支持 Xiaomi MiMo 开放平台 `mimo-v2.5-tts`（provider=`mimo_tts`；`auto` 在读到 Key 时优先使用）。
+- 官方定价页将 TTS 系列标注为**限时免费**（非永久免费；结束日以小米文档为准）。
+- 密钥：环境变量 `MIMO_API_KEY` / `LX04_MIMO_API_KEY`，或 gitignored 的 `config/secrets.local.json`（字段 `MIMO_API_KEY` / `mimo_api_key`）；**勿提交密钥**。
+- 默认预置中文女声音色：`茉莉`（可在 `[tts] mimo_voice` 配置）。合成 WAV 后仍走 Path B 设备侧播报。
+
 ## 1. 三仓拆分架构（职责清晰，互不混杂）
 
 本项目已从单仓三块正式拆分为 **三个独立仓库**：

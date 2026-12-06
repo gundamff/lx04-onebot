@@ -113,8 +113,11 @@ reconnect_interval_seconds = 5.0
 audio_source = "device_local"
 
 # TTS 引擎：
-# - "auto"          : 优先调用本机离线语音（Windows SAPI / macOS say / Linux espeak-ng），
-#                     若本机无系统引擎则自动回退到纯 Python WAV 合成写入磁盘，保证必出可播放音频文件
+# - "auto"          : 若能读到 Xiaomi MiMo API Key 则优先 mimo_tts；否则本机离线语音 /
+#                     edge-tts / 纯 Python WAV 兜底（保证必出可播放音频文件）
+# - "mimo_tts"      : 小米 MiMo 开放平台 mimo-v2.5-tts（官方定价页标注 TTS 系列「限时免费」，
+#                     非永久免费；密钥用环境变量 MIMO_API_KEY / LX04_MIMO_API_KEY，
+#                     或 gitignored 的 config/secrets.local.json 字段 MIMO_API_KEY / mimo_api_key）
 # - "system_tts"    : 本机系统离线 TTS（Windows 默认支持中文女声 Microsoft Huihui Desktop）
 # - "edge_tts"      : 可选 edge-tts 神经网络语音（需额外 pip install edge-tts，音质更自然）
 # - "wav_fallback"  : 纯标准库合成提示音 WAV 写入磁盘（无引擎时的兜底验证）
@@ -139,6 +142,16 @@ http_endpoint = "http://127.0.0.1:5000/tts"
 http_timeout_seconds = 15.0
 http_voice = "default"
 http_api_key_env = "LX04_TTS_API_KEY"
+
+# Xiaomi MiMo TTS（chat/completions + audio；预置音色，不做 voiceclone/voicedesign 默认）
+mimo_base_url = "https://api.xiaomimimo.com/v1"
+mimo_model = "mimo-v2.5-tts"
+# 预置音色：mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe / Milo / Dean
+mimo_voice = "茉莉"
+mimo_api_key_env = "MIMO_API_KEY"
+mimo_timeout_seconds = 60.0
+mimo_style_prompt = "用自然、清晰、温和的中文女声播报，语速适中，适合桌面助手短回复，不要额外发挥。"
+mimo_audio_format = "wav"
 
 [display]
 # 表情角色与屏幕基础配置（基于 MIT 主线 Aora Bot 角色引擎；音箱与电脑浏览器同套配置与预览）
