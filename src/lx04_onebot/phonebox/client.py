@@ -21,10 +21,38 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from lx04_onebot.text import markdown_to_speaker_plain
+
 DEFAULT_PHONEBOX_AGENT_URL = "http://127.0.0.1:8765"
 DEFAULT_ORB_PAGE_ID = "laoai-orb"
 DEFAULT_ADMIN_SETTINGS_PAGE_ID = "laoai-settings"
 DEFAULT_ADMIN_SHORTCUT_ID = "laoai-settings"
+
+_MD_TO_PLAIN_JS = r"""  function mdToPlain(raw) {
+    var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
+    if (!s) return "";
+    s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "");
+    s = s.replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1");
+    s = s.replace(/`+([^`\n]+?)`+/g, "$1");
+    s = s.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
+    s = s.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, row) {
+      return row.trim().replace(/[ \t]*\|[ \t]*/g, " · ");
+    });
+    s = s.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
+    s = s.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "");
+    s = s.replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
+    s = s.replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "");
+    s = s.replace(/~~([^\n~]+?)~~/g, "$1");
+    s = s.replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
+    return s.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+  }"""
 
 
 @dataclass(frozen=True)
@@ -339,6 +367,8 @@ def build_custom_html_orb_snippet(
   }}
   requestAnimationFrame(tick);
 
+{_MD_TO_PLAIN_JS}
+
   function applySnap(s) {{
     if (!s || typeof s !== "object") return;
     var seq = Number(s.state_seq) || 0;
@@ -360,8 +390,8 @@ def build_custom_html_orb_snippet(
       returnTimer = null;
     }}
 
-    var u = (s.caption_user || s.user_text || "").trim();
-    var ai = (st === "thinking") ? "" : (s.caption_ai || s.subtitle || "").trim();
+    var u = mdToPlain(s.caption_user || s.user_text || "");
+    var ai = (st === "thinking") ? "" : mdToPlain(s.caption_ai || s.subtitle || "");
     if (!u) {{
       q.textContent = "";
       q.classList.add("collapsed");
@@ -375,11 +405,11 @@ def build_custom_html_orb_snippet(
 
     if (st === "thinking") {{
       thinkStage = (s.thinking_stage || "waiting_agent").trim();
-      thinkDetail = (s.thinking_detail || "").trim();
+      thinkDetail = mdToPlain(s.thinking_detail || "");
       var ts = Number(s.thinking_started_at_ms) || 0;
       if (ts > 0) thinkStartMs = ts;
       else if (prev !== "thinking" || thinkStartMs <= 0) thinkStartMs = Date.now();
-      var th = (s.thinking_text || "").trim();
+      var th = mdToPlain(s.thinking_text || "");
       if (th !== lastThink) {{
         lastThink = th;
         if (th) {{
@@ -427,7 +457,7 @@ def build_custom_html_orb_snippet(
     }}
   }}
 
-  window.Lx04CustomOrb = {{ applySnap: applySnap, goHome: goHome }};
+  window.Lx04CustomOrb = {{ applySnap: applySnap, goHome: goHome, mdToPlain: mdToPlain }};
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applySnap(p.laoai); }});
   }}
@@ -567,18 +597,18 @@ def build_exportable_pages_bundle(
 def build_orb_push_payload(snap: dict[str, Any]) -> dict[str, Any]:
     """Convert an authoritative /api/orb snapshot into a PhoneBox POST /api/push/laoai payload."""
     state = str(snap.get("orb_state") or "idle")
-    subtitle = str(snap.get("subtitle") or "")
-    caption_ai = "" if state == "thinking" else str(snap.get("caption_ai") or subtitle)
-    user_text = str(snap.get("caption_user") or snap.get("user_text") or "")
+    subtitle = markdown_to_speaker_plain(str(snap.get("subtitle") or ""))
+    caption_ai = "" if state == "thinking" else markdown_to_speaker_plain(str(snap.get("caption_ai") or subtitle))
+    user_text = markdown_to_speaker_plain(str(snap.get("caption_user") or snap.get("user_text") or ""))
     payload: dict[str, Any] = {
         "orb_state": state,
         "subtitle": subtitle,
         "caption_ai": caption_ai,
         "caption_user": user_text,
         "user_text": user_text,
-        "thinking_text": str(snap.get("thinking_text") or ""),
+        "thinking_text": markdown_to_speaker_plain(str(snap.get("thinking_text") or "")),
         "thinking_stage": str(snap.get("thinking_stage") or ""),
-        "thinking_detail": str(snap.get("thinking_detail") or ""),
+        "thinking_detail": markdown_to_speaker_plain(str(snap.get("thinking_detail") or "")),
         "thinking_started_at_ms": int(snap.get("thinking_started_at_ms") or 0),
         "tts_active": bool(snap.get("tts_active", False)),
         "tts_started_at_ms": int(snap.get("tts_started_at_ms") or 0),

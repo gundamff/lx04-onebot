@@ -45,6 +45,7 @@ from lx04_onebot.models import (
     utc_now,
 )
 from lx04_onebot.onebot.base import AgentGateway
+from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts.base import TTSProvider
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ class TurnBasedPipeline:
         audio_path: str | None = None
         tts_provider = ""
         tts_detail = ""
-        reply_text = reply.text.strip()
+        reply_text = markdown_to_speaker_plain(reply.text)
         if reply_text:
             await self._set_state(PipelineState.SPEAKING, reply_text)
             try:

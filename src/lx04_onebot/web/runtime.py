@@ -59,6 +59,7 @@ from lx04_onebot.phonebox import (
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
 from lx04_onebot.realtime import create_realtime_backend
+from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices
 
 logger = logging.getLogger(__name__)
@@ -798,6 +799,10 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         state = OrbDisplayState(state_name)
         now_ms = int(time.time() * 1000)
+        clean_subtitle = markdown_to_speaker_plain(subtitle) if subtitle is not None else None
+        clean_user_text = markdown_to_speaker_plain(user_text) if user_text is not None else None
+        clean_thinking_text = markdown_to_speaker_plain(thinking_text) if thinking_text is not None else None
+        clean_thinking_detail = markdown_to_speaker_plain(thinking_detail) if thinking_detail is not None else None
         with self._lock:
             prev_state = self._orb_state
             self._orb_state = state
@@ -811,29 +816,29 @@ class PreviewRuntime:
                 self._thinking_stage = ""
                 self._thinking_detail = ""
                 self._thinking_started_at_ms = 0
-            if state == OrbDisplayState.LISTENING and user_text is None:
+            if state == OrbDisplayState.LISTENING and clean_user_text is None:
                 # Fresh listening session must never show stale user_text from earlier turns.
                 self._caption_user = ""
                 if turn_source is None:
                     self._last_turn_source = ""
-            if state == OrbDisplayState.IDLE and subtitle == "" and user_text is None:
+            if state == OrbDisplayState.IDLE and clean_subtitle == "" and clean_user_text is None:
                 self._caption_user = ""
                 if turn_source is None:
                     self._last_turn_source = ""
-            user_changed = user_text is not None and user_text != self._caption_user
-            if user_text is not None:
-                self._caption_user = user_text
-            if subtitle is not None:
-                self._subtitle = subtitle
+            user_changed = clean_user_text is not None and clean_user_text != self._caption_user
+            if clean_user_text is not None:
+                self._caption_user = clean_user_text
+            if clean_subtitle is not None:
+                self._subtitle = clean_subtitle
                 # Waiting/thinking: subtitle may be status text; never mirror user ASR onto AI line.
                 if state == OrbDisplayState.THINKING:
                     self._caption_ai = ""
-                    if thinking_detail is None:
-                        cleaned_sub = subtitle.strip()
-                        if cleaned_sub and (user_text is None or cleaned_sub != str(user_text).strip()):
+                    if clean_thinking_detail is None:
+                        cleaned_sub = clean_subtitle.strip()
+                        if cleaned_sub and (clean_user_text is None or cleaned_sub != clean_user_text.strip()):
                             self._thinking_detail = cleaned_sub
                 else:
-                    self._caption_ai = subtitle
+                    self._caption_ai = clean_subtitle
             if turn_source is not None:
                 self._last_turn_source = turn_source
             if isinstance(audio_url, str) and audio_url.strip():
@@ -844,21 +849,21 @@ class PreviewRuntime:
                     self._thinking_started_at_ms = int(thinking_started_at_ms)
                 elif prev_state != OrbDisplayState.THINKING or self._thinking_started_at_ms <= 0:
                     self._thinking_started_at_ms = now_ms
-                if (prev_state != OrbDisplayState.THINKING or user_changed) and thinking_text is None:
+                if (prev_state != OrbDisplayState.THINKING or user_changed) and clean_thinking_text is None:
                     self._thinking_text = ""
-                if thinking_text is not None:
+                if clean_thinking_text is not None:
                     if thinking_append and self._thinking_text:
-                        sep = "\n" if (not self._thinking_text.endswith("\n") and not thinking_text.startswith("\n")) else ""
-                        merged = self._thinking_text + sep + thinking_text
+                        sep = "\n" if (not self._thinking_text.endswith("\n") and not clean_thinking_text.startswith("\n")) else ""
+                        merged = self._thinking_text + sep + clean_thinking_text
                         self._thinking_text = merged[-2400:]
                     else:
-                        self._thinking_text = thinking_text[-2400:]
+                        self._thinking_text = clean_thinking_text[-2400:]
                 if thinking_stage is not None:
                     self._thinking_stage = thinking_stage.strip()
                 elif not self._thinking_stage:
                     self._thinking_stage = "thinking_stream" if self._thinking_text else "waiting_agent"
-                if thinking_detail is not None:
-                    self._thinking_detail = thinking_detail.strip()
+                if clean_thinking_detail is not None:
+                    self._thinking_detail = clean_thinking_detail.strip()
                 elif not self._thinking_detail:
                     self._thinking_detail = "思考中…"
             else:
@@ -902,7 +907,8 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         """Stream live model/backend thinking content or stage progress onto the waiting orb."""
         now_ms = int(time.time() * 1000)
-        cleaned = (text or "").strip()
+        cleaned = markdown_to_speaker_plain(text)
+        clean_detail = markdown_to_speaker_plain(detail)
         with self._lock:
             if self._orb_state == OrbDisplayState.SPEAKING:
                 # Never overwrite active TTS speaking screen with late thinking frames.
@@ -927,9 +933,9 @@ class PreviewRuntime:
                 self._thinking_stage = "thinking_stream"
             elif not self._thinking_stage:
                 self._thinking_stage = "waiting_agent"
-            if detail.strip():
-                self._thinking_detail = detail.strip()
-                self._subtitle = detail.strip()
+            if clean_detail:
+                self._thinking_detail = clean_detail
+                self._subtitle = clean_detail
             elif not self._thinking_detail:
                 self._thinking_detail = "思考中…"
                 self._subtitle = "思考中…"
@@ -1135,8 +1141,9 @@ class PreviewRuntime:
                     self._thinking_detail = ""
                     self._thinking_started_at_ms = 0
                 if sub and o_state != OrbDisplayState.THINKING:
-                    self._subtitle = sub
-                    self._caption_ai = sub
+                    plain_sub = markdown_to_speaker_plain(sub)
+                    self._subtitle = plain_sub
+                    self._caption_ai = plain_sub
 
         def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
             self.push_thinking_update(chunk, append=True, stage=stage, detail="思考中…")
@@ -1245,12 +1252,13 @@ class PreviewRuntime:
             if spec:
                 audio_duration_ms = int(spec.get("duration_ms") or 0)
 
+        plain_reply = markdown_to_speaker_plain(record.reply_text)
         item = {
             "time": _now_iso(),
             "handled": True,
             "conversation_mode": mode.value,
             "user_text": record.user_text,
-            "reply_text": record.reply_text,
+            "reply_text": plain_reply,
             "reply_source": record.reply_source,
             "spoken": record.spoken,
             "audio_path": record.audio_path,
@@ -1264,9 +1272,9 @@ class PreviewRuntime:
         with self._lock:
             self._last_audio_url = audio_url
             self._tts_duration_ms = audio_duration_ms
-            self._subtitle = record.reply_text
+            self._subtitle = plain_reply
             self._caption_user = record.user_text
-            self._caption_ai = record.reply_text
+            self._caption_ai = plain_reply
             self._last_turn_source = record.reply_source
             self._history.appendleft(item)
         self._log(
@@ -1388,7 +1396,8 @@ class PreviewRuntime:
             }
 
         async def _execute() -> tuple[str, str | None, str, str]:
-            reply = await rt.submit_text_turn(cleaned)  # type: ignore[attr-defined]
+            raw_reply = await rt.submit_text_turn(cleaned)  # type: ignore[attr-defined]
+            reply = markdown_to_speaker_plain(raw_reply) or str(raw_reply or "").strip()
             tts_cfg = cfg.tts
             if play_on_host_speaker is not None:
                 tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
@@ -1428,15 +1437,16 @@ class PreviewRuntime:
         return item
 
     def preview_tts_sample(self, text: str = "你好，小爱触屏音箱语音播报测试正常。") -> dict[str, Any]:
+        plain_text = markdown_to_speaker_plain(text) or (text or "").strip()
         tts = create_tts_provider(self.config.tts)
-        res = asyncio.run(tts.speak(text))
+        res = asyncio.run(tts.speak(plain_text))
         audio_url = f"/api/audio/{Path(res.audio_path).name}" if (res and res.audio_path) else None
         with self._lock:
             self._last_audio_url = audio_url
         self._log("INFO", f"TTS 试听完成：{res.provider if res else 'unknown'} ({audio_url})")
         return {
             "ok": True,
-            "text": text,
+            "text": plain_text,
             "provider": res.provider if res else self.config.tts.provider,
             "audio_path": res.audio_path if res else None,
             "audio_url": audio_url,
@@ -1672,7 +1682,7 @@ class PreviewRuntime:
         Preserves the configured provider and default voice (e.g. MiMo mimo-v2.5-tts / 茉莉)
         with play_audio=False so audio is played only on the speaker's STREAM_ALARM channel.
         """
-        cleaned = (text or "").strip()
+        cleaned = markdown_to_speaker_plain(text)
         if not cleaned:
             raise ValueError("缺少需要合成播报的 text 文本。")
 

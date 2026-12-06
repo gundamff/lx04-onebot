@@ -3749,6 +3749,32 @@
     _captionScrollRaf = requestAnimationFrame(step);
   }
 
+  function mdToPlain(raw) {
+    var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
+    if (!s) return "";
+    s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "");
+    s = s.replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1");
+    s = s.replace(/`+([^`\n]+?)`+/g, "$1");
+    s = s.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
+    s = s.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, row) {
+      return row.trim().replace(/[ \t]*\|[ \t]*/g, " · ");
+    });
+    s = s.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
+    s = s.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "");
+    s = s.replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
+    s = s.replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "");
+    s = s.replace(/~~([^\n~]+?)~~/g, "$1");
+    s = s.replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
+    s = s.replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2");
+    s = s.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
+    return s.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
   function updateDialogCaptionsFromOrb(snap) {
     var userEl = document.getElementById("orbUserLine");
     var aiEl = document.getElementById("orbAiLine");
@@ -3791,6 +3817,9 @@
       userText = last && last.user_text ? String(last.user_text).trim() : "";
       aiText = last && last.reply_text ? String(last.reply_text).trim() : "";
     }
+
+    userText = mdToPlain(userText);
+    aiText = mdToPlain(aiText);
 
     setLine(userEl, userText);
     setLine(aiEl, aiText);

@@ -719,9 +719,35 @@
         }
       }
 
+      function mdToPlain(raw) {
+        var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
+        if (!s) return "";
+        s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "");
+        s = s.replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1");
+        s = s.replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1");
+        s = s.replace(/`+([^`\n]+?)`+/g, "$1");
+        s = s.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
+        s = s.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, row) {
+          return row.trim().replace(/[ \t]*\|[ \t]*/g, " · ");
+        });
+        s = s.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
+        s = s.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "");
+        s = s.replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
+        s = s.replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "");
+        s = s.replace(/~~([^\n~]+?)~~/g, "$1");
+        s = s.replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1");
+        s = s.replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2");
+        s = s.replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1");
+        s = s.replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2");
+        s = s.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
+        s = s.replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2");
+        s = s.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
+        return s.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+      }
+
       function updateCaptionLayout(st, userText, aiText) {
-        var cleanUser = (userText || "").trim();
-        var cleanAi = (st === "thinking") ? "" : (aiText || "").trim();
+        var cleanUser = mdToPlain(userText);
+        var cleanAi = (st === "thinking") ? "" : mdToPlain(aiText);
         var aiChanged = cleanAi !== state.lastAiText;
 
         if (userEl) {
@@ -796,11 +822,11 @@
 
         if (next === "thinking") {
           state.thinkStage = (snap.thinking_stage || "waiting_agent").trim();
-          state.thinkDetail = (snap.thinking_detail || "").trim();
+          state.thinkDetail = mdToPlain(snap.thinking_detail || "");
           var ts = Number(snap.thinking_started_at_ms) || 0;
           if (ts > 0) state.thinkStartedAtMs = ts;
           else if (prev !== "thinking" || state.thinkStartedAtMs <= 0) state.thinkStartedAtMs = Date.now();
-          var th = (snap.thinking_text || "").trim();
+          var th = mdToPlain(snap.thinking_text || "");
           if (th !== state.lastThinkText) {
             state.lastThinkText = th;
             if (th && thinkTextEl && thinkScrollEl) {
@@ -903,6 +929,7 @@
       window.Lx04PhoneBoxOrb = {
         applySnapshot: applySnapshot,
         goHome: goHome,
+        mdToPlain: mdToPlain,
         getStatus: function () {
           return {
             orbState: state.orbState,

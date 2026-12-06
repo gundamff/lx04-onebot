@@ -527,6 +527,17 @@ def test_custom_html_orb_js_thinking_spectrum_and_safe_gohome_in_node() -> None:
         if (gotoCalls.length !== 1 || gotoCalls[0] !== 'home') {
           throw new Error('expected goHome(home) after genuine idle, got ' + JSON.stringify(gotoCalls));
         }
+
+        // 6. Markdown captions are flattened to readable plain text on 4-inch orb
+        api.applySnap({
+          orb_state: 'speaking',
+          caption_user: '**今日**日程',
+          caption_ai: '### 提醒\\n- **喝水**\\n- 查看[日历](https://example.com)',
+          tts_active: true,
+          state_seq: 8,
+        });
+        if (els.q.textContent !== '今日日程') throw new Error('user markdown not stripped: ' + els.q.textContent);
+        if (els.a.textContent !== '提醒\\n喝水\\n查看日历') throw new Error('ai markdown not stripped: ' + els.a.textContent);
         console.log('CUSTOM_ORB_JS_OK');
         """
     )
