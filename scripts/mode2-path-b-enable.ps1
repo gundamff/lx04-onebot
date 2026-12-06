@@ -30,14 +30,17 @@ Write-Host "Saved pre-Path-B state to $StateFile (previous aivs=[$($prevState.pe
 # 2. Clear persist.mi.aivs.ip so official Xiaomi cloud ASR can emit final text to logcat
 & $adb -s $Serial shell "setprop persist.mi.aivs.ip ''"
 
-# 3. Keep only the orb/suppression pieces we need (keep HOME as MicoLauncher)
+# 3. Keep only the orb/suppression pieces we need (keep HOME as MicoLauncher).
+# Keep micolauncher PLAY_AUDIO=allow (or default) in idle so official alarms/reminders
+# (AlarmBoomActivity / USAGE_ALARM) stay audible; device_wake_bridge.py toggles
+# micolauncher PLAY_AUDIO=ignore ONLY during active dialogue windows.
 if ($AllowMicoPlayAudio) {
-  Write-Host "[WARN] -AllowMicoPlayAudio set: leaving micolauncher PLAY_AUDIO=default (relying on IAudioService mute guard only)"
+  Write-Host "[INFO] -AllowMicoPlayAudio set: leaving micolauncher PLAY_AUDIO=default"
   & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO default
 } else {
-  & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore
-& $adb -s $Serial shell cmd appops set net.oxog.phonebox.deskpanel PLAY_AUDIO ignore
+  & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher PLAY_AUDIO allow
 }
+& $adb -s $Serial shell cmd appops set net.oxog.phonebox.deskpanel PLAY_AUDIO ignore
 & $adb -s $Serial shell cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW ignore
 & $adb -s $Serial shell cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow
 & $adb -s $Serial shell pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO

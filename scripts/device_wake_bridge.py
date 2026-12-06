@@ -47,6 +47,14 @@ PHONEBOX_HOME_PAGE = os.environ.get("LX04_PHONEBOX_HOME_PAGE", "home").strip() o
 DSH_START = Path(os.environ.get("DSH_START", r"D:\bots\dsh-tavern\start-dsh.ps1"))
 PHONEBOX = "net.oxog.phonebox.deskpanel/.MainActivity"
 PHONEBOX_PKG = "net.oxog.phonebox.deskpanel"
+MICO_LAUNCHER_PKG = "com.xiaomi.micolauncher"
+
+# Official alarm/reminder priority window: while an official alarm/reminder is firing,
+# never re-mute master_mute or re-apply micolauncher PLAY_AUDIO=ignore for NLP suppression.
+OFFICIAL_ALARM_PRIORITY_SECONDS = float(
+    os.environ.get("LX04_OFFICIAL_ALARM_PRIORITY_SEC", "30.0")
+)
+OFFICIAL_ALARM_UNMUTE_COOLDOWN_SECONDS = 2.0
 
 UI_MODE_AUTO = "auto"
 UI_MODE_PHONEBOX_PAGE = "phonebox_page"
@@ -145,6 +153,22 @@ NATIVE_SPEAK_RE = re.compile(
     re.I,
 )
 SCROLL_TEXT_RE = re.compile(r"ScrollTextActivity", re.I)
+# Official Xiaomi MicoLauncher alarm / reminder / timer firing patterns.
+# Deliberately excludes generic Android AlarmManager ticks, Alerts.SetAlert/DeleteAlert,
+# and our own io.github.gundamff.lx04onebot STREAM_ALARM TTS lines.
+OFFICIAL_ALARM_RE = re.compile(
+    r"(?:"
+    r"(?:Alarm|Timer|Reminder|CountDown)Boom(?:Activity)?"
+    r"|\bAlarmRingActivity\b"
+    r"|com\.xiaomi\.micolauncher/[^\s}]*(?:Alarm|Timer|Reminder|Alert)[^\s}]*Activity"
+    r"|\bMICO\.(?:alarm|reminder|alert)\b.*?(?:boom|ring|start|play|fire|trigger|alert|bell|sound)"
+    r"|\"namespace\"\s*:\s*\"Alerts\".*?\"name\"\s*:\s*\"(?:StartAlert|Ring|AlertRing)\""
+    r"|\bAlerts\.(?:StartAlert|Ring|AlertRing)\b"
+    r"|com\.xiaomi\.micolauncher.*?USAGE_ALARM"
+    r"|USAGE_ALARM.*?com\.xiaomi\.micolauncher"
+    r")",
+    re.I,
+)
 
 # Official MICO logcat patterns (Goldloli-verified on LX04 2.42.118; probe on SP5.5 via probe_sp55_official_asr.py)
 _MICO_SPEECH_FINAL_RE = re.compile(r"MSG_ASR_FINAL_RESULT\s*[:=]\s*(?P<payload>.+)$")
@@ -165,6 +189,9 @@ ASR_FINAL_DEDUP_SECONDS = 45.0  # mico_cap + mico_speech often arrive; second ca
 _CHAT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lx04-chat")
 _TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
+_last_hangup_at: float = 0.0
+_official_alarm_until: float = 0.0
+_last_alarm_unmute_at: float = 0.0
 _wake_epoch: int = 0
 _last_text_epoch: int = -1
 _asr_received_epoch: int = -1
@@ -240,10 +267,25 @@ def adb(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _on_mute_guard_watchdog() -> None:
+    """When host mute watchdog fires after long silence, also release micolauncher PLAY_AUDIO."""
+    if get_asr_mode() != ASR_MODE_OFFICIAL_INTERCEPT:
+        return
+    try:
+        _device_local_restore("mute_watchdog")
+    except Exception:
+        pass
+    _allow_mico_play_audio("mute_watchdog")
+
+
 def get_mute_guard() -> AudioServiceMuteGuard:
     global _mute_guard
     if _mute_guard is None:
-        _mute_guard = AudioServiceMuteGuard(adb_runner=adb, log_fn=lambda m: log(f"audio-mute: {m}"))
+        _mute_guard = AudioServiceMuteGuard(
+            adb_runner=adb,
+            log_fn=lambda m: log(f"audio-mute: {m}"),
+            on_watchdog=_on_mute_guard_watchdog,
+        )
     return _mute_guard
 
 
@@ -404,17 +446,156 @@ def _bring_phonebox_to_front() -> None:
         adb("shell", "monkey", "-p", PHONEBOX_PKG, "-c", "android.intent.category.LAUNCHER", "1")
 
 
-def assert_takeover_ops() -> None:
-    global _last_ops_assert_at
-    cmd = (
-        "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore; "
-        "cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW ignore; "
+def _set_mico_play_audio(mode: str, *, reason: str = "") -> bool:
+    """Set com.xiaomi.micolauncher PLAY_AUDIO appop ('allow' or 'ignore')."""
+    eff = "allow" if (mode or "").strip().lower() == "allow" else "ignore"
+    try:
+        adb("shell", f"cmd appops set {MICO_LAUNCHER_PKG} PLAY_AUDIO {eff}")
+        if reason:
+            log(f"micolauncher PLAY_AUDIO -> {eff} ({reason})")
+        return True
+    except Exception as exc:
+        log(f"micolauncher PLAY_AUDIO -> {eff} failed ({reason}): {exc}")
+        return False
+
+
+def _allow_mico_play_audio(reason: str = "idle") -> bool:
+    """Restore micolauncher PLAY_AUDIO=allow so official alarms/reminders (USAGE_ALARM) can sound."""
+    return _set_mico_play_audio("allow", reason=reason)
+
+
+def _ignore_mico_play_audio(reason: str = "dialogue") -> bool:
+    """Suppress micolauncher PLAY_AUDIO during an active Path B dialogue window (unless an alarm is active)."""
+    if is_official_alarm_active():
+        log(f"official alarm active -> skip micolauncher PLAY_AUDIO ignore ({reason})")
+        return False
+    return _set_mico_play_audio("ignore", reason=reason)
+
+
+def is_official_alarm_active(now: float | None = None) -> bool:
+    """True while a recently detected official alarm/reminder has priority over Path B NLP mute."""
+    ts = time.time() if now is None else now
+    with _lock:
+        return ts < _official_alarm_until
+
+
+def clear_official_alarm_state() -> None:
+    """Reset official alarm priority latches (mainly for tests)."""
+    global _official_alarm_until, _last_alarm_unmute_at
+    with _lock:
+        _official_alarm_until = 0.0
+        _last_alarm_unmute_at = 0.0
+
+
+def _is_idle_for_mico_audio() -> bool:
+    """True when no dialogue call and no post-TTS mute cooldown are active."""
+    with _lock:
+        return (not _in_call) and (_post_tts_unmute_timer is None)
+
+
+def _on_official_alarm_detected(line: str, *, use_adb: bool = True) -> bool:
+    """Immediately restore micolauncher PLAY_AUDIO=allow and unmute when an official alarm/reminder fires.
+
+    Official alarms/reminders (AlarmBoomActivity / USAGE_ALARM) take priority over active Path B
+    dialogue NLP suppression so we never silence alarms even if triggered inside a wake window.
+    """
+    global _official_alarm_until, _last_alarm_unmute_at
+    now = time.time()
+    guard_active = False
+    if use_adb:
+        try:
+            guard = get_mute_guard()
+            guard_active = bool(getattr(guard, "_active", False))
+        except Exception:
+            guard_active = False
+    with _lock:
+        _official_alarm_until = max(_official_alarm_until, now + OFFICIAL_ALARM_PRIORITY_SECONDS)
+        should_run_adb = (now - _last_alarm_unmute_at >= OFFICIAL_ALARM_UNMUTE_COOLDOWN_SECONDS) or guard_active
+        if should_run_adb:
+            _last_alarm_unmute_at = now
+
+    # Cancel pending mute/cooldown timers so they cannot re-mute the alarm moments later.
+    _cancel_wake_ack_mute_timer()
+    _cancel_post_tts_unmute_timer()
+
+    if not use_adb or not should_run_adb:
+        log(
+            f"official alarm/reminder detected (priority extended {OFFICIAL_ALARM_PRIORITY_SECONDS:.0f}s): "
+            f"{line.strip()[:140]}"
+        )
+        return True
+
+    log(f"official alarm/reminder detected -> force PLAY_AUDIO allow + unmute: {line.strip()[:140]}")
+    _allow_mico_play_audio("official_alarm")
+    try:
+        _release_mute_guard("official_alarm", force=True)
+    except Exception as exc:
+        log(f"official alarm mute release failed: {exc}")
+    _device_local_restore("official_alarm")
+    return True
+
+
+def _base_takeover_ops_cmd() -> str:
+    """Persistent UI/PhoneBox/permission takeover ops that do NOT alter micolauncher PLAY_AUDIO."""
+    return (
+        f"cmd appops set {MICO_LAUNCHER_PKG} SYSTEM_ALERT_WINDOW ignore; "
         f"cmd appops set {PHONEBOX_PKG} PLAY_AUDIO ignore; "
         "cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow; "
         "pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO"
     )
+
+
+def assert_base_takeover_ops() -> None:
+    """Refresh non-audio-blocking takeover ops without touching micolauncher PLAY_AUDIO.
+
+    Safe to run asynchronously during show_orb / thinking without racing against allow_short
+    wake-ack grace, active dialogue PLAY_AUDIO ignore, or official alarm priority.
+    """
+    global _last_ops_assert_at
+    adb("shell", _base_takeover_ops_cmd())
+    _last_ops_assert_at = time.time()
+
+
+def assert_idle_takeover_ops() -> None:
+    """Idle / startup Path B takeover ops: enforce UI & PhoneBox ops while ALLOWING micolauncher PLAY_AUDIO.
+
+    Official alarms/reminders rely on micolauncher's USAGE_ALARM AudioTrack, so micolauncher
+    PLAY_AUDIO must never remain sticky 'ignore' outside active dialogue windows.
+    """
+    global _last_ops_assert_at
+    cmd = f"cmd appops set {MICO_LAUNCHER_PKG} PLAY_AUDIO allow; {_base_takeover_ops_cmd()}"
     adb("shell", cmd)
     _last_ops_assert_at = time.time()
+
+
+def assert_dialogue_takeover_ops() -> None:
+    """Active-dialogue takeover ops: suppress micolauncher PLAY_AUDIO alongside base takeover ops."""
+    global _last_ops_assert_at
+    if is_official_alarm_active():
+        assert_idle_takeover_ops()
+        return
+    cmd = f"cmd appops set {MICO_LAUNCHER_PKG} PLAY_AUDIO ignore; {_base_takeover_ops_cmd()}"
+    adb("shell", cmd)
+    _last_ops_assert_at = time.time()
+
+
+def assert_takeover_ops(*, active_dialogue: bool = False, asr_mode: str | None = None) -> None:
+    """Apply takeover ops, splitting Path B into idle (PLAY_AUDIO=allow) vs active dialogue (ignore).
+
+    In Path B (official_intercept):
+      - active_dialogue=False (default, startup/idle): calls assert_idle_takeover_ops() so
+        micolauncher PLAY_AUDIO is explicitly 'allow' for official alarms/reminders.
+      - active_dialogue=True: calls assert_dialogue_takeover_ops() to suppress official NLP.
+    In legacy Path A (audiorecord): preserves historical takeover ops (PLAY_AUDIO=ignore).
+    """
+    eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+        if active_dialogue:
+            assert_dialogue_takeover_ops()
+        else:
+            assert_idle_takeover_ops()
+        return
+    assert_dialogue_takeover_ops()
 
 
 def _assert_takeover_ops_async(min_interval_seconds: float = 30.0) -> None:
@@ -424,7 +605,12 @@ def _assert_takeover_ops_async(min_interval_seconds: float = 30.0) -> None:
 
     def _run() -> None:
         try:
-            assert_takeover_ops()
+            # In Path B, micolauncher PLAY_AUDIO is owned strictly by the dialogue/alarm state
+            # machine; async orb refreshes only re-assert base ops (SAW, PhoneBox audio, permissions).
+            if get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT:
+                assert_base_takeover_ops()
+            else:
+                assert_takeover_ops()
         except Exception as exc:
             log(f"takeover ops refresh failed: {exc}")
 
@@ -526,12 +712,14 @@ def _release_mute_guard(reason: str, *, force: bool = True) -> bool:
     return bool(guard.release(reason=reason))
 
 
-def _cancel_post_tts_unmute_timer() -> None:
+def _cancel_post_tts_unmute_timer() -> bool:
     global _post_tts_unmute_timer
     with _lock:
         if _post_tts_unmute_timer is not None:
             _post_tts_unmute_timer.cancel()
             _post_tts_unmute_timer = None
+            return True
+        return False
 
 
 def _cancel_wake_ack_mute_timer() -> None:
@@ -554,11 +742,11 @@ def _engage_official_mute(reason: str, *, use_adb: bool = True) -> bool:
     """Mute official XiaoAI playback via on-device LocalAudioGate + host acquire_fast."""
     if not use_adb:
         return False
+    if is_official_alarm_active():
+        log(f"official alarm active -> skip official mute ({reason})")
+        return False
     _device_local_mute(reason)
-    try:
-        adb("shell", "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore")
-    except Exception:
-        pass
+    _ignore_mico_play_audio(reason)
     try:
         guard = get_mute_guard()
         acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
@@ -603,6 +791,7 @@ def _schedule_no_asr_hangup(
     use_adb: bool = True,
     api_base: str | None = None,
     ui_mode: str | None = None,
+    asr_mode: str | None = None,
 ) -> None:
     """Return to standby & unmute cleanly if wake produced no ASR utterance."""
     global _no_asr_timer
@@ -618,6 +807,7 @@ def _schedule_no_asr_hangup(
             force=True,
             keep_mute_for_phonebox=False,
             ui_mode=ui_mode,
+            asr_mode=asr_mode,
         )
 
     with _lock:
@@ -633,13 +823,24 @@ def _schedule_no_asr_hangup(
 
 
 def _schedule_post_tts_unmute(delay_seconds: float) -> None:
-    """Keep master_mute briefly after hangup, then force-clear so next wake starts unmuted."""
+    """Keep master_mute briefly after hangup, then force-clear and restore micolauncher PLAY_AUDIO=allow."""
     global _post_tts_unmute_timer
 
+    timer: threading.Timer | None = None
+    with _lock:
+        scheduled_epoch = _wake_epoch
+
     def _unmute() -> None:
+        global _post_tts_unmute_timer
+        with _lock:
+            if timer is not None and _post_tts_unmute_timer is timer:
+                _post_tts_unmute_timer = None
+            if timer is not None and scheduled_epoch != _wake_epoch:
+                return
         try:
             _release_mute_guard("post_tts_phonebox_cooldown", force=True)
             _device_local_restore("post_tts_cooldown")
+            _allow_mico_play_audio("post_tts_cooldown")
             log(f"post-tts PhoneBox mute cooldown ended ({delay_seconds:.1f}s)")
         except Exception as exc:
             log(f"post-tts unmute failed: {exc}")
@@ -715,12 +916,15 @@ def _dismiss_official_speech_ui(*, ui_mode: str | None = None) -> None:
 
 
 def _suppress_competing_playback() -> None:
-    """Best-effort pause/ignore other players before/while our TTS (Path B)."""
+    """Best-effort pause/ignore other players during active dialogue / before our TTS (Path B)."""
     _suppress_phonebox_audio()
+    if is_official_alarm_active():
+        log("official alarm active -> skip micolauncher PLAY_AUDIO ignore in _suppress_competing_playback")
+        return
     try:
         adb(
             "shell",
-            "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore; "
+            f"cmd appops set {MICO_LAUNCHER_PKG} PLAY_AUDIO ignore; "
             "cmd media_session dispatch pause",
         )
     except Exception as exc:
@@ -959,8 +1163,9 @@ def hangup_to_standby(
     force: bool = False,
     keep_mute_for_phonebox: bool | None = None,
     ui_mode: str | None = None,
+    asr_mode: str | None = None,
 ) -> bool:
-    global _in_call, _device_speech_active
+    global _in_call, _device_speech_active, _last_hangup_at
     with _lock:
         if not force and _device_speech_active:
             log("hangup skipped: device speech session active")
@@ -969,15 +1174,21 @@ def hangup_to_standby(
     _cancel_reassert_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
-    _in_call = False
-    _device_speech_active = False
+    with _lock:
+        _in_call = False
+        _device_speech_active = False
+        _last_hangup_at = time.time()
+    eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     hold_mute = keep_mute_for_phonebox
     if hold_mute is None:
-        hold_mute = get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT
+        hold_mute = eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+    if is_official_alarm_active():
+        hold_mute = False
     if use_adb and hold_mute:
         # Brief remute BEFORE PhoneBox resumes, then force-clear after a short cooldown
-        # so subsequent wakes start consistently unmuted (deterministic '我在').
+        # so subsequent wakes start consistently unmuted (deterministic '我在') and
+        # micolauncher PLAY_AUDIO returns to 'allow' for official alarms/reminders.
         _suppress_phonebox_audio()
         try:
             _device_local_mute("hangup_before_phonebox")
@@ -985,10 +1196,15 @@ def hangup_to_standby(
         except Exception as exc:
             log(f"hangup remute failed: {exc}")
         _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
-    elif _mute_guard is not None and not hold_mute:
-        _release_mute_guard("hangup_to_standby", force=True)
+    else:
+        _cancel_post_tts_unmute_timer()
+        if _mute_guard is not None or (use_adb and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
+            _release_mute_guard("hangup_to_standby", force=True)
         if use_adb:
-            _device_local_restore("hangup_to_standby")
+            if _mute_guard is not None or eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_official_alarm_active():
+                _device_local_restore("hangup_to_standby")
+            if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_official_alarm_active():
+                _allow_mico_play_audio("hangup_to_standby")
 
     # PhoneBox page return: jump back to PhoneBox home page (aligned with PhoneBox idle return).
     phonebox_returned = False
@@ -1014,7 +1230,7 @@ def hangup_to_standby(
         # Re-warm LX04 service so Mico UNWAKEUP force-stop does not leave us cold next wake.
         _schedule_ensure_process_warm(
             POST_HANGUP_PREWARM_DELAY_SECONDS,
-            asr_mode=ASR_MODE_OFFICIAL_INTERCEPT if hold_mute else get_asr_mode(),
+            asr_mode=ASR_MODE_OFFICIAL_INTERCEPT if hold_mute else eff_mode,
             reason="post_hangup",
             ui_mode=eff_ui,
         )
@@ -1036,13 +1252,14 @@ def on_arbitration_won(
     wake_ack_mode: str | None = None,
 ) -> bool:
     """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb."""
-    global _last_won, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch, _asr_received_epoch
+    global _last_won, _last_hangup_at, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     now = time.time()
     with _lock:
         if now - _last_won <= 1.2:
             _last_won = now
             return False
         _last_won = now
+        _last_hangup_at = 0.0
         _wake_epoch += 1
         _asr_received_epoch = -1
         _in_call = True
@@ -1054,7 +1271,7 @@ def on_arbitration_won(
         epoch = _wake_epoch
 
     _cancel_hangup_timer()
-    _cancel_post_tts_unmute_timer()
+    cancelled_cooldown = _cancel_post_tts_unmute_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
     _cancel_warm_timer()
@@ -1073,13 +1290,15 @@ def on_arbitration_won(
             _engage_official_mute("arb_won", use_adb=use_adb)
         else:
             # Preferred deterministic policy (allow_short):
-            # Keep speaker unmuted so short official '我在' plays cleanly as instant wake feedback,
-            # then mute after WAKE_ACK_GRACE_SECONDS (before official cloud NLP/Speak starts).
+            # Keep speaker unmuted and micolauncher PLAY_AUDIO=allow so short official '我在'
+            # plays cleanly as instant wake feedback, then mute after WAKE_ACK_GRACE_SECONDS
+            # (before official cloud NLP/Speak starts).
             try:
                 guard = get_mute_guard()
-                if getattr(guard, "_active", False):
+                if cancelled_cooldown or getattr(guard, "_active", False):
                     _release_mute_guard("wake_ack_allow_short", force=True)
                     _device_local_restore("wake_ack_allow_short")
+                    _allow_mico_play_audio("wake_ack_allow_short")
             except Exception as exc:
                 log(f"wake_ack_allow_short unmute check failed: {exc}")
             _schedule_wake_ack_mute(WAKE_ACK_GRACE_SECONDS, epoch=epoch, use_adb=use_adb)
@@ -1102,6 +1321,7 @@ def on_arbitration_won(
             use_adb=use_adb,
             api_base=api_base,
             ui_mode=eff_ui,
+            asr_mode=eff_mode,
         )
 
     if use_adb:
@@ -1152,8 +1372,8 @@ def handle_wake_speech_event(
         _notify_server_tts_done(api_base=api_base, reason="tts_done_logcat")
         if get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT:
             # Our MediaPlayer finished; remute immediately so buffered official/PhoneBox
-            # audio cannot start during the brief gap before hangup.
-            if use_adb:
+            # audio cannot start during the brief gap before hangup (unless an alarm is active).
+            if use_adb and not is_official_alarm_active():
                 _suppress_phonebox_audio()
                 try:
                     _device_local_mute("tts_done_remute")
@@ -1392,26 +1612,24 @@ def handle_query(
 
     # Path B single-channel: ensure official NLP/Speak is muted immediately (may already be muted
     # by post_wake_ack timer after short '我在'), then submit chat immediately.
+    # Official alarms/reminders take priority: never re-mute/ignore micolauncher while an alarm fires.
     mute_active = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
-        _device_local_mute(f"asr_final:{asr_source}")
-        try:
-            adb(
-                "shell",
-                "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore",
-            )
-        except Exception:
-            pass
-        guard = get_mute_guard()
-        acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
-        mute_res = acquire_fn(reason=f"asr_final:{asr_source}")
-        mute_active = mute_res.ok
-        _cancel_post_tts_unmute_timer()
-        threading.Thread(
-            target=lambda: (_suppress_competing_playback(), None),
-            name="lx04-suppress",
-            daemon=True,
-        ).start()
+        if is_official_alarm_active():
+            log(f"official alarm active -> skip official NLP mute on asr_final:{asr_source}")
+        else:
+            _device_local_mute(f"asr_final:{asr_source}")
+            _ignore_mico_play_audio(f"asr_final:{asr_source}")
+            guard = get_mute_guard()
+            acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+            mute_res = acquire_fn(reason=f"asr_final:{asr_source}")
+            mute_active = mute_res.ok
+            _cancel_post_tts_unmute_timer()
+            threading.Thread(
+                target=lambda: (_suppress_competing_playback(), None),
+                name="lx04-suppress",
+                daemon=True,
+            ).start()
 
     # Push explicit thinking/waiting feedback FIRST so the orb never stalls empty during 16-21s chat_wait.
     wait_started_ms = int(time.time() * 1000)
@@ -1542,6 +1760,9 @@ def handle_query(
             and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
         ):
             _release_mute_guard("handle_query_done", force=True)
+            if use_adb and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and not schedule_hangup:
+                _device_local_restore("handle_query_done")
+                _allow_mico_play_audio("handle_query_done")
 
     if schedule_hangup:
         _schedule_hangup(12.0, use_adb=use_adb, api_base=api_base, force=True)
@@ -1582,9 +1803,11 @@ def ensure_process_warm(
     try:
         log(f"ensure_process_warm ({reason}, ui={eff_ui})")
         if mode == ASR_MODE_OFFICIAL_INTERCEPT:
-            # Keep competing appops suppressed, but NEVER re-mute master_mute during idle
-            # force-stop recovery — otherwise the next wake hits already=True unpredictably.
-            _suppress_competing_playback()
+            # Keep PhoneBox card autoplay suppressed, but NEVER leave micolauncher PLAY_AUDIO=ignore
+            # or re-mute master_mute during idle/warm recovery (official alarms rely on USAGE_ALARM).
+            _suppress_phonebox_audio()
+            if _is_idle_for_mico_audio() or is_official_alarm_active():
+                _allow_mico_play_audio(f"warm_idle:{reason}")
         adb(
             "shell",
             "am",
@@ -1688,64 +1911,72 @@ def process_logcat_line(
     """Process a single logcat line safely (never raises unhandled exceptions to crash the loop)."""
     global _last_scroll_suppress_at
     try:
+        if OFFICIAL_ALARM_RE.search(line):
+            _on_official_alarm_detected(line, use_adb=use_adb)
+            return "official_alarm_allowed"
+
         if ARB_WON.search(line):
             on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
         if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and (
             NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
         ):
-            in_wake_window = (time.time() - _last_won < 60.0) or _in_call
-            if in_wake_window:
+            if is_official_alarm_active():
+                log("official alarm active -> skip native Speak/ScrollText suppression")
+            else:
                 now_sc = time.time()
-                if now_sc - _last_scroll_suppress_at >= 3.0:
-                    _last_scroll_suppress_at = now_sc
-                    is_scroll = bool(SCROLL_TEXT_RE.search(line))
-                    kind = "ScrollText" if is_scroll else "Speak"
-                    with _lock:
-                        our_tts_playing = _device_speech_active
-                        asr_seen = _asr_received_epoch == _wake_epoch
-                        since_won = now_sc - _last_won
-                    if our_tts_playing:
-                        # Never master-mute while our own STREAM_ALARM TTS is playing; only suppress UI/appops.
-                        log(f"native {kind} during our TTS -> dismiss UI without master_mute")
-                        if use_adb:
-                            if dispatch_async:
-                                threading.Thread(
-                                    target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
-                                    name="lx04-dismiss-scroll",
-                                    daemon=True,
-                                ).start()
-                            else:
-                                _suppress_competing_playback()
-                                _dismiss_official_speech_ui(ui_mode=ui_mode)
-                    elif (
-                        not is_scroll
-                        and not asr_seen
-                        and get_wake_ack_mode() == WAKE_ACK_MODE_ALLOW_SHORT
-                        and since_won < WAKE_ACK_GRACE_SECONDS
-                    ):
-                        log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
-                    else:
-                        _cancel_wake_ack_mute_timer()
-                        log(f"native {kind} observed -> device+host mute (rate-limited)")
-                        if use_adb:
-                            try:
-                                _device_local_mute(f"native_{kind.lower()}")
-                                guard = get_mute_guard()
-                                acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
-                                acquire_fn(reason=f"native_{kind.lower()}")
-                                _cancel_post_tts_unmute_timer()
-                            except Exception as exc:
-                                log(f"native {kind} remute failed: {exc}")
-                            if dispatch_async:
-                                threading.Thread(
-                                    target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
-                                    name="lx04-dismiss-scroll",
-                                    daemon=True,
-                                ).start()
-                            else:
-                                _suppress_competing_playback()
-                                _dismiss_official_speech_ui(ui_mode=ui_mode)
+                with _lock:
+                    in_wake_window = _in_call or ((now_sc - _last_won < 60.0) and (_last_hangup_at < _last_won))
+                if in_wake_window:
+                    if now_sc - _last_scroll_suppress_at >= 3.0:
+                        _last_scroll_suppress_at = now_sc
+                        is_scroll = bool(SCROLL_TEXT_RE.search(line))
+                        kind = "ScrollText" if is_scroll else "Speak"
+                        with _lock:
+                            our_tts_playing = _device_speech_active
+                            asr_seen = _asr_received_epoch == _wake_epoch
+                            since_won = now_sc - _last_won
+                        if our_tts_playing:
+                            # Never master-mute while our own STREAM_ALARM TTS is playing; only suppress UI/appops.
+                            log(f"native {kind} during our TTS -> dismiss UI without master_mute")
+                            if use_adb:
+                                if dispatch_async:
+                                    threading.Thread(
+                                        target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
+                                        name="lx04-dismiss-scroll",
+                                        daemon=True,
+                                    ).start()
+                                else:
+                                    _suppress_competing_playback()
+                                    _dismiss_official_speech_ui(ui_mode=ui_mode)
+                        elif (
+                            not is_scroll
+                            and not asr_seen
+                            and get_wake_ack_mode() == WAKE_ACK_MODE_ALLOW_SHORT
+                            and since_won < WAKE_ACK_GRACE_SECONDS
+                        ):
+                            log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
+                        else:
+                            _cancel_wake_ack_mute_timer()
+                            log(f"native {kind} observed -> device+host mute (rate-limited)")
+                            if use_adb:
+                                try:
+                                    _device_local_mute(f"native_{kind.lower()}")
+                                    guard = get_mute_guard()
+                                    acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+                                    acquire_fn(reason=f"native_{kind.lower()}")
+                                    _cancel_post_tts_unmute_timer()
+                                except Exception as exc:
+                                    log(f"native {kind} remute failed: {exc}")
+                                if dispatch_async:
+                                    threading.Thread(
+                                        target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
+                                        name="lx04-dismiss-scroll",
+                                        daemon=True,
+                                    ).start()
+                                else:
+                                    _suppress_competing_playback()
+                                    _dismiss_official_speech_ui(ui_mode=ui_mode)
 
         if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
             log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
@@ -1888,6 +2119,7 @@ def main(argv: list[str] | None = None) -> int:
             backend=mute_backend,
             watchdog_seconds=args.mute_watchdog,
             log_fn=lambda m: log(f"audio-mute: {m}"),
+            on_watchdog=_on_mute_guard_watchdog,
         )
     )
 
@@ -1916,7 +2148,7 @@ def main(argv: list[str] | None = None) -> int:
         f"post_tts_cooldown={POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.1f}s "
         f"watchdog={args.mute_watchdog:.0f}s"
     )
-    assert_takeover_ops()
+    assert_takeover_ops(active_dialogue=False, asr_mode=asr_mode)
     if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and wake_ack_mode == WAKE_ACK_MODE_ALLOW_SHORT:
         try:
             _release_mute_guard("bridge_start_clean", force=True)
@@ -1963,6 +2195,9 @@ def main(argv: list[str] | None = None) -> int:
         _cancel_warm_timer()
         if _mute_guard is not None:
             _release_mute_guard("bridge_exit", force=True)
+        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+            _device_local_restore("bridge_exit")
+            _allow_mico_play_audio("bridge_exit")
         proc.kill()
     return 0
 

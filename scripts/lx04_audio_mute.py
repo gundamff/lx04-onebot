@@ -202,6 +202,7 @@ class AudioServiceMuteGuard:
         use_su: bool | None = None,
         verify_with_dumpsys: bool = True,
         log_fn: Callable[[str], None] | None = None,
+        on_watchdog: Callable[[], None] | None = None,
     ) -> None:
         self._adb = adb_runner or _default_adb_runner(adb_path, serial)
         raw_backend = (backend if backend is not None else os.environ.get("LX04_AUDIO_MUTE_BACKEND", "auto")).strip().lower()
@@ -231,6 +232,7 @@ class AudioServiceMuteGuard:
         )
         self.verify_with_dumpsys = verify_with_dumpsys
         self._log_fn = log_fn or (lambda msg: print(f"[audio-mute] {msg}", flush=True))
+        self._on_watchdog_cb = on_watchdog
 
         self._lock = threading.RLock()
         self._active = False
@@ -324,6 +326,11 @@ class AudioServiceMuteGuard:
     def _on_watchdog(self) -> None:
         self._log(f"watchdog fired after {self.watchdog_seconds:.1f}s -> restoring playback mute")
         self.release(reason="watchdog")
+        if self._on_watchdog_cb is not None:
+            try:
+                self._on_watchdog_cb()
+            except Exception as exc:
+                self._log(f"watchdog callback failed: {exc}")
 
     def acquire(self, *, reason: str = "asr_final") -> MuteAcquireResult:
         """Snapshot then mute main playback (never volume=0, never mic mute)."""
