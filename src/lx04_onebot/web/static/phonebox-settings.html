@@ -197,19 +197,19 @@
         </label>
         <label class="field">
           <span>PhoneBox 待机主页（ID 或页码，播完回主页）</span>
-          <input id="pbHomePage" type="text" value="1" />
+          <input id="pbHomePage" type="text" value="home" />
         </label>
       </div>
       <div class="grid-2">
         <label class="field">
-          <span>空闲自动回主页秒数（PhoneBox 页面 idleSec）</span>
-          <input id="pbIdleSec" type="number" min="0" max="600" value="15" />
+          <span>空闲自动回主页兜底秒数（PhoneBox 页面 idleSec）</span>
+          <input id="pbIdleSec" type="number" min="0" max="600" value="120" />
         </label>
         <label class="field">
           <span>组件承载方式</span>
           <select id="pbWidgetMode">
-            <option value="url">Web 网页地址组件（推荐 · Android 7+ 直接载入 /phonebox/orb）</option>
-            <option value="html">Custom HTML 沙盒组件（纯内嵌 HTML + window.phonebox）</option>
+            <option value="html" selected>Custom HTML 沙盒组件（推荐 · 4 寸 LX04 稳定渲染）</option>
+            <option value="url">Web 网页地址组件（可选 · 载入 /phonebox/orb）</option>
           </select>
         </label>
       </div>
@@ -295,8 +295,8 @@
           $("pbAgentUrl").value = pb.agent_url || "http://127.0.0.1:8765";
           $("pbPublicBaseUrl").value = pb.public_base_url || window.location.origin;
           $("pbOrbPageId").value = pb.orb_page_id || "laoai-orb";
-          $("pbHomePage").value = pb.home_page || "1";
-          $("pbIdleSec").value = pb.idle_return_seconds !== undefined ? pb.idle_return_seconds : 15;
+          $("pbHomePage").value = pb.home_page || "home";
+          $("pbIdleSec").value = pb.idle_return_seconds !== undefined ? pb.idle_return_seconds : 120;
           $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
         }).catch(function (err) {
           $("pbCoreFeedback").textContent = "读取配置失败：" + err.message;
@@ -354,8 +354,8 @@
               agent_url: $("pbAgentUrl").value.trim(),
               public_base_url: $("pbPublicBaseUrl").value.trim(),
               orb_page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
-              home_page: $("pbHomePage").value.trim() || "1",
-              idle_return_seconds: Number($("pbIdleSec").value) || 15,
+              home_page: $("pbHomePage").value.trim() || "home",
+              idle_return_seconds: $("pbIdleSec").value === "" ? 120 : Math.max(0, Number($("pbIdleSec").value) || 0),
             },
           },
         }).then(function () {
@@ -392,8 +392,8 @@
             agent_url: $("pbAgentUrl").value.trim(),
             public_base_url: $("pbPublicBaseUrl").value.trim(),
             page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
-            home_page: $("pbHomePage").value.trim() || "1",
-            idle_return_seconds: Number($("pbIdleSec").value) || 15,
+            home_page: $("pbHomePage").value.trim() || "home",
+            idle_return_seconds: $("pbIdleSec").value === "" ? 120 : Math.max(0, Number($("pbIdleSec").value) || 0),
             use_url_widget: $("pbWidgetMode").value === "url",
             include_admin_page: true,
           },
@@ -431,11 +431,11 @@
           method: "POST",
           body: {
             agent_url: $("pbAgentUrl").value.trim(),
-            page: $("pbHomePage").value.trim() || "1",
+            page: $("pbHomePage").value.trim() || "home",
             countdown: 0,
           },
         }).then(function () {
-          fb.textContent = "已触发 PhoneBox 回到待机主页 (" + ($("pbHomePage").value.trim() || "1") + ")";
+          fb.textContent = "已触发 PhoneBox 回到待机主页 (" + ($("pbHomePage").value.trim() || "home") + ")";
           fb.className = "status-line ok";
         }).catch(function (err) {
           fb.textContent = "回主页失败：" + err.message;

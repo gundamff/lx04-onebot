@@ -52,10 +52,23 @@ UI_MODE_AUTO = "auto"
 UI_MODE_PHONEBOX_PAGE = "phonebox_page"
 UI_MODE_KIOSK_ACTIVITY = "kiosk_activity"
 VALID_UI_MODES = (UI_MODE_AUTO, UI_MODE_PHONEBOX_PAGE, UI_MODE_KIOSK_ACTIVITY)
-# After our TTS, remute before returning to PhoneBox; keep muted while cards may autoplay.
-POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS = 45.0
+# After our TTS, remute briefly before returning to PhoneBox; keep short so next wake is unmuted.
+POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS = float(
+    os.environ.get("LX04_POST_TTS_MUTE_COOLDOWN_SEC", "3.0")
+)
 POST_TTS_HANGUP_DELAY_SECONDS = 1.2
 POST_HANGUP_PREWARM_DELAY_SECONDS = 2.5
+# Deterministic wake-ack policy:
+#   allow_short (default): keep speaker unmuted in idle so official short "我在" always plays
+#     as instant feedback, then engage master_mute after WAKE_ACK_GRACE_SECONDS (or immediately
+#     on ASR_FINAL / ScrollText) so official NLP/Speak stays silent and never overlaps our TTS.
+#   suppress: mute immediately at ARB_WON (opt-in fallback).
+WAKE_ACK_MODE_ALLOW_SHORT = "allow_short"
+WAKE_ACK_MODE_SUPPRESS = "suppress"
+VALID_WAKE_ACK_MODES = (WAKE_ACK_MODE_ALLOW_SHORT, WAKE_ACK_MODE_SUPPRESS)
+WAKE_ACK_GRACE_SECONDS = float(os.environ.get("LX04_WAKE_ACK_GRACE_SEC", "1.5"))
+WAKE_NO_ASR_TIMEOUT_SECONDS = float(os.environ.get("LX04_WAKE_NO_ASR_TIMEOUT_SEC", "16.0"))
+PHONEBOX_ORB_MIN_IDLE_SEC = 120
 FORCE_STOP_RE = re.compile(
     r"Force (?:stopping|stop package).*io\.github\.gundamff\.lx04onebot",
     re.I,
@@ -112,6 +125,19 @@ def get_mute_hold_mode() -> str:
     return normalize_mute_hold_mode(os.environ.get("LX04_MUTE_HOLD_MODE", MUTE_HOLD_UNTIL_OUR_TTS))
 
 
+def normalize_wake_ack_mode(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    if val in VALID_WAKE_ACK_MODES:
+        return val
+    return WAKE_ACK_MODE_ALLOW_SHORT
+
+
+def get_wake_ack_mode() -> str:
+    if _active_wake_ack_mode is not None:
+        return _active_wake_ack_mode
+    return normalize_wake_ack_mode(os.environ.get("LX04_WAKE_ACK_MODE", WAKE_ACK_MODE_ALLOW_SHORT))
+
+
 ARB_WON = re.compile(r"from\(1\)\s*=\s*MDSPPECH.*?WAKEUP_NORMAL|MDSPPECH.*?WAKEUP_NORMAL", re.I)
 WAKE_SPEECH_LINE = re.compile(r"Lx04WakeSpeech\s*:\s*(?P<msg>.+)$")
 NATIVE_SPEAK_RE = re.compile(
@@ -141,15 +167,19 @@ _TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
 _wake_epoch: int = 0
 _last_text_epoch: int = -1
+_asr_received_epoch: int = -1
 _last_scroll_suppress_at: float = 0.0
 _active_asr_mode: str | None = None
 _active_ui_mode: str | None = None
+_active_wake_ack_mode: str | None = None
 _phonebox_client: PhoneBoxClient | None = None
 _query_in_flight_text = ""
 _device_speech_active = False
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
 _post_tts_unmute_timer: threading.Timer | None = None
+_wake_ack_mute_timer: threading.Timer | None = None
+_no_asr_timer: threading.Timer | None = None
 _warm_timer: threading.Timer | None = None
 _last_warm_at = 0.0
 _reassert_timer: threading.Timer | None = None
@@ -252,11 +282,12 @@ _phonebox_instant_switch_ready = False
 
 
 def _ensure_phonebox_instant_switch() -> None:
-    """Force PhoneBox minDwell/switchCountdown to 0 so wake goto is immediate.
+    """Force PhoneBox minDwell/switchCountdown to 0 and safe orb idleSec.
 
-    With defaults (minDwellSec=15, switchCountdownSec=3) POST /api/goto returns OK
-    but the device only shows a 「页面切换」countdown banner — users must tap
-    「立即切换」or wait. Persist 0 via full GET→modify→PUT so pages are preserved.
+    - minDwellSec=0 / switchCountdownSec=0 (8f5e6eb): immediate wake goto without countdown banner.
+    - laoai-orb idleSec >= PHONEBOX_ORB_MIN_IDLE_SEC (unless explicitly 0): prevents PhoneBox from
+      kicking the orb back to home mid-wait (16-25s chat_wait) or mid-TTS (20-35s playback).
+    - Preserves custom-html-only widget config untouched (never rewrites options.url).
     """
     global _phonebox_instant_switch_ready
     if _phonebox_instant_switch_ready:
@@ -265,32 +296,101 @@ def _ensure_phonebox_instant_switch() -> None:
         client = get_phonebox_client()
         cfg = client.get_settings()
         display = dict(cfg.get("display") or {})
-        if int(display.get("minDwellSec") or 0) == 0 and int(display.get("switchCountdownSec") or 0) == 0:
+        need_put = False
+        if int(display.get("minDwellSec") or 0) != 0 or int(display.get("switchCountdownSec") or 0) != 0:
+            display["minDwellSec"] = 0
+            display["switchCountdownSec"] = 0
+            need_put = True
+
+        pages_in = cfg.get("pages")
+        pages_out = list(pages_in) if isinstance(pages_in, list) else None
+        idle_bumped: int | None = None
+        if pages_out is not None:
+            for idx, page in enumerate(pages_out):
+                if isinstance(page, dict) and str(page.get("id") or "") == PHONEBOX_ORB_PAGE:
+                    raw_idle = page.get("idleSec")
+                    cur_idle = int(raw_idle) if isinstance(raw_idle, (int, float)) else 0
+                    if 0 < cur_idle < PHONEBOX_ORB_MIN_IDLE_SEC:
+                        new_page = dict(page)
+                        new_page["idleSec"] = PHONEBOX_ORB_MIN_IDLE_SEC
+                        pages_out[idx] = new_page
+                        idle_bumped = PHONEBOX_ORB_MIN_IDLE_SEC
+                        need_put = True
+                    break
+
+        if not need_put:
             _phonebox_instant_switch_ready = True
             return
-        display["minDwellSec"] = 0
-        display["switchCountdownSec"] = 0
+
         updated = dict(cfg)
         updated["display"] = display
+        if pages_out is not None:
+            updated["pages"] = pages_out
         client.put_settings(updated)
         _phonebox_instant_switch_ready = True
-        log("phonebox instant-switch: minDwellSec=0 switchCountdownSec=0")
+        extra = f" {PHONEBOX_ORB_PAGE}.idleSec={idle_bumped}" if idle_bumped is not None else ""
+        log(f"phonebox instant-switch: minDwellSec=0 switchCountdownSec=0{extra}")
     except Exception as exc:
         log(f"phonebox instant-switch ensure failed: {exc}")
 
 
-def _try_phonebox_push_orb(state: str, subtitle: str, user_text: str = "") -> None:
+def _try_phonebox_push_orb(
+    state: str,
+    subtitle: str,
+    user_text: str = "",
+    *,
+    thinking_text: str = "",
+    thinking_stage: str = "",
+    thinking_detail: str = "",
+    thinking_started_at_ms: int = 0,
+    audio_spectrum_url: str | None = None,
+    tts_active: bool = False,
+    tts_started_at_ms: int = 0,
+    tts_duration_ms: int = 0,
+    state_seq: int = 0,
+) -> None:
+    payload: dict[str, Any] = {
+        "orb_state": state,
+        "subtitle": subtitle,
+        "caption_ai": "" if state == "thinking" else subtitle,
+        "caption_user": user_text,
+        "user_text": user_text,
+        "thinking_text": thinking_text,
+        "thinking_stage": thinking_stage,
+        "thinking_detail": thinking_detail,
+        "thinking_started_at_ms": int(thinking_started_at_ms or 0),
+        "tts_active": bool(tts_active),
+        "tts_started_at_ms": int(tts_started_at_ms or 0),
+        "tts_duration_ms": int(tts_duration_ms or 0),
+    }
+    if audio_spectrum_url:
+        payload["audio_spectrum_url"] = audio_spectrum_url
+    if state_seq > 0:
+        payload["state_seq"] = int(state_seq)
     try:
-        get_phonebox_client().push_value(
-            "laoai",
-            {
-                "orb_state": state,
-                "subtitle": subtitle,
-                "caption_ai": subtitle,
-                "caption_user": user_text,
-                "user_text": user_text,
-            },
-            ttl=120,
+        get_phonebox_client().push_value("laoai", payload, ttl=120)
+    except Exception:
+        pass
+
+
+def _try_phonebox_push_orb_snapshot(snap: dict[str, Any] | None) -> None:
+    """Push an authoritative /api/orb snapshot to PhoneBox Custom HTML via /api/push/laoai."""
+    if not isinstance(snap, dict):
+        return
+    try:
+        _try_phonebox_push_orb(
+            str(snap.get("orb_state") or "idle"),
+            str(snap.get("caption_ai") if snap.get("orb_state") != "thinking" else (snap.get("subtitle") or "")),
+            str(snap.get("caption_user") or snap.get("user_text") or ""),
+            thinking_text=str(snap.get("thinking_text") or ""),
+            thinking_stage=str(snap.get("thinking_stage") or ""),
+            thinking_detail=str(snap.get("thinking_detail") or ""),
+            thinking_started_at_ms=int(snap.get("thinking_started_at_ms") or 0),
+            audio_spectrum_url=snap.get("audio_spectrum_url") if isinstance(snap.get("audio_spectrum_url"), str) else None,
+            tts_active=bool(snap.get("tts_active", False)),
+            tts_started_at_ms=int(snap.get("tts_started_at_ms") or 0),
+            tts_duration_ms=int(snap.get("tts_duration_ms") or 0),
+            state_seq=int(snap.get("state_seq") or 0),
         )
     except Exception:
         pass
@@ -371,7 +471,11 @@ def set_orb(
     tts_started_at_ms: int | None = None,
     tts_duration_ms: int | None = None,
     tts_done: bool = False,
-) -> None:
+    thinking_text: str | None = None,
+    thinking_stage: str | None = None,
+    thinking_detail: str | None = None,
+    thinking_started_at_ms: int | None = None,
+) -> dict[str, Any] | None:
     payload: dict[str, Any] = {"state": state, "subtitle": subtitle}
     if clear_captions or state == "listening" or (state == "idle" and not subtitle):
         payload["clear_captions"] = True
@@ -392,10 +496,19 @@ def set_orb(
         payload["tts_duration_ms"] = int(tts_duration_ms)
     if tts_done:
         payload["tts_done"] = True
+    if thinking_text is not None:
+        payload["thinking_text"] = thinking_text
+    if thinking_stage is not None:
+        payload["thinking_stage"] = thinking_stage
+    if thinking_detail is not None:
+        payload["thinking_detail"] = thinking_detail
+    if thinking_started_at_ms is not None and thinking_started_at_ms > 0:
+        payload["thinking_started_at_ms"] = int(thinking_started_at_ms)
     try:
-        api_json("/api/orb/state", payload, api_base=api_base)
+        return api_json("/api/orb/state", payload, api_base=api_base)
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
+        return None
 
 
 def _notify_server_tts_done(*, api_base: str | None = None, reason: str = "tts_done") -> None:
@@ -404,6 +517,13 @@ def _notify_server_tts_done(*, api_base: str | None = None, reason: str = "tts_d
     except Exception as exc:
         log(f"notify tts-done failed: {exc or repr(exc)}")
 
+
+def _release_mute_guard(reason: str, *, force: bool = True) -> bool:
+    """Release AudioServiceMuteGuard safely (passing force=True when supported)."""
+    guard = get_mute_guard()
+    if isinstance(guard, AudioServiceMuteGuard):
+        return guard.release(reason=reason, force=force)
+    return bool(guard.release(reason=reason))
 
 
 def _cancel_post_tts_unmute_timer() -> None:
@@ -414,25 +534,130 @@ def _cancel_post_tts_unmute_timer() -> None:
             _post_tts_unmute_timer = None
 
 
+def _cancel_wake_ack_mute_timer() -> None:
+    global _wake_ack_mute_timer
+    with _lock:
+        if _wake_ack_mute_timer is not None:
+            _wake_ack_mute_timer.cancel()
+            _wake_ack_mute_timer = None
+
+
+def _cancel_no_asr_timer() -> None:
+    global _no_asr_timer
+    with _lock:
+        if _no_asr_timer is not None:
+            _no_asr_timer.cancel()
+            _no_asr_timer = None
+
+
+def _engage_official_mute(reason: str, *, use_adb: bool = True) -> bool:
+    """Mute official XiaoAI playback via on-device LocalAudioGate + host acquire_fast."""
+    if not use_adb:
+        return False
+    _device_local_mute(reason)
+    try:
+        adb("shell", "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore")
+    except Exception:
+        pass
+    try:
+        guard = get_mute_guard()
+        acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
+        res = acquire_fn(reason=reason)
+        return bool(res.ok)
+    except Exception as exc:
+        log(f"official mute ({reason}) failed: {exc}")
+        return False
+
+
+def _schedule_wake_ack_mute(delay_seconds: float, *, epoch: int, use_adb: bool = True) -> None:
+    """Engage official NLP/Speak mute right after short official '我在' wake-ack completes."""
+    global _wake_ack_mute_timer
+
+    def _run() -> None:
+        with _lock:
+            if epoch != _wake_epoch or not _in_call or _device_speech_active:
+                return
+        log(f"wake-ack grace ended ({delay_seconds:.2f}s, epoch={epoch}) -> muting official NLP/Speak")
+        _engage_official_mute("post_wake_ack", use_adb=use_adb)
+
+    with _lock:
+        if _wake_ack_mute_timer is not None:
+            _wake_ack_mute_timer.cancel()
+            _wake_ack_mute_timer = None
+        if delay_seconds <= 0:
+            timer = None
+        else:
+            timer = threading.Timer(delay_seconds, _run)
+            timer.daemon = True
+            _wake_ack_mute_timer = timer
+    if timer is not None:
+        timer.start()
+    else:
+        _run()
+
+
+def _schedule_no_asr_hangup(
+    delay_seconds: float,
+    *,
+    epoch: int,
+    use_adb: bool = True,
+    api_base: str | None = None,
+    ui_mode: str | None = None,
+) -> None:
+    """Return to standby & unmute cleanly if wake produced no ASR utterance."""
+    global _no_asr_timer
+
+    def _run() -> None:
+        with _lock:
+            if epoch != _wake_epoch or _asr_received_epoch == epoch or _device_speech_active or not _in_call:
+                return
+        log(f"no ASR arrived within {delay_seconds:.0f}s (epoch={epoch}) -> standby & unmute")
+        hangup_to_standby(
+            use_adb=use_adb,
+            api_base=api_base,
+            force=True,
+            keep_mute_for_phonebox=False,
+            ui_mode=ui_mode,
+        )
+
+    with _lock:
+        if _no_asr_timer is not None:
+            _no_asr_timer.cancel()
+            _no_asr_timer = None
+        if delay_seconds <= 0:
+            return
+        timer = threading.Timer(delay_seconds, _run)
+        timer.daemon = True
+        _no_asr_timer = timer
+        timer.start()
+
+
 def _schedule_post_tts_unmute(delay_seconds: float) -> None:
-    """Keep master_mute after hangup so PhoneBox/official delayed audio stays silent."""
+    """Keep master_mute briefly after hangup, then force-clear so next wake starts unmuted."""
     global _post_tts_unmute_timer
 
     def _unmute() -> None:
         try:
-            get_mute_guard().release(reason="post_tts_phonebox_cooldown")
+            _release_mute_guard("post_tts_phonebox_cooldown", force=True)
             _device_local_restore("post_tts_cooldown")
-            log(f"post-tts PhoneBox mute cooldown ended ({delay_seconds:.0f}s)")
+            log(f"post-tts PhoneBox mute cooldown ended ({delay_seconds:.1f}s)")
         except Exception as exc:
             log(f"post-tts unmute failed: {exc}")
 
     with _lock:
         if _post_tts_unmute_timer is not None:
             _post_tts_unmute_timer.cancel()
-        timer = threading.Timer(delay_seconds, _unmute)
-        timer.daemon = True
-        _post_tts_unmute_timer = timer
+            _post_tts_unmute_timer = None
+        if delay_seconds <= 0:
+            timer = None
+        else:
+            timer = threading.Timer(delay_seconds, _unmute)
+            timer.daemon = True
+            _post_tts_unmute_timer = timer
+    if timer is not None:
         timer.start()
+    else:
+        _unmute()
 
 
 def _device_local_mute(reason: str = "host") -> None:
@@ -629,7 +854,7 @@ def show_orb(
     _cancel_hangup_timer()
     _in_call = True
     # Clear stale captions on the server BEFORE switching UI so orb never flashes stale text.
-    set_orb("listening", "我在", api_base=api_base)
+    snap = set_orb("listening", "我在", api_base=api_base)
 
     # Primary direction: Orb as a PhoneBox page (POST /api/goto/<orb_page_id>?countdown=0)
     # without covering PhoneBox with an overlay Activity.
@@ -637,7 +862,10 @@ def show_orb(
     if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
         used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
         if used_phonebox_page:
-            _try_phonebox_push_orb("listening", "我在", "")
+            if isinstance(snap, dict):
+                _try_phonebox_push_orb_snapshot(snap)
+            else:
+                _try_phonebox_push_orb("listening", "我在", "")
 
     if use_adb:
         if used_phonebox_page:
@@ -645,6 +873,50 @@ def show_orb(
             threading.Thread(target=_bring_phonebox_to_front, daemon=True).start()
         else:
             # Legacy compatibility fallback: MainActivity orb shell when PhoneBox agent is unreachable.
+            _launch_orb_activity(asr_mode=eff_mode)
+        if force_front and (time.time() - _last_ops_assert_at >= 2.0):
+            _last_ops_assert_at = 0.0
+        _assert_takeover_ops_async()
+
+
+def _ensure_orb_visible_for_thinking(
+    *,
+    use_adb: bool = True,
+    asr_mode: str | None = None,
+    force_front: bool = False,
+    ui_mode: str | None = None,
+    snap: dict[str, Any] | None = None,
+    user_text: str = "",
+    thinking_stage: str = "waiting_agent",
+    thinking_started_at_ms: int = 0,
+) -> None:
+    """Keep or bring the orb page up directly in thinking state without flashing 'listening'/'我在'."""
+    global _in_call, _last_ops_assert_at
+    eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
+    eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
+    _cancel_hangup_timer()
+    _in_call = True
+
+    used_phonebox_page = False
+    if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
+        used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+        if used_phonebox_page:
+            if isinstance(snap, dict):
+                _try_phonebox_push_orb_snapshot(snap)
+            else:
+                _try_phonebox_push_orb(
+                    "thinking",
+                    "思考中…",
+                    user_text,
+                    thinking_stage=thinking_stage,
+                    thinking_detail="思考中…",
+                    thinking_started_at_ms=thinking_started_at_ms,
+                )
+
+    if use_adb:
+        if used_phonebox_page:
+            threading.Thread(target=_bring_phonebox_to_front, daemon=True).start()
+        else:
             _launch_orb_activity(asr_mode=eff_mode)
         if force_front and (time.time() - _last_ops_assert_at >= 2.0):
             _last_ops_assert_at = 0.0
@@ -695,6 +967,8 @@ def hangup_to_standby(
             return False
     _cancel_hangup_timer()
     _cancel_reassert_timer()
+    _cancel_wake_ack_mute_timer()
+    _cancel_no_asr_timer()
     _in_call = False
     _device_speech_active = False
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
@@ -702,7 +976,8 @@ def hangup_to_standby(
     if hold_mute is None:
         hold_mute = get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT
     if use_adb and hold_mute:
-        # Remute BEFORE PhoneBox resumes so delayed official/card audio cannot speak.
+        # Brief remute BEFORE PhoneBox resumes, then force-clear after a short cooldown
+        # so subsequent wakes start consistently unmuted (deterministic '我在').
         _suppress_phonebox_audio()
         try:
             _device_local_mute("hangup_before_phonebox")
@@ -711,7 +986,7 @@ def hangup_to_standby(
             log(f"hangup remute failed: {exc}")
         _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
     elif _mute_guard is not None and not hold_mute:
-        _mute_guard.release(reason="hangup_to_standby")
+        _release_mute_guard("hangup_to_standby", force=True)
         if use_adb:
             _device_local_restore("hangup_to_standby")
 
@@ -734,7 +1009,7 @@ def hangup_to_standby(
         if hold_mute:
             log(
                 f"hangup -> PhoneBox (goto_home={phonebox_returned}) under mute cooldown "
-                f"{POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.0f}s"
+                f"{POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.1f}s"
             )
         # Re-warm LX04 service so Mico UNWAKEUP force-stop does not leave us cold next wake.
         _schedule_ensure_process_warm(
@@ -743,7 +1018,12 @@ def hangup_to_standby(
             reason="post_hangup",
             ui_mode=eff_ui,
         )
-    set_orb("idle", "", api_base=api_base, tts_done=True)
+    snap = set_orb("idle", "", api_base=api_base, tts_done=True)
+    if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+        if isinstance(snap, dict):
+            _try_phonebox_push_orb_snapshot(snap)
+        else:
+            _try_phonebox_push_orb("idle", "", "")
     return True
 
 
@@ -753,9 +1033,10 @@ def on_arbitration_won(
     api_base: str | None = None,
     use_adb: bool = True,
     ui_mode: str | None = None,
+    wake_ack_mode: str | None = None,
 ) -> bool:
-    """Handle fresh Xiaoai arbitration WON: reset Round-1 stuck/dedup state, fast-mute, show orb."""
-    global _last_won, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch
+    """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb."""
+    global _last_won, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     now = time.time()
     with _lock:
         if now - _last_won <= 1.2:
@@ -763,6 +1044,7 @@ def on_arbitration_won(
             return False
         _last_won = now
         _wake_epoch += 1
+        _asr_received_epoch = -1
         _in_call = True
         # Critical fix (Issue #3 #9): waking again from a stuck/orb state MUST clear stale
         # speech/dedup latches so the new round's ASR final is NEVER dropped or silenced!
@@ -773,23 +1055,34 @@ def on_arbitration_won(
 
     _cancel_hangup_timer()
     _cancel_post_tts_unmute_timer()
+    _cancel_wake_ack_mute_timer()
+    _cancel_no_asr_timer()
     _cancel_warm_timer()
     _cancel_reassert_timer()
 
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
-    log(f"arbitration WON -> orb (epoch={epoch} asr_mode={eff_mode} ui_mode={eff_ui})")
+    eff_wake_ack = normalize_wake_ack_mode(wake_ack_mode) if wake_ack_mode is not None else get_wake_ack_mode()
+    log(
+        f"arbitration WON -> orb (epoch={epoch} asr_mode={eff_mode} ui_mode={eff_ui} "
+        f"wake_ack={eff_wake_ack})"
+    )
 
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
-        # Device mute at wake (primary), host fast-mute backup.
-        try:
-            _device_local_mute("arb_won")
-            guard = get_mute_guard()
-            acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
-            acquire_fn(reason="arb_won")
-            adb("shell", "cmd appops set com.xiaomi.micolauncher PLAY_AUDIO ignore")
-        except Exception as exc:
-            log(f"arb_won fast-mute failed: {exc}")
+        if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
+            _engage_official_mute("arb_won", use_adb=use_adb)
+        else:
+            # Preferred deterministic policy (allow_short):
+            # Keep speaker unmuted so short official '我在' plays cleanly as instant wake feedback,
+            # then mute after WAKE_ACK_GRACE_SECONDS (before official cloud NLP/Speak starts).
+            try:
+                guard = get_mute_guard()
+                if getattr(guard, "_active", False):
+                    _release_mute_guard("wake_ack_allow_short", force=True)
+                    _device_local_restore("wake_ack_allow_short")
+            except Exception as exc:
+                log(f"wake_ack_allow_short unmute check failed: {exc}")
+            _schedule_wake_ack_mute(WAKE_ACK_GRACE_SECONDS, epoch=epoch, use_adb=use_adb)
 
     # Switch orb page FIRST (API ~tens of ms once minDwell=0). Wakeup/keyguard
     # each cost ~1s+ over adb and used to delay goto enough that users saw the
@@ -801,6 +1094,15 @@ def on_arbitration_won(
         force_front=True,
         ui_mode=eff_ui,
     )
+
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
+        _schedule_no_asr_hangup(
+            WAKE_NO_ASR_TIMEOUT_SECONDS,
+            epoch=epoch,
+            use_adb=use_adb,
+            api_base=api_base,
+            ui_mode=eff_ui,
+        )
 
     if use_adb:
         try:
@@ -1050,7 +1352,7 @@ def handle_query(
     asr_source: str = "official_asr",
     ui_mode: str | None = None,
 ) -> dict[str, Any] | None:
-    global _last_text, _last_at, _last_text_epoch, _device_speech_active, _query_in_flight_text
+    global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _query_in_flight_text
     text = text.strip().strip('"')
     if not text:
         return None
@@ -1080,13 +1382,16 @@ def handle_query(
                 )
                 return None
         _last_text, _last_at, _last_text_epoch = text, now, _wake_epoch
+        _asr_received_epoch = _wake_epoch
         _query_in_flight_text = text
 
+    _cancel_wake_ack_mute_timer()
+    _cancel_no_asr_timer()
     log(f"ASR final ({asr_source}, mode={eff_mode}, ui={eff_ui}, epoch={_wake_epoch}): {text}")
     t_final = time.perf_counter()
 
-    # Path B single-channel: device LocalAudioGate FIRST (on-box service call),
-    # host acquire_fast as backup, then chat immediately. ScrollText dismiss is async.
+    # Path B single-channel: ensure official NLP/Speak is muted immediately (may already be muted
+    # by post_wake_ack timer after short '我在'), then submit chat immediately.
     mute_active = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_hold != MUTE_HOLD_DISABLED:
         _device_local_mute(f"asr_final:{asr_source}")
@@ -1108,6 +1413,31 @@ def handle_query(
             daemon=True,
         ).start()
 
+    # Push explicit thinking/waiting feedback FIRST so the orb never stalls empty during 16-21s chat_wait.
+    wait_started_ms = int(time.time() * 1000)
+    think_snap = set_orb(
+        "thinking",
+        "思考中…",
+        api_base=api_base,
+        user_text=text,
+        turn_source=asr_source,
+        thinking_stage="waiting_agent",
+        thinking_detail="思考中…",
+        thinking_started_at_ms=wait_started_ms,
+    )
+    _ensure_orb_visible_for_thinking(
+        use_adb=use_adb,
+        asr_mode=eff_mode,
+        force_front=(eff_mode == ASR_MODE_OFFICIAL_INTERCEPT),
+        ui_mode=eff_ui,
+        snap=think_snap,
+        user_text=text,
+        thinking_stage="waiting_agent",
+        thinking_started_at_ms=wait_started_ms,
+    )
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_ui == UI_MODE_KIOSK_ACTIVITY:
+        _schedule_orb_front_reassert(0.4, asr_mode=eff_mode)
+
     tavern_launched = maybe_open_tavern(text)
     payload = f"{text}（已在电脑尝试启动 DSH 酒馆）" if tavern_launched else text
     chat_fut: Future = _CHAT_EXECUTOR.submit(
@@ -1118,19 +1448,6 @@ def handle_query(
         )
     )
     log(f"chat submitted after device+host mute text={text[:40]}")
-
-    # Switch UI to LaoAi orb (PhoneBox page or legacy shell), then set thinking state with final text.
-    show_orb(
-        use_adb=use_adb,
-        api_base=api_base,
-        asr_mode=eff_mode,
-        force_front=(eff_mode == ASR_MODE_OFFICIAL_INTERCEPT),
-        ui_mode=eff_ui,
-    )
-    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb and eff_ui == UI_MODE_KIOSK_ACTIVITY:
-        _schedule_orb_front_reassert(0.4, asr_mode=eff_mode)
-
-    set_orb("thinking", "", api_base=api_base, user_text=text, turn_source=asr_source)
     res: dict[str, Any] | None = None
     audio_url = ""
     try:
@@ -1151,7 +1468,7 @@ def handle_query(
             if use_adb:
                 _suppress_competing_playback()
                 try:
-                    get_mute_guard().release(reason="before_our_tts_audible")
+                    _release_mute_guard("before_our_tts_audible", force=True)
                 except Exception:
                     pass
                 _device_local_restore("before_our_tts_audible")
@@ -1159,7 +1476,7 @@ def handle_query(
             with _lock:
                 _device_speech_active = True
             started_ms = int(time.time() * 1000)
-            set_orb(
+            speak_snap = set_orb(
                 "speaking",
                 reply_text,
                 api_base=api_base,
@@ -1169,6 +1486,19 @@ def handle_query(
                 tts_started_at_ms=started_ms,
                 tts_duration_ms=audio_duration_ms,
             )
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                if isinstance(speak_snap, dict):
+                    _try_phonebox_push_orb_snapshot(speak_snap)
+                else:
+                    _try_phonebox_push_orb(
+                        "speaking",
+                        reply_text,
+                        payload,
+                        audio_spectrum_url=f"{audio_url}/spectrum" if audio_url.startswith("/api/audio/") else None,
+                        tts_active=True,
+                        tts_started_at_ms=started_ms,
+                        tts_duration_ms=audio_duration_ms,
+                    )
             play_tts_on_device(
                 audio_url,
                 use_adb=use_adb,
@@ -1183,7 +1513,7 @@ def handle_query(
                 _schedule_hangup(fallback_sec, use_adb=use_adb, api_base=api_base, force=True)
             return res
 
-        set_orb(
+        speak_snap = set_orb(
             "speaking",
             reply_text,
             api_base=api_base,
@@ -1192,22 +1522,26 @@ def handle_query(
             audio_url=audio_url or None,
             tts_duration_ms=audio_duration_ms,
         )
+        if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(speak_snap, dict):
+            _try_phonebox_push_orb_snapshot(speak_snap)
     except Exception as exc:
         err_msg = str(exc) or repr(exc)
         log(f"chat failed: {err_msg}")
-        set_orb("error", err_msg, api_base=api_base, user_text="")
+        err_snap = set_orb("error", err_msg, api_base=api_base, user_text="")
+        if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(err_snap, dict):
+            _try_phonebox_push_orb_snapshot(err_snap)
         res = {"handled": False, "error": err_msg, "user_text": text}
     finally:
         with _lock:
             if _query_in_flight_text == text:
                 _query_in_flight_text = ""
-        # Path B: keep mute through device TTS (STREAM_ALARM); remute/hangup handlers own release.
+        # Path B: unmute when no device TTS is pending (before_our_tts_audible / hangup own active TTS).
         if mute_active and not (
             eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
             and audio_url
             and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
         ):
-            get_mute_guard().release(reason="handle_query_done")
+            _release_mute_guard("handle_query_done", force=True)
 
     if schedule_hangup:
         _schedule_hangup(12.0, use_adb=use_adb, api_base=api_base, force=True)
@@ -1248,14 +1582,9 @@ def ensure_process_warm(
     try:
         log(f"ensure_process_warm ({reason}, ui={eff_ui})")
         if mode == ASR_MODE_OFFICIAL_INTERCEPT:
+            # Keep competing appops suppressed, but NEVER re-mute master_mute during idle
+            # force-stop recovery — otherwise the next wake hits already=True unpredictably.
             _suppress_competing_playback()
-            try:
-                guard = get_mute_guard()
-                acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
-                acquire_fn(reason=f"warm_{reason}")
-            except Exception as exc:
-                log(f"warm remute failed: {exc}")
-            _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
         adb(
             "shell",
             "am",
@@ -1370,26 +1699,53 @@ def process_logcat_line(
                 now_sc = time.time()
                 if now_sc - _last_scroll_suppress_at >= 3.0:
                     _last_scroll_suppress_at = now_sc
-                    kind = "ScrollText" if SCROLL_TEXT_RE.search(line) else "Speak"
-                    log(f"native {kind} observed -> device+host mute (rate-limited)")
-                    if use_adb:
-                        try:
-                            _device_local_mute(f"native_{kind.lower()}")
-                            guard = get_mute_guard()
-                            acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
-                            acquire_fn(reason=f"native_{kind.lower()}")
-                            _cancel_post_tts_unmute_timer()
-                        except Exception as exc:
-                            log(f"native {kind} remute failed: {exc}")
-                        if dispatch_async:
-                            threading.Thread(
-                                target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
-                                name="lx04-dismiss-scroll",
-                                daemon=True,
-                            ).start()
-                        else:
-                            _suppress_competing_playback()
-                            _dismiss_official_speech_ui(ui_mode=ui_mode)
+                    is_scroll = bool(SCROLL_TEXT_RE.search(line))
+                    kind = "ScrollText" if is_scroll else "Speak"
+                    with _lock:
+                        our_tts_playing = _device_speech_active
+                        asr_seen = _asr_received_epoch == _wake_epoch
+                        since_won = now_sc - _last_won
+                    if our_tts_playing:
+                        # Never master-mute while our own STREAM_ALARM TTS is playing; only suppress UI/appops.
+                        log(f"native {kind} during our TTS -> dismiss UI without master_mute")
+                        if use_adb:
+                            if dispatch_async:
+                                threading.Thread(
+                                    target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
+                                    name="lx04-dismiss-scroll",
+                                    daemon=True,
+                                ).start()
+                            else:
+                                _suppress_competing_playback()
+                                _dismiss_official_speech_ui(ui_mode=ui_mode)
+                    elif (
+                        not is_scroll
+                        and not asr_seen
+                        and get_wake_ack_mode() == WAKE_ACK_MODE_ALLOW_SHORT
+                        and since_won < WAKE_ACK_GRACE_SECONDS
+                    ):
+                        log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
+                    else:
+                        _cancel_wake_ack_mute_timer()
+                        log(f"native {kind} observed -> device+host mute (rate-limited)")
+                        if use_adb:
+                            try:
+                                _device_local_mute(f"native_{kind.lower()}")
+                                guard = get_mute_guard()
+                                acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+                                acquire_fn(reason=f"native_{kind.lower()}")
+                                _cancel_post_tts_unmute_timer()
+                            except Exception as exc:
+                                log(f"native {kind} remute failed: {exc}")
+                            if dispatch_async:
+                                threading.Thread(
+                                    target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),
+                                    name="lx04-dismiss-scroll",
+                                    daemon=True,
+                                ).start()
+                            else:
+                                _suppress_competing_playback()
+                                _dismiss_official_speech_ui(ui_mode=ui_mode)
 
         if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
             log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
@@ -1441,7 +1797,7 @@ def process_logcat_line(
 
 def main(argv: list[str] | None = None) -> int:
     global _last_won, API, PHONEBOX_API, PHONEBOX_ORB_PAGE, PHONEBOX_HOME_PAGE
-    global _active_asr_mode, _active_ui_mode
+    global _active_asr_mode, _active_ui_mode, _active_wake_ack_mode
     parser = argparse.ArgumentParser(description="LX04 mode2 wake bridge (Path A audiorecord / Path B official_intercept)")
     parser.add_argument("--api", default=API, help="lx04-onebot HTTP base URL (default: LX04_API, :8875)")
     parser.add_argument(
@@ -1469,7 +1825,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--phonebox-home-page",
         default=PHONEBOX_HOME_PAGE,
-        help="PhoneBox home page id/number for post-TTS return (default: 1)",
+        help="PhoneBox home page id/number for post-TTS return (default: home)",
     )
     parser.add_argument(
         "--mute-backend",
@@ -1482,6 +1838,12 @@ def main(argv: list[str] | None = None) -> int:
         default=get_mute_hold_mode(),
         choices=VALID_MUTE_HOLD_MODES,
         help="When to unmute in Path B: until_our_tts (default), until_tts_done, or disabled",
+    )
+    parser.add_argument(
+        "--wake-ack-mode",
+        default=get_wake_ack_mode(),
+        choices=VALID_WAKE_ACK_MODES,
+        help="Official short '我在' policy: allow_short (default, deterministic feedback then mute NLP) or suppress",
     )
     parser.add_argument(
         "--mute-watchdog",
@@ -1506,8 +1868,10 @@ def main(argv: list[str] | None = None) -> int:
     PHONEBOX_HOME_PAGE = args.phonebox_home_page.strip() or "home"
     asr_mode = normalize_asr_mode(args.asr_mode)
     ui_mode = normalize_ui_mode(args.ui_mode)
+    wake_ack_mode = normalize_wake_ack_mode(args.wake_ack_mode)
     _active_asr_mode = asr_mode
     _active_ui_mode = ui_mode
+    _active_wake_ack_mode = wake_ack_mode
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
@@ -1547,10 +1911,18 @@ def main(argv: list[str] | None = None) -> int:
 
     log(
         f"wake bridge start serial={SERIAL} api={API} phonebox={PHONEBOX_API} "
-        f"asr_mode={asr_mode} ui_mode={ui_mode} mute_backend={mute_backend} "
-        f"mute_hold={mute_hold_mode} watchdog={args.mute_watchdog:.0f}s"
+        f"asr_mode={asr_mode} ui_mode={ui_mode} wake_ack={wake_ack_mode} "
+        f"mute_backend={mute_backend} mute_hold={mute_hold_mode} "
+        f"post_tts_cooldown={POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS:.1f}s "
+        f"watchdog={args.mute_watchdog:.0f}s"
     )
     assert_takeover_ops()
+    if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and wake_ack_mode == WAKE_ACK_MODE_ALLOW_SHORT:
+        try:
+            _release_mute_guard("bridge_start_clean", force=True)
+            _device_local_restore("bridge_start_clean")
+        except Exception as exc:
+            log(f"bridge_start_clean unmute failed: {exc}")
     prewarm_orb(asr_mode=asr_mode, ui_mode=ui_mode)
     try:
         adb("logcat", "-c")
@@ -1586,9 +1958,11 @@ def main(argv: list[str] | None = None) -> int:
         _cancel_hangup_timer()
         _cancel_reassert_timer()
         _cancel_post_tts_unmute_timer()
+        _cancel_wake_ack_mute_timer()
+        _cancel_no_asr_timer()
         _cancel_warm_timer()
         if _mute_guard is not None:
-            _mute_guard.release(reason="bridge_exit")
+            _release_mute_guard("bridge_exit", force=True)
         proc.kill()
     return 0
 

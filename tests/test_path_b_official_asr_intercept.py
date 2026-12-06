@@ -325,8 +325,8 @@ def test_path_b_feature_switch_and_end_to_end_handle_query(
         )
         assert delayed is None
 
-        # Path B single-channel keeps master_mute held through STREAM_ALARM TTS (bumps watchdog before play)
-        assert mute_events == ["acquire_fast:asr_final:mico_cap", "bump:before_our_tts_play"]
+        # Path B unmutes before our STREAM_ALARM TTS (dff26dd: LX04 master_mute silences ALARM too)
+        assert mute_events == ["acquire_fast:asr_final:mico_cap", "release:before_our_tts_audible"]
 
         # Verify orb returned to front AND ACTION_PLAY_TTS sent with audio_url and skip_wake_speech
         joined = [" ".join(c) for c in adb_calls]

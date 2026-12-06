@@ -296,6 +296,11 @@ class PreviewRuntime:
         self._tts_seq: int = 0
         self._tts_started_at_ms: int = 0
         self._tts_duration_ms: int = 0
+        self._thinking_text: str = ""
+        self._thinking_stage: str = ""
+        self._thinking_detail: str = ""
+        self._thinking_started_at_ms: int = 0
+        self._state_seq: int = 0
         self._spectrum_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._last_connection_check: dict[str, Any] = {
             "ok": None,
@@ -782,17 +787,27 @@ class PreviewRuntime:
         tts_started_at_ms: int | None = None,
         tts_duration_ms: int | None = None,
         tts_done: bool = False,
+        thinking_text: str | None = None,
+        thinking_append: bool = False,
+        thinking_stage: str | None = None,
+        thinking_detail: str | None = None,
+        thinking_started_at_ms: int | None = None,
     ) -> dict[str, Any]:
         state = OrbDisplayState(state_name)
         now_ms = int(time.time() * 1000)
         with self._lock:
             prev_state = self._orb_state
             self._orb_state = state
+            self._state_seq += 1
             if clear_captions:
                 self._caption_user = ""
                 self._caption_ai = ""
                 self._subtitle = ""
                 self._last_turn_source = ""
+                self._thinking_text = ""
+                self._thinking_stage = ""
+                self._thinking_detail = ""
+                self._thinking_started_at_ms = 0
             if state == OrbDisplayState.LISTENING and user_text is None:
                 # Fresh listening session must never show stale user_text from earlier turns.
                 self._caption_user = ""
@@ -802,26 +817,52 @@ class PreviewRuntime:
                 self._caption_user = ""
                 if turn_source is None:
                     self._last_turn_source = ""
+            user_changed = user_text is not None and user_text != self._caption_user
             if user_text is not None:
                 self._caption_user = user_text
             if subtitle is not None:
                 self._subtitle = subtitle
                 # Waiting/thinking: subtitle may be status text; never mirror user ASR onto AI line.
                 if state == OrbDisplayState.THINKING:
-                    # Keep AI caption empty until a real reply arrives (speaking/idle with reply).
-                    if user_text is not None and subtitle.strip() == str(user_text).strip():
-                        self._caption_ai = ""
-                    elif subtitle.strip() in {"", "思考中", "思考中…", "正在思考"}:
-                        self._caption_ai = ""
-                    else:
-                        # Non-reply status strings stay off the AI dialog line.
-                        self._caption_ai = ""
+                    self._caption_ai = ""
+                    if thinking_detail is None:
+                        cleaned_sub = subtitle.strip()
+                        if cleaned_sub and (user_text is None or cleaned_sub != str(user_text).strip()):
+                            self._thinking_detail = cleaned_sub
                 else:
                     self._caption_ai = subtitle
             if turn_source is not None:
                 self._last_turn_source = turn_source
             if isinstance(audio_url, str) and audio_url.strip():
                 self._last_audio_url = audio_url.strip()
+
+            if state == OrbDisplayState.THINKING:
+                if thinking_started_at_ms is not None and thinking_started_at_ms > 0:
+                    self._thinking_started_at_ms = int(thinking_started_at_ms)
+                elif prev_state != OrbDisplayState.THINKING or self._thinking_started_at_ms <= 0:
+                    self._thinking_started_at_ms = now_ms
+                if (prev_state != OrbDisplayState.THINKING or user_changed) and thinking_text is None:
+                    self._thinking_text = ""
+                if thinking_text is not None:
+                    if thinking_append and self._thinking_text:
+                        sep = "\n" if (not self._thinking_text.endswith("\n") and not thinking_text.startswith("\n")) else ""
+                        merged = self._thinking_text + sep + thinking_text
+                        self._thinking_text = merged[-2400:]
+                    else:
+                        self._thinking_text = thinking_text[-2400:]
+                if thinking_stage is not None:
+                    self._thinking_stage = thinking_stage.strip()
+                elif not self._thinking_stage:
+                    self._thinking_stage = "thinking_stream" if self._thinking_text else "waiting_agent"
+                if thinking_detail is not None:
+                    self._thinking_detail = thinking_detail.strip()
+                elif not self._thinking_detail:
+                    self._thinking_detail = "思考中…"
+            else:
+                self._thinking_text = ""
+                self._thinking_stage = ""
+                self._thinking_detail = ""
+                self._thinking_started_at_ms = 0
 
             if state == OrbDisplayState.SPEAKING and not tts_done:
                 self._tts_active = True
@@ -843,11 +884,60 @@ class PreviewRuntime:
                     self._tts_started_at_ms = 0
         return self.get_orb_snapshot()
 
+    def push_thinking_update(
+        self,
+        text: str = "",
+        *,
+        append: bool = True,
+        stage: str = "",
+        detail: str = "",
+        started_at_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Stream live model/backend thinking content or stage progress onto the waiting orb."""
+        now_ms = int(time.time() * 1000)
+        cleaned = (text or "").strip()
+        with self._lock:
+            if self._orb_state == OrbDisplayState.SPEAKING:
+                # Never overwrite active TTS speaking screen with late thinking frames.
+                return self.get_orb_snapshot()
+            prev = self._orb_state
+            self._orb_state = OrbDisplayState.THINKING
+            self._state_seq += 1
+            self._caption_ai = ""
+            if started_at_ms is not None and started_at_ms > 0:
+                self._thinking_started_at_ms = int(started_at_ms)
+            elif prev != OrbDisplayState.THINKING or self._thinking_started_at_ms <= 0:
+                self._thinking_started_at_ms = now_ms
+            if cleaned:
+                if append and self._thinking_text:
+                    sep = "\n" if not self._thinking_text.endswith("\n") else ""
+                    self._thinking_text = (self._thinking_text + sep + cleaned)[-2400:]
+                else:
+                    self._thinking_text = cleaned[-2400:]
+            if stage.strip():
+                self._thinking_stage = stage.strip()
+            elif cleaned:
+                self._thinking_stage = "thinking_stream"
+            elif not self._thinking_stage:
+                self._thinking_stage = "waiting_agent"
+            if detail.strip():
+                self._thinking_detail = detail.strip()
+                self._subtitle = detail.strip()
+            elif not self._thinking_detail:
+                self._thinking_detail = "思考中…"
+                self._subtitle = "思考中…"
+        return self.get_orb_snapshot()
+
     def mark_tts_done(self, *, audio_url: str | None = None, reason: str = "tts_done") -> dict[str, Any]:
         """Record that device/client TTS playback completed and transition orb cleanly to idle."""
         with self._lock:
             self._tts_active = False
             self._tts_started_at_ms = 0
+            self._thinking_text = ""
+            self._thinking_stage = ""
+            self._thinking_detail = ""
+            self._thinking_started_at_ms = 0
+            self._state_seq += 1
             if self._orb_state == OrbDisplayState.SPEAKING:
                 self._orb_state = OrbDisplayState.IDLE
             if audio_url:
@@ -919,6 +1009,11 @@ class PreviewRuntime:
                 "tts_seq": self._tts_seq,
                 "tts_started_at_ms": self._tts_started_at_ms,
                 "tts_duration_ms": self._tts_duration_ms,
+                "thinking_text": self._thinking_text,
+                "thinking_stage": self._thinking_stage,
+                "thinking_detail": self._thinking_detail,
+                "thinking_started_at_ms": self._thinking_started_at_ms,
+                "state_seq": self._state_seq,
                 "conversation_mode": self.config.conversation.mode,
                 "wake_source": self.config.pipeline.wake_source,
                 "onebot_mode": self.config.onebot.mode,
@@ -974,52 +1069,110 @@ class PreviewRuntime:
         tts_cfg = cfg.tts
         if play_on_host_speaker is not None:
             tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
+        host_will_speak = bool(tts_cfg.play_audio)
+        turn_started_ms = int(time.time() * 1000)
 
         def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
             with self._lock:
+                self._state_seq += 1
+                if p_state == PipelineState.ARBITRATION_WON and not host_will_speak:
+                    # Caller (/api/chat with play_on_host_speaker=False) already has final text;
+                    # stay in thinking instead of flashing back to listening.
+                    self._orb_state = OrbDisplayState.THINKING
+                    self._caption_ai = ""
+                    self._subtitle = "思考中…"
+                    self._thinking_stage = "waiting_agent"
+                    self._thinking_detail = "思考中…"
+                    if self._thinking_started_at_ms <= 0:
+                        self._thinking_started_at_ms = turn_started_ms
+                    return
+                if p_state == PipelineState.WAITING_AGENT:
+                    self._orb_state = OrbDisplayState.THINKING
+                    self._caption_ai = ""
+                    self._subtitle = "思考中…"
+                    self._thinking_stage = "waiting_agent"
+                    self._thinking_detail = "思考中…"
+                    if self._thinking_started_at_ms <= 0:
+                        self._thinking_started_at_ms = turn_started_ms
+                    return
+                if p_state == PipelineState.SPEAKING and not host_will_speak:
+                    # Host is only synthesizing WAV before device MediaPlayer starts.
+                    # Stay in thinking(synthesizing) so Custom HTML NEVER sees a false
+                    # speaking -> idle transition that prematurely fires goHome().
+                    self._orb_state = OrbDisplayState.THINKING
+                    self._caption_ai = ""
+                    self._subtitle = "已收到回复，正在合成语音…"
+                    self._thinking_stage = "synthesizing"
+                    self._thinking_detail = "已收到回复，正在合成语音…"
+                    if self._thinking_started_at_ms <= 0:
+                        self._thinking_started_at_ms = turn_started_ms
+                    return
                 self._orb_state = o_state
-                if sub:
+                if o_state != OrbDisplayState.THINKING:
+                    self._thinking_stage = ""
+                    self._thinking_detail = ""
+                    self._thinking_started_at_ms = 0
+                if sub and o_state != OrbDisplayState.THINKING:
                     self._subtitle = sub
                     self._caption_ai = sub
+
+        def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
+            self.push_thinking_update(chunk, append=True, stage=stage, detail="思考中…")
 
         with self._lock:
             self._caption_user = cleaned
             self._last_turn_source = ""
+            if not host_will_speak:
+                self._orb_state = OrbDisplayState.THINKING
+                self._caption_ai = ""
+                self._subtitle = "思考中…"
+                self._thinking_text = ""
+                self._thinking_stage = "waiting_agent"
+                self._thinking_detail = "思考中…"
+                if self._thinking_started_at_ms <= 0:
+                    self._thinking_started_at_ms = turn_started_ms
+                self._state_seq += 1
 
         with self._turn_lock:
             if cfg.onebot.mode == "reverse_ws":
                 async def _execute_persistent() -> TurnRecord | None:
                     gateway = await self._get_persistent_reverse_ws_async(cfg)
-                    prev_connects = gateway.connect_count
-                    await gateway.ensure_connected()
-                    # Give AstrBot/aiocqhttp a short beat to register a brand-new WS session.
-                    if gateway.connect_count != prev_connects:
-                        await asyncio.sleep(0.15)
-                    tts = create_tts_provider(tts_cfg)
-                    bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
-                    pipeline = TurnBasedPipeline(
-                        pipeline_config=cfg.pipeline,
-                        onebot_config=cfg.onebot,
-                        gateway=gateway,
-                        tts=tts,
-                        bridge=bridge,
-                        bridge_config=cfg.daily_management_bridge,
-                        conversation_config=cfg.conversation,
-                        on_state_change=_on_state,
-                    )
-                    if simulate_arbitration_lost:
-                        await pipeline.handle_event(
-                            DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
+                    gateway.set_thinking_callback(_on_thinking)
+                    try:
+                        prev_connects = gateway.connect_count
+                        await gateway.ensure_connected()
+                        # Give AstrBot/aiocqhttp a short beat to register a brand-new WS session.
+                        if gateway.connect_count != prev_connects:
+                            await asyncio.sleep(0.15)
+                        tts = create_tts_provider(tts_cfg)
+                        bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
+                        pipeline = TurnBasedPipeline(
+                            pipeline_config=cfg.pipeline,
+                            onebot_config=cfg.onebot,
+                            gateway=gateway,
+                            tts=tts,
+                            bridge=bridge,
+                            bridge_config=cfg.daily_management_bridge,
+                            conversation_config=cfg.conversation,
+                            on_state_change=_on_state,
                         )
-                        return await pipeline.handle_event(
-                            DeviceEvent(DeviceEventType.ASR_FINAL, cfg.device.device_id, text=cleaned)
-                        )
-                    return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
+                        if simulate_arbitration_lost:
+                            await pipeline.handle_event(
+                                DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
+                            )
+                            return await pipeline.handle_event(
+                                DeviceEvent(DeviceEventType.ASR_FINAL, cfg.device.device_id, text=cleaned)
+                            )
+                        return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
+                    finally:
+                        gateway.set_thinking_callback(None)
 
                 record = self._run_on_ws_loop(_execute_persistent())
             else:
                 async def _execute() -> TurnRecord | None:
                     gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
+                    if hasattr(gateway, "set_thinking_callback"):
+                        gateway.set_thinking_callback(_on_thinking)  # type: ignore[attr-defined]
                     tts = create_tts_provider(tts_cfg)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
@@ -1043,6 +1196,8 @@ class PreviewRuntime:
                             )
                         return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
                     finally:
+                        if hasattr(gateway, "set_thinking_callback"):
+                            gateway.set_thinking_callback(None)  # type: ignore[attr-defined]
                         await gateway.stop()
 
                 record = asyncio.run(_execute())
@@ -1373,7 +1528,7 @@ class PreviewRuntime:
         *,
         request_host: str | None = None,
         public_base_url: str | None = None,
-        use_url_widget: bool = True,
+        use_url_widget: bool = False,
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
@@ -1443,7 +1598,7 @@ class PreviewRuntime:
         icon: str | None = None,
         home_page: str | None = None,
         idle_return_seconds: int | None = None,
-        use_url_widget: bool = True,
+        use_url_widget: bool = False,
         include_admin_page: bool = True,
     ) -> dict[str, Any]:
         pb = self.config.phonebox

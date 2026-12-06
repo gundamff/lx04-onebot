@@ -202,8 +202,8 @@ agent_url = "http://127.0.0.1:8765"
 orb_page_id = "laoai-orb"
 orb_page_title = "老爱表情球"
 orb_page_icon = "⚪"
-home_page = "1"
-idle_return_seconds = 15
+home_page = "home"
+idle_return_seconds = 120
 # 可选：供音箱 PhoneBox 页面访问本仓的局域网地址（例如 http://192.168.31.161:8875；留空自动按请求 Host 推导）
 public_base_url = ""
 

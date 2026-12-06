@@ -29,6 +29,7 @@ from lx04_onebot.onebot.protocol import (
     build_reverse_ws_headers,
     extract_plain_text,
     parse_api_request,
+    split_thinking_and_reply,
 )
 from lx04_onebot.onebot.stdlib_ws import connect_stdlib_ws
 
@@ -70,10 +71,12 @@ class OneBotReverseWSClient(AgentGateway):
         *,
         transport_factory: TransportFactory | None = None,
         on_unsolicited_reply: Callable[[AgentReply], Awaitable[None]] | None = None,
+        on_thinking: Callable[[str, str], Awaitable[None] | None] | None = None,
     ) -> None:
         self._config = config
         self._transport_factory = transport_factory or _default_websockets_connect
         self._on_unsolicited_reply = on_unsolicited_reply
+        self._on_thinking = on_thinking
 
         self._ws: WebSocketTransport | None = None
         self._recv_task: asyncio.Task[None] | None = None
@@ -333,18 +336,58 @@ class OneBotReverseWSClient(AgentGateway):
                     detail = str(exc) or exc.__class__.__name__
                     logger.warning("Failed handling OneBot API action %s: %s", req.action, detail)
 
+    def set_thinking_callback(
+        self,
+        callback: Callable[[str, str], Awaitable[None] | None] | None,
+    ) -> None:
+        """Attach or clear a live thinking-stream callback (text, stage)."""
+        self._on_thinking = callback
+
+    async def _emit_thinking(self, text: str, stage: str = "thinking_stream") -> None:
+        cleaned = (text or "").strip()
+        if not cleaned or self._on_thinking is None:
+            return
+        try:
+            res = self._on_thinking(cleaned, stage)
+            if res is not None and hasattr(res, "__await__"):
+                await res
+        except Exception as exc:
+            logger.debug("OneBot thinking callback error: %s", exc)
+
     async def _handle_api_request(self, req: OneBotApiRequest) -> None:
+        if req.action in {"lx04_thinking", "send_thinking", "set_thinking"}:
+            thought = (
+                str(req.params.get("text") or "")
+                or str(req.params.get("delta") or "")
+                or extract_plain_text(req.params.get("message", ""))
+            ).strip()
+            stage = str(req.params.get("stage") or "thinking_stream").strip() or "thinking_stream"
+            await self._send_json(build_api_response({"ok": True}, echo=req.echo))
+            if thought:
+                await self._emit_thinking(thought, stage)
+            return
+
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:
-            reply_text = extract_plain_text(req.params.get("message", ""))
+            raw_text = extract_plain_text(req.params.get("message", ""))
             msg_id = self._next_reply_id()
             await self._send_json(
                 build_api_response({"message_id": msg_id}, echo=req.echo)
             )
+            is_thinking_only = bool(req.params.get("lx04_thinking") or req.params.get("is_thinking"))
+            thought_text, reply_text = split_thinking_and_reply(raw_text)
+            if is_thinking_only or (thought_text and not reply_text):
+                await self._emit_thinking(thought_text or raw_text, "thinking_stream")
+                return
+            if thought_text:
+                await self._emit_thinking(thought_text, "thinking_stream")
+            meta: dict[str, Any] = {"action": req.action}
+            if thought_text:
+                meta["thinking"] = thought_text
             reply = AgentReply(
                 text=reply_text,
                 source="onebot",
                 message_id=str(msg_id),
-                metadata={"action": req.action},
+                metadata=meta,
             )
             if self._pending_reply and not self._pending_reply.done():
                 self._pending_reply.set_result(reply)

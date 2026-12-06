@@ -585,11 +585,34 @@ class AudioServiceMuteGuard:
                 self._arm_watchdog_locked()
                 self._log(f"watchdog re-armed ({reason}) for {self.watchdog_seconds:.0f}s")
 
-    def release(self, *, reason: str = "tts_done") -> bool:
-        """Restore main playback mute to its pre-acquire snapshot (idempotent)."""
+    def release(self, *, reason: str = "tts_done", force: bool = False) -> bool:
+        """Restore main playback mute to its pre-acquire snapshot (idempotent).
+
+        When force=True and the host guard is inactive, probes isMasterMute and
+        clears any sticky device-side master_mute (e.g. set by LocalAudioGate).
+        """
         with self._lock:
             self._cancel_watchdog_locked()
             if not self._active:
+                if not force or self.backend == "disabled":
+                    return False
+                if self.backend in {"auto", "master_mute"}:
+                    ok_q, val_q, _ = self._service_call([str(self.tx_is_master_mute)])
+                    if ok_q and val_q is False:
+                        return True
+                    ok, detail = self._call_set_master_mute(False)
+                    self._log(
+                        f"force-cleared master_mute (guard inactive) reason={reason} "
+                        f"ok={ok} detail={detail[:120]}"
+                    )
+                    return ok
+                if self.backend == "stream_music_mute":
+                    ok, detail = self._call_adjust_stream_music_mute(False)
+                    self._log(
+                        f"force-cleared stream_music_mute (guard inactive) reason={reason} "
+                        f"ok={ok} detail={detail[:120]}"
+                    )
+                    return ok
                 return False
 
             backend_used = self._active_backend

@@ -163,7 +163,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/phonebox/page-json":
             override_base = (query.get("base_url") or [""])[0].strip() or None
-            use_url = (query.get("use_url_widget") or ["1"])[0].strip().lower() not in {"0", "false", "no"}
+            use_url = (query.get("use_url_widget") or ["0"])[0].strip().lower() in {"1", "true", "yes"}
             self._send_json(
                 HTTPStatus.OK,
                 rt.get_phonebox_page_bundle(
@@ -281,6 +281,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 tts_started = body.get("tts_started_at_ms")
                 tts_duration = body.get("tts_duration_ms")
                 tts_done = bool(body.get("tts_done", False))
+                thinking_text = body.get("thinking_text")
+                thinking_append = bool(body.get("thinking_append", False))
+                thinking_stage = body.get("thinking_stage")
+                thinking_detail = body.get("thinking_detail")
+                thinking_started = body.get("thinking_started_at_ms")
                 snap = rt.set_preview_orb_state(
                     state,
                     subtitle=subtitle if isinstance(subtitle, str) else None,
@@ -291,6 +296,29 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     tts_started_at_ms=int(tts_started) if isinstance(tts_started, (int, float)) else None,
                     tts_duration_ms=int(tts_duration) if isinstance(tts_duration, (int, float)) else None,
                     tts_done=tts_done,
+                    thinking_text=thinking_text if isinstance(thinking_text, str) else None,
+                    thinking_append=thinking_append,
+                    thinking_stage=thinking_stage if isinstance(thinking_stage, str) else None,
+                    thinking_detail=thinking_detail if isinstance(thinking_detail, str) else None,
+                    thinking_started_at_ms=(
+                        int(thinking_started) if isinstance(thinking_started, (int, float)) else None
+                    ),
+                )
+                self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path == "/api/orb/thinking":
+                text = str(body.get("text", "") or body.get("thinking_text", "") or "")
+                append = bool(body.get("append", True))
+                stage = str(body.get("stage", "") or body.get("thinking_stage", "") or "")
+                detail = str(body.get("detail", "") or body.get("thinking_detail", "") or "")
+                started = body.get("started_at_ms") or body.get("thinking_started_at_ms")
+                snap = rt.push_thinking_update(
+                    text,
+                    append=append,
+                    stage=stage,
+                    detail=detail,
+                    started_at_ms=int(started) if isinstance(started, (int, float)) else None,
                 )
                 self._send_json(HTTPStatus.OK, snap)
                 return
@@ -325,7 +353,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         if isinstance(body.get("idle_return_seconds"), (int, float))
                         else None
                     ),
-                    use_url_widget=bool(body.get("use_url_widget", True)),
+                    use_url_widget=bool(body.get("use_url_widget", False)),
                     include_admin_page=bool(body.get("include_admin_page", True)),
                 )
                 self._send_json(HTTPStatus.OK, res)

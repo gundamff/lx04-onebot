@@ -10,6 +10,22 @@ from typing import Any
 from lx04_onebot.config import OneBotConfig
 
 _CQ_TAG_RE = re.compile(r"\[CQ:[^\]]+\]")
+_THINK_BLOCK_RE = re.compile(r"<(?:think|thinking)\b[^>]*>(.*?)</(?:think|thinking)>", re.I | re.S)
+
+
+def split_thinking_and_reply(raw_text: str) -> tuple[str, str]:
+    """Extract optional <think>/<thinking> blocks from a model/OneBot message.
+
+    Returns (thinking_text, final_reply_text) so reasoning content can scroll on
+    the orb waiting UI without ever being read aloud by TTS.
+    """
+    if not raw_text:
+        return "", ""
+    thought_parts = [m.group(1).strip() for m in _THINK_BLOCK_RE.finditer(raw_text) if m.group(1).strip()]
+    if not thought_parts:
+        return "", raw_text.strip()
+    cleaned_reply = _THINK_BLOCK_RE.sub("", raw_text).strip()
+    return "\n".join(thought_parts), cleaned_reply
 
 
 @dataclass(frozen=True)

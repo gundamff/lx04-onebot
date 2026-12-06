@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from lx04_onebot import __version__
@@ -23,6 +25,7 @@ from lx04_onebot.onebot.protocol import (
     build_message_event,
     extract_plain_text,
     parse_api_request,
+    split_thinking_and_reply,
 )
 from lx04_onebot.onebot.stdlib_ws import StdlibWebSocketConnection, StdlibWebSocketServer
 
@@ -32,8 +35,14 @@ logger = logging.getLogger(__name__)
 class OneBotForwardWSServer(AgentGateway):
     """OneBot v11 Forward WebSocket server accepting bot framework connections."""
 
-    def __init__(self, config: OneBotConfig) -> None:
+    def __init__(
+        self,
+        config: OneBotConfig,
+        *,
+        on_thinking: Callable[[str, str], Awaitable[None] | None] | None = None,
+    ) -> None:
         self._config = config
+        self._on_thinking = on_thinking
         self._server: StdlibWebSocketServer | None = None
         self._clients: set[StdlibWebSocketConnection] = set()
         self._ask_lock = asyncio.Lock()
@@ -116,23 +125,64 @@ class OneBotForwardWSServer(AgentGateway):
             self._clients.discard(conn)
             await conn.close()
 
+    def set_thinking_callback(
+        self,
+        callback: Callable[[str, str], Awaitable[None] | None] | None,
+    ) -> None:
+        self._on_thinking = callback
+
+    async def _emit_thinking(self, text: str, stage: str = "thinking_stream") -> None:
+        cleaned = (text or "").strip()
+        if not cleaned or self._on_thinking is None:
+            return
+        try:
+            res = self._on_thinking(cleaned, stage)
+            if res is not None and hasattr(res, "__await__"):
+                await res
+        except Exception as exc:
+            logger.debug("OneBot forward_ws thinking callback error: %s", exc)
+
     async def _handle_api_request(
         self,
         conn: StdlibWebSocketConnection,
         req: OneBotApiRequest,
     ) -> None:
+        if req.action in {"lx04_thinking", "send_thinking", "set_thinking"}:
+            thought = (
+                str(req.params.get("text") or "")
+                or str(req.params.get("delta") or "")
+                or extract_plain_text(req.params.get("message", ""))
+            ).strip()
+            stage = str(req.params.get("stage") or "thinking_stream").strip() or "thinking_stream"
+            await conn.send(
+                json.dumps(build_api_response({"ok": True}, echo=req.echo), ensure_ascii=False)
+            )
+            if thought:
+                await self._emit_thinking(thought, stage)
+            return
+
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:
-            reply_text = extract_plain_text(req.params.get("message", ""))
+            raw_text = extract_plain_text(req.params.get("message", ""))
             self._reply_seq += 1
             msg_id = self._reply_seq
             await conn.send(
                 json.dumps(build_api_response({"message_id": msg_id}, echo=req.echo), ensure_ascii=False)
             )
+            is_thinking_only = bool(req.params.get("lx04_thinking") or req.params.get("is_thinking"))
+            thought_text, reply_text = split_thinking_and_reply(raw_text)
+            if is_thinking_only or (thought_text and not reply_text):
+                await self._emit_thinking(thought_text or raw_text, "thinking_stream")
+                return
+            if thought_text:
+                await self._emit_thinking(thought_text, "thinking_stream")
+            meta: dict[str, Any] = {"action": req.action}
+            if thought_text:
+                meta["thinking"] = thought_text
             reply = AgentReply(
                 text=reply_text,
                 source="onebot-forward-ws",
                 message_id=str(msg_id),
-                metadata={"action": req.action},
+                metadata=meta,
             )
             if self._pending_reply and not self._pending_reply.done():
                 self._pending_reply.set_result(reply)

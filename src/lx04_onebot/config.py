@@ -292,8 +292,8 @@ class PhoneBoxConfig:
     orb_page_id: str = "laoai-orb"
     orb_page_title: str = "老爱表情球"
     orb_page_icon: str = "⚪"
-    home_page: str = "1"
-    idle_return_seconds: int = 15
+    home_page: str = "home"
+    idle_return_seconds: int = 120
     public_base_url: str = ""
 
 

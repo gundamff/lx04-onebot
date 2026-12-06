@@ -42,18 +42,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--page-id", default="laoai-orb", help="PhoneBox page id for the orb (default: laoai-orb)")
     parser.add_argument("--title", default="老爱表情球", help="PhoneBox page title")
-    parser.add_argument("--home-page", default="1", help="PhoneBox home page id/number (default: 1)")
-    parser.add_argument("--idle-sec", type=int, default=15, help="PhoneBox idle return seconds (default: 15)")
+    parser.add_argument("--home-page", default="home", help="PhoneBox home page id/number (default: home)")
+    parser.add_argument(
+        "--idle-sec",
+        type=int,
+        default=120,
+        help="PhoneBox idle return safety timeout seconds (default: 120; must exceed chat wait + TTS)",
+    )
     parser.add_argument(
         "--custom-html-only",
         action="store_true",
-        help="Use inline sandboxed Custom HTML instead of Web Page Address URL option",
+        help="Use inline sandboxed Custom HTML (default for LX04 stability; kept for CLI compatibility)",
+    )
+    parser.add_argument(
+        "--use-url-widget",
+        action="store_true",
+        help="Opt in to PhoneBox Web Page Address URL widget instead of custom-html-only",
     )
     parser.add_argument("--probe", action="store_true", help="Probe PhoneBox agent status and exit")
     parser.add_argument("--install", action="store_true", help="Install/update orb page via PUT /api/settings")
     parser.add_argument("--goto", default="", help="Switch PhoneBox active page via POST /api/goto/<page>?countdown=0")
     parser.add_argument("--export-json", default="", help="Write importable PhoneBox pages bundle JSON to PATH")
     args = parser.parse_args(argv)
+    use_url_widget = bool(args.use_url_widget and not args.custom_html_only)
 
     if args.export_json:
         bundle = build_exportable_pages_bundle(
@@ -62,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
             title=args.title,
             home_page=args.home_page,
             idle_return_seconds=args.idle_sec,
-            use_url_widget=not args.custom_html_only,
+            use_url_widget=use_url_widget,
         )
         out = Path(args.export_json)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
             title=args.title,
             home_page=args.home_page,
             idle_return_seconds=args.idle_sec,
-            use_url_widget=not args.custom_html_only,
+            use_url_widget=use_url_widget,
         )
         print(json.dumps(res.__dict__, ensure_ascii=False, indent=2))
         if not res.ok:

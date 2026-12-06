@@ -46,58 +46,149 @@ def _clean_base_url(raw: str, fallback: str) -> str:
 def build_custom_html_orb_snippet(
     lx04_base_url: str,
     *,
-    home_page: str = "1",
-    idle_return_seconds: int = 15,
+    home_page: str = "home",
+    idle_return_seconds: int = 120,
 ) -> str:
-    """Build a lightweight sandboxed Custom HTML snippet for PhoneBox's `html` widget.
+    """Build a compact 4-inch landscape Custom HTML orb snippet for PhoneBox's `html` widget.
 
-    Works when a user pastes this into a PhoneBox Custom HTML widget without setting
-    `options.url` (or as fallback). Display & tap only — zero mute/ASR/TTS logic here.
+    Display & tap only — zero mute/ASR/TTS logic here.
+    Features:
+    - Large centered living orb (~68-72% vertical space) with compact bottom dock (~26-30%)
+      so long captions / waiting feedback never squeeze the orb small.
+    - Symmetrical dual-side acoustic wave wings strictly bound to real 5-band PCM WAV
+      spectrum frames (/api/audio/<name>/spectrum); strictly quiet when silent.
+    - Explicit waiting/thinking feedback: orbiting thinking ring, stage label, elapsed
+      seconds, progress rail, and live auto-scrolling thinking stream when backend supplies it.
+    - Safe goHome() guard: cancels return timer on any active state and re-checks idle.
     """
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
-    home_js = json.dumps((home_page or "1").strip() or "1")
-    idle_ms = max(3000, int(idle_return_seconds) * 1000) if idle_return_seconds > 0 else 15000
+    home_js = json.dumps((home_page or "home").strip() or "home")
+    idle_ms = max(3000, int(idle_return_seconds) * 1000) if idle_return_seconds > 0 else 120000
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }}
-  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 14px 36px 22px; }}
-  .stage {{ position: relative; width: 100%; flex: 0 0 46%; display: flex; align-items: center; justify-content: center; }}
-  .orb {{ position: relative; width: 148px; height: 148px; border-radius: 50%; background: #fff; box-shadow: 0 0 28px rgba(255,255,255,0.12); animation: breathe 3.2s ease-in-out infinite; cursor: pointer; }}
-  .wrap.st-listening .orb {{ box-shadow: 0 0 0 3px rgba(74,222,128,.45), 0 0 32px rgba(74,222,128,.24); animation: pulse 1.3s ease-in-out infinite; }}
-  .wrap.st-thinking .orb {{ animation: floaty 2s ease-in-out infinite; }}
-  .wrap.st-speaking .orb {{ box-shadow: 0 0 0 2px rgba(74,222,128,.35), 0 0 30px rgba(74,222,128,.2); animation: bob .58s ease-in-out infinite; }}
-  .eye {{ position: absolute; top: 34%; width: 11%; height: 22%; border-radius: 999px; background: #0a0a0c; animation: blink 4.2s ease-in-out infinite; transition: all .18s ease; }}
-  .eye.l {{ left: 31%; }} .eye.r {{ right: 31%; }}
-  .wrap.st-listening .eye {{ top: 30%; height: 27%; }}
-  .wrap.st-thinking .eye {{ top: 35%; height: 15%; animation: gaze 2.2s ease-in-out infinite; }}
-  .wrap.st-speaking .eye {{ top: 33%; height: 21%; animation: speakEye .58s ease-in-out infinite; }}
-  .wave {{ position: absolute; left: 4px; top: 50%; transform: translateY(-50%); height: 104px; display: flex; align-items: flex-end; }}
-  .bar {{ width: 6px; height: 100%; border-radius: 999px; background: #4ade80; margin-right: 6px; transform-origin: center bottom; transform: scaleY(0.06); opacity: 0.3; transition: transform 60ms linear, opacity 100ms ease; }}
-  .caps {{ width: 100%; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; overflow: hidden; margin-top: 6px; }}
-  .q {{ flex: 0 0 auto; max-width: 100%; font-size: 14px; color: #6dff9a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .35s ease, max-height .35s ease; max-height: 24px; margin-bottom: 4px; }}
-  .q.collapsed {{ opacity: 0; max-height: 0; margin: 0; overflow: hidden; }}
-  .a-box {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 2px 10px 8px; text-align: center; }}
-  .a {{ font-size: 16px; line-height: 1.45; color: #f8fafc; word-break: break-word; }}
-  .home-btn {{ position: absolute; right: 14px; bottom: 8px; border: 1px solid rgba(148,163,184,.28); background: rgba(15,23,42,.65); color: #cbd5e1; border-radius: 999px; padding: 3px 10px; font-size: 11px; cursor: pointer; }}
-  @keyframes breathe {{ 0%,100% {{ transform: scale(1); }} 50% {{ transform: scale(1.03); }} }}
-  @keyframes pulse {{ 0%,100% {{ transform: scale(1); }} 50% {{ transform: scale(1.045); }} }}
-  @keyframes floaty {{ 0%,100% {{ transform: translateY(0); }} 50% {{ transform: translateY(-5px); }} }}
-  @keyframes bob {{ 0%,100% {{ transform: scale(1) translateY(0); }} 50% {{ transform: scale(1.03) translateY(-2px); }} }}
+  html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
+  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 8px 26px 14px; background: #000; }}
+  .stage {{ position: relative; width: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }}
+  .wing {{ display: flex; align-items: center; justify-content: center; height: 108px; opacity: 0; pointer-events: none; }}
+  .wing.left {{ margin-right: 22px; }}
+  .wing.right {{ margin-left: 22px; }}
+  .wing.is-active {{ opacity: 1; }}
+  .wbar {{ display: block; width: 5px; border-radius: 999px; margin: 0 4px; background: linear-gradient(180deg, #38bdf8 0%, #4ade80 50%, #38bdf8 100%); box-shadow: 0 0 10px rgba(56,189,248,.48); transform-origin: center center; transform: scaleY(0.16); opacity: 0; }}
+  .wing.left .wbar:nth-child(1), .wing.right .wbar:nth-child(5) {{ height: 42px; }}
+  .wing.left .wbar:nth-child(2), .wing.right .wbar:nth-child(4) {{ height: 68px; }}
+  .wing.left .wbar:nth-child(3), .wing.right .wbar:nth-child(3) {{ height: 92px; }}
+  .wing.left .wbar:nth-child(4), .wing.right .wbar:nth-child(2) {{ height: 76px; }}
+  .wing.left .wbar:nth-child(5), .wing.right .wbar:nth-child(1) {{ height: 54px; }}
+  .wing.is-sounding .wbar {{ box-shadow: 0 0 14px rgba(74,222,128,.75), 0 0 6px rgba(56,189,248,.65); }}
+  .orb-shell {{ position: relative; width: 172px; height: 172px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }}
+  .orb-ring {{ position: absolute; top: -7px; right: -7px; bottom: -7px; left: -7px; border-radius: 50%; border: 2px solid transparent; opacity: 0; pointer-events: none; transition: opacity .24s ease, border-color .24s ease; }}
+  .orb {{ position: relative; width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #ffffff 0%, #f1f5f9 70%, #dbe4f0 100%); box-shadow: 0 0 28px rgba(255,255,255,0.13), inset 0 -6px 14px rgba(15,23,42,0.08); animation: breathe 3.2s ease-in-out infinite; cursor: pointer; transition: box-shadow .2s ease; }}
+  .face {{ position: absolute; top: 0; right: 0; bottom: 0; left: 0; animation: drift 6.4s ease-in-out infinite; }}
+  .eye {{ position: absolute; top: 34%; width: 12%; height: 19%; border-radius: 999px; background: #0a0a0c; animation: blink 4s ease-in-out infinite; transition: top .18s ease, height .18s ease, width .18s ease; }}
+  .eye.l {{ left: 30%; }} .eye.r {{ right: 30%; }}
+  .mouth {{ position: absolute; left: 50%; top: 61%; width: 17%; height: 7.5%; margin-left: -8.5%; border-bottom: 3.5px solid #0a0a0c; border-radius: 0 0 999px 999px; opacity: 0.72; transition: all .18s ease; }}
+  .wrap.st-listening .orb {{ box-shadow: 0 0 0 2px rgba(52,211,153,.42), 0 0 32px rgba(52,211,153,.24); animation: pulse 1.3s ease-in-out infinite; }}
+  .wrap.st-listening .orb-ring {{ opacity: 1; border-color: rgba(52,211,153,.48); animation: ringPulse 1.4s ease-in-out infinite; }}
+  .wrap.st-listening .face {{ animation: none; }}
+  .wrap.st-listening .eye {{ top: 30%; height: 25%; }}
+  .wrap.st-thinking .orb {{ box-shadow: 0 0 0 2px rgba(167,139,250,.32), 0 0 30px rgba(56,189,248,.18); animation: floaty 2.1s ease-in-out infinite; }}
+  .wrap.st-thinking .orb-ring {{ opacity: 1; border: 2.5px solid rgba(167,139,250,.18); border-top-color: #a78bfa; border-right-color: #38bdf8; animation: spin 1.3s linear infinite; }}
+  .wrap.st-thinking .face {{ animation: gaze 2.3s ease-in-out infinite; }}
+  .wrap.st-thinking .eye {{ top: 35%; height: 14%; width: 12.5%; animation: none; }}
+  .wrap.st-thinking .mouth {{ width: 11%; margin-left: -5.5%; height: 0; top: 63%; border-bottom: 3px solid #0a0a0c; border-radius: 999px; opacity: 0.55; }}
+  .wrap.st-speaking .orb {{ box-shadow: 0 0 0 2px rgba(52,211,153,.36), 0 0 30px rgba(56,189,248,.22); animation: bob .58s ease-in-out infinite; }}
+  .wrap.st-speaking .orb-ring {{ opacity: 0.85; border-color: rgba(56,189,248,.35); }}
+  .wrap.st-speaking .face {{ animation: none; }}
+  .wrap.st-speaking .eye {{ top: 32%; height: 20%; animation: speakEye .58s ease-in-out infinite; }}
+  .wrap.st-speaking .mouth {{ width: 17%; margin-left: -8.5%; height: 11%; top: 58%; border: none; background: #0a0a0c; border-radius: 999px; opacity: 0.88; transform-origin: center center; transform: scaleY(0.35); transition: transform 60ms linear; }}
+  .wrap.st-error .orb {{ box-shadow: 0 0 0 2.5px rgba(251,113,133,.5), 0 0 24px rgba(251,113,133,.22); animation: none; }}
+  .wrap.st-error .eye {{ width: 15%; height: 5%; top: 40%; animation: none; }}
+  .wrap.st-error .mouth {{ opacity: 0.35; }}
+  .dock {{ width: 100%; max-width: 680px; flex: 0 0 auto; height: 94px; max-height: 31%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 6px; padding: 0 6px; }}
+  .q {{ flex: 0 0 auto; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; margin-bottom: 4px; }}
+  .q.collapsed {{ opacity: 0; max-height: 0; margin: 0; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
+  .think-ui {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
+  .wrap.st-thinking .think-ui {{ display: flex; }}
+  .wrap.st-thinking .a-box {{ display: none; }}
+  .think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12.5px; line-height: 1.35; color: #c4b5fd; margin-bottom: 5px; }}
+  .tdot {{ display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; margin-right: 6px; animation: dotPulse 1.1s ease-in-out infinite; }}
+  .tlabel {{ color: #e2e8f0; font-weight: 500; }}
+  .telapsed {{ margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }}
+  .tbar {{ flex: 0 0 auto; position: relative; width: 72%; max-width: 280px; height: 2.5px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; margin-bottom: 5px; }}
+  .tfill {{ position: absolute; top: 0; left: 0; height: 100%; width: 36%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399); animation: tbarSlide 1.5s ease-in-out infinite; transition: width .35s ease; }}
+  .tbar.stage-synth .tfill {{ animation: none; width: 84%; left: 0; background: linear-gradient(90deg, #38bdf8, #34d399); }}
+  .tscroll {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 8px 3px; text-align: center; }}
+  .tscroll.has-stream {{ text-align: left; }}
+  .ttext {{ font-size: 12px; line-height: 1.38; color: #94a3b8; word-break: break-word; white-space: pre-wrap; }}
+  .tscroll.has-stream .ttext {{ color: #cbd5e1; }}
+  .a-box {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 10px 4px; text-align: center; }}
+  .a-box.is-scrollable {{ text-align: left; }}
+  .a {{ font-size: 15px; line-height: 1.42; color: #f8fafc; word-break: break-word; white-space: pre-wrap; }}
+  .a-box::-webkit-scrollbar, .tscroll::-webkit-scrollbar {{ width: 3px; }}
+  .a-box::-webkit-scrollbar-thumb, .tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
+  .home-btn {{ position: absolute; top: 8px; right: 14px; z-index: 20; border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.75); border-radius: 999px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; }}
+  @media (max-height: 360px) {{
+    .wrap {{ padding: 6px 20px 10px; }}
+    .orb-shell {{ width: 132px; height: 132px; }}
+    .wing {{ height: 82px; }}
+    .wing.left {{ margin-right: 14px; }}
+    .wing.right {{ margin-left: 14px; }}
+    .wbar {{ width: 4.5px; margin: 0 3.5px; }}
+    .wing.left .wbar:nth-child(1), .wing.right .wbar:nth-child(5) {{ height: 32px; }}
+    .wing.left .wbar:nth-child(2), .wing.right .wbar:nth-child(4) {{ height: 52px; }}
+    .wing.left .wbar:nth-child(3), .wing.right .wbar:nth-child(3) {{ height: 72px; }}
+    .wing.left .wbar:nth-child(4), .wing.right .wbar:nth-child(2) {{ height: 58px; }}
+    .wing.left .wbar:nth-child(5), .wing.right .wbar:nth-child(1) {{ height: 40px; }}
+    .dock {{ height: 80px; max-height: 31%; margin-top: 4px; }}
+    .q {{ font-size: 11.5px; line-height: 1.4; max-height: 20px; margin-bottom: 3px; }}
+    .think-head {{ font-size: 11.5px; line-height: 1.3; margin-bottom: 4px; }}
+    .tbar {{ margin-bottom: 4px; }}
+    .ttext {{ font-size: 11px; line-height: 1.35; }}
+    .a {{ font-size: 13.5px; line-height: 1.38; }}
+  }}
+  @keyframes breathe {{ 0%,100% {{ transform: scale(1); }} 50% {{ transform: scale(1.028); }} }}
+  @keyframes drift {{ 0%,100% {{ transform: translate(0,0); }} 35% {{ transform: translate(2.5px,-1.5px); }} 70% {{ transform: translate(-2.5px,1px); }} }}
+  @keyframes pulse {{ 0%,100% {{ transform: scale(1); }} 50% {{ transform: scale(1.04); }} }}
+  @keyframes ringPulse {{ 0%,100% {{ transform: scale(0.98); opacity: .55; }} 50% {{ transform: scale(1.06); opacity: 1; }} }}
+  @keyframes floaty {{ 0%,100% {{ transform: translateY(0); }} 50% {{ transform: translateY(-4px); }} }}
+  @keyframes spin {{ 0% {{ transform: rotate(0deg); }} 100% {{ transform: rotate(360deg); }} }}
+  @keyframes bob {{ 0%,100% {{ transform: scale(1) translateY(0); }} 50% {{ transform: scale(1.025) translateY(-2px); }} }}
   @keyframes blink {{ 0%,88%,100% {{ transform: scaleY(1); }} 94% {{ transform: scaleY(0.12); }} }}
   @keyframes gaze {{ 0%,100% {{ transform: translateX(0); }} 35% {{ transform: translateX(-5px); }} 70% {{ transform: translateX(5px); }} }}
-  @keyframes speakEye {{ 0%,100% {{ transform: scaleY(1); }} 50% {{ transform: scaleY(0.8); }} }}
+  @keyframes speakEye {{ 0%,100% {{ transform: scaleY(1); }} 50% {{ transform: scaleY(0.84); }} }}
+  @keyframes dotPulse {{ 0%,100% {{ opacity: .35; transform: scale(.85); }} 50% {{ opacity: 1; transform: scale(1.15); }} }}
+  @keyframes tbarSlide {{ 0% {{ left: -36%; }} 100% {{ left: 100%; }} }}
 </style>
-<div class="wrap st-idle" id="w">
+<div class="wrap st-idle" id="w" data-orb-state="idle">
   <div class="stage">
-    <div class="wave" id="wave"><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span></div>
-    <div class="orb" id="orb" title="点按返回待机"><div class="eye l"></div><div class="eye r"></div></div>
+    <div class="wing left" id="wingL" data-wave-active="false" data-wave-source="none" aria-hidden="true">
+      <span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span>
+    </div>
+    <div class="orb-shell">
+      <div class="orb-ring" id="orbRing"></div>
+      <div class="orb" id="orb" title="点按返回待机">
+        <div class="face">
+          <div class="eye l"></div>
+          <div class="eye r"></div>
+          <div class="mouth" id="mouth"></div>
+        </div>
+      </div>
+    </div>
+    <div class="wing right" id="wingR" data-wave-active="false" data-wave-source="none" aria-hidden="true">
+      <span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span>
+    </div>
   </div>
-  <div class="caps">
-    <div class="q" id="q"></div>
+  <div class="dock">
+    <div class="q collapsed" id="q"></div>
+    <div class="think-ui" id="thinkUi">
+      <div class="think-head"><span class="tdot"></span><span class="tlabel" id="tlabel">思考中…</span><span class="telapsed" id="telapsed"></span></div>
+      <div class="tbar" id="tbar"><div class="tfill"></div></div>
+      <div class="tscroll" id="tscroll"><div class="ttext" id="ttext">已收到问题，正在等待助手回复…</div></div>
+    </div>
     <div class="a-box" id="abox"><div class="a" id="a"></div></div>
   </div>
-  <button class="home-btn" id="homeBtn" type="button">返回待机</button>
+  <button class="home-btn" id="homeBtn" type="button">待机</button>
 </div>
 <script>
 (function () {{
@@ -105,74 +196,245 @@ def build_custom_html_orb_snippet(
   var HOME = {home_js};
   var IDLE_MS = {idle_ms};
   var w = document.getElementById("w"), q = document.getElementById("q"), abox = document.getElementById("abox"), a = document.getElementById("a");
-  var bars = document.querySelectorAll("#wave .bar");
-  var lastAi = "", lastAudio = "", spec = null, specStart = 0, qTimer = null, returnTimer = null, userScrollUntil = 0, lastState = "idle";
+  var wingL = document.getElementById("wingL"), wingR = document.getElementById("wingR"), mouth = document.getElementById("mouth");
+  var barsL = wingL ? wingL.querySelectorAll(".wbar") : [], barsR = wingR ? wingR.querySelectorAll(".wbar") : [];
+  var tlabel = document.getElementById("tlabel"), telapsed = document.getElementById("telapsed"), tbar = document.getElementById("tbar");
+  var tscroll = document.getElementById("tscroll"), ttext = document.getElementById("ttext");
+  var lastAi = "", lastThink = "", lastAudio = "", spec = null, specStart = 0, ttsDurMs = 0, ttsActive = false;
+  var thinkStage = "", thinkDetail = "", thinkStartMs = 0, lastSeq = 0, lastState = "idle";
+  var smoothed = [0, 0, 0, 0, 0];
+  var qTimer = null, returnTimer = null, userScrollUntil = 0, thinkScrollUntil = 0;
+  var scrollStartAt = 0, scrollLastTick = 0;
+
   function goHome() {{
+    clearTimeout(returnTimer);
+    returnTimer = null;
     try {{ if (window.phonebox && typeof window.phonebox.goto === "function") {{ window.phonebox.goto(HOME); return; }} }} catch (_) {{}}
     fetch(BASE + "/api/phonebox/goto", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ page: HOME, countdown: 0 }}) }}).catch(function(){{}});
   }}
   document.getElementById("homeBtn").addEventListener("click", goHome);
-  abox.addEventListener("touchstart", function () {{ userScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
-  function setBars(vals) {{
-    for (var i = 0; i < bars.length; i++) {{
+  document.getElementById("orb").addEventListener("click", function () {{ if (lastState === "idle") goHome(); }});
+  ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {{
+    abox.addEventListener(ev, function () {{ userScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
+    tscroll.addEventListener(ev, function () {{ thinkScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
+  }});
+
+  function setWings(vals, active, sounding) {{
+    if (wingL) {{
+      wingL.className = "wing left" + (active ? " is-active" : "") + (sounding ? " is-sounding" : "");
+      wingL.setAttribute("data-wave-active", active ? "true" : "false");
+      wingL.setAttribute("data-wave-source", active ? "spectrum" : "none");
+    }}
+    if (wingR) {{
+      wingR.className = "wing right" + (active ? " is-active" : "") + (sounding ? " is-sounding" : "");
+      wingR.setAttribute("data-wave-active", active ? "true" : "false");
+      wingR.setAttribute("data-wave-source", active ? "spectrum" : "none");
+    }}
+    var sum = 0;
+    for (var i = 0; i < 5; i++) {{
       var v = Math.max(0, Math.min(1, Number(vals[i]) || 0));
-      bars[i].style.transform = "scaleY(" + (0.06 + 0.94 * v).toFixed(3) + ")";
-      bars[i].style.opacity = (0.28 + 0.72 * v).toFixed(2);
+      sum += v;
+      var sc = (0.16 + 0.84 * v).toFixed(3);
+      var op = (active ? (0.48 + 0.52 * v) : 0).toFixed(2);
+      var li = 4 - i;
+      if (barsL[li]) {{ barsL[li].style.transform = "scaleY(" + sc + ")"; barsL[li].style.opacity = op; }}
+      if (barsR[i]) {{ barsR[i].style.transform = "scaleY(" + sc + ")"; barsR[i].style.opacity = op; }}
+    }}
+    if (mouth && lastState === "speaking") {{
+      var mean = sum / 5;
+      mouth.style.transform = "scaleY(" + (0.28 + 0.92 * mean).toFixed(2) + ")";
+    }} else if (mouth) {{
+      mouth.style.transform = "";
     }}
   }}
+
+  function resetWings() {{
+    smoothed = [0, 0, 0, 0, 0];
+    setWings(smoothed, false, false);
+  }}
+
   function loadSpectrum(url, startedMs) {{
-    if (!url || url === lastAudio) return;
+    if (!url) return;
+    specStart = startedMs || Date.now();
+    if (url === lastAudio && spec) return;
     lastAudio = url;
     spec = null;
-    specStart = startedMs || Date.now();
-    fetch(BASE + url).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{ if (d && d.frames) spec = d; }}).catch(function(){{}});
+    fetch(BASE + url).then(function(r){{ return r.ok ? r.json() : null; }}).then(function(d){{
+      if (d && d.frames && lastAudio === url) {{
+        spec = d;
+        if (d.duration_ms && !ttsDurMs) ttsDurMs = d.duration_ms;
+      }}
+    }}).catch(function(){{}});
   }}
-  function tick() {{
-    if (lastState === "speaking" && spec && spec.frames && spec.frames.length) {{
-      var idx = Math.floor((Date.now() - specStart) / (spec.frame_ms || 50));
-      if (idx >= 0 && idx < spec.frames.length) setBars(spec.frames[idx]);
-      else setBars([0,0,0,0,0]);
-    }} else {{
-      setBars([0,0,0,0,0]);
+
+  function renderThinkingProgress(nowMs) {{
+    if (lastState !== "thinking") return;
+    var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
+    if (telapsed) telapsed.textContent = sec > 0 ? (sec + "s") : "";
+    var isSynth = thinkStage === "synthesizing";
+    if (tbar) tbar.className = "tbar" + (isSynth ? " stage-synth" : "");
+    var lbl = thinkDetail || "思考中…";
+    if (isSynth) {{
+      lbl = thinkDetail || "已收到回复，正在合成语音…";
+    }} else if (!lastThink) {{
+      if (sec >= 12) lbl = "回复较长，请稍候…";
+      else if (sec >= 5) lbl = "模型深度思考中…";
+      else lbl = thinkDetail || "思考中…";
     }}
-    if (Date.now() > userScrollUntil && abox.scrollHeight > abox.clientHeight + 4) {{
-      abox.scrollTop = Math.min(abox.scrollHeight - abox.clientHeight, abox.scrollTop + 0.55);
+    if (tlabel) tlabel.textContent = lbl;
+    if (!lastThink && ttext) {{
+      tscroll.classList.remove("has-stream");
+      ttext.textContent = isSynth
+        ? "文本已就绪，正在生成自然语音播报…"
+        : (sec >= 10 ? "对话耗时稍长，正在整理完整回答…" : "已收到问题，正在等待助手思考回复…");
+    }}
+  }}
+
+  function tick() {{
+    var nowMs = Date.now();
+    if (lastState === "speaking" && spec && spec.frames && spec.frames.length) {{
+      var idx = Math.floor((nowMs - specStart) / (spec.frame_ms || 50));
+      if (idx >= 0 && idx < spec.frames.length) {{
+        var row = spec.frames[idx], maxV = 0;
+        for (var i = 0; i < 5; i++) {{
+          var tv = Number(row[i]) || 0;
+          var nv = smoothed[i] + (tv - smoothed[i]) * (tv > smoothed[i] ? 0.55 : 0.26);
+          if (nv < 0.005) nv = 0;
+          smoothed[i] = nv;
+          if (nv > maxV) maxV = nv;
+        }}
+        setWings(smoothed, maxV > 0.01, maxV > 0.04);
+      }} else {{
+        resetWings();
+      }}
+    }} else {{
+      if (wingL && wingL.getAttribute("data-wave-active") === "true") resetWings();
+    }}
+
+    if (lastState === "thinking") {{
+      renderThinkingProgress(nowMs);
+      if (lastThink && nowMs > thinkScrollUntil && tscroll.scrollHeight > tscroll.clientHeight + 2) {{
+        var tMax = tscroll.scrollHeight - tscroll.clientHeight;
+        if (tscroll.scrollTop < tMax) {{
+          tscroll.scrollTop = Math.min(tMax, tscroll.scrollTop + 0.65);
+        }}
+      }}
+    }} else if (lastAi && nowMs >= scrollStartAt && nowMs > userScrollUntil) {{
+      var maxScroll = abox.scrollHeight - abox.clientHeight;
+      if (maxScroll > 3) {{
+        abox.classList.add("is-scrollable");
+        if (scrollLastTick > 0 && abox.scrollTop < maxScroll) {{
+          var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
+          var speed = 28;
+          if (ttsDurMs > 2500) {{
+            var avail = Math.max(2.0, (ttsDurMs - 1400) / 1000);
+            speed = Math.max(18, Math.min(68, maxScroll / avail));
+          }}
+          abox.scrollTop = Math.min(maxScroll, abox.scrollTop + speed * dt);
+        }}
+        scrollLastTick = nowMs;
+      }}
     }}
     requestAnimationFrame(tick);
   }}
   requestAnimationFrame(tick);
+
   function applySnap(s) {{
-    if (!s) return;
+    if (!s || typeof s !== "object") return;
+    var seq = Number(s.state_seq) || 0;
+    if (seq > 0 && lastSeq > 0 && seq < lastSeq && (lastSeq - seq) < 50) return;
+    if (seq > 0) lastSeq = seq;
+
     var st = s.orb_state || "idle";
     var prev = lastState;
     lastState = st;
+    ttsActive = !!s.tts_active;
+    if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
     w.className = "wrap st-" + st;
+    w.setAttribute("data-orb-state", st);
+
+    // Any active session state MUST cancel pending auto-return home!
+    if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive) {{
+      clearTimeout(returnTimer);
+      returnTimer = null;
+    }}
+
     var u = (s.caption_user || s.user_text || "").trim();
-    var ai = (s.caption_ai || s.subtitle || "").trim();
-    if (ai !== lastAi) {{
-      lastAi = ai;
-      a.textContent = ai;
-      abox.scrollTop = 0;
-      clearTimeout(qTimer);
-      q.classList.remove("collapsed");
-      if (ai && u && (st === "speaking" || st === "idle")) {{
-        qTimer = setTimeout(function () {{ q.classList.add("collapsed"); }}, 2200);
+    var ai = (st === "thinking") ? "" : (s.caption_ai || s.subtitle || "").trim();
+    if (!u) {{
+      q.textContent = "";
+      q.classList.add("collapsed");
+    }} else {{
+      q.textContent = u;
+      if (st === "listening" || st === "thinking" || !ai) {{
+        clearTimeout(qTimer);
+        q.classList.remove("collapsed");
       }}
     }}
-    q.textContent = u;
-    if (!u) q.classList.add("collapsed");
-    if (st === "speaking" && s.audio_spectrum_url) loadSpectrum(s.audio_spectrum_url, s.tts_started_at_ms);
-    if (prev === "speaking" && st === "idle") {{
-      clearTimeout(returnTimer);
-      returnTimer = setTimeout(function () {{ if (Date.now() > userScrollUntil) goHome(); }}, Math.min(2500, IDLE_MS));
+
+    if (st === "thinking") {{
+      thinkStage = (s.thinking_stage || "waiting_agent").trim();
+      thinkDetail = (s.thinking_detail || "").trim();
+      var ts = Number(s.thinking_started_at_ms) || 0;
+      if (ts > 0) thinkStartMs = ts;
+      else if (prev !== "thinking" || thinkStartMs <= 0) thinkStartMs = Date.now();
+      var th = (s.thinking_text || "").trim();
+      if (th !== lastThink) {{
+        lastThink = th;
+        if (th) {{
+          tscroll.classList.add("has-stream");
+          ttext.textContent = th;
+          if (Date.now() > thinkScrollUntil) {{
+            tscroll.scrollTop = Math.max(0, tscroll.scrollHeight - tscroll.clientHeight);
+          }}
+        }}
+      }}
+      renderThinkingProgress(Date.now());
+    }} else {{
+      lastThink = "";
+      thinkStage = "";
+      thinkDetail = "";
+      thinkStartMs = 0;
+      if (ai !== lastAi) {{
+        lastAi = ai;
+        a.textContent = ai;
+        abox.scrollTop = 0;
+        abox.classList.toggle("is-scrollable", abox.scrollHeight > abox.clientHeight + 3);
+        scrollStartAt = Date.now() + 1200;
+        scrollLastTick = 0;
+        clearTimeout(qTimer);
+        if (ai && u && (st === "speaking" || st === "idle")) {{
+          q.classList.remove("collapsed");
+          qTimer = setTimeout(function () {{ if (lastAi) q.classList.add("collapsed"); }}, 2200);
+        }}
+      }}
+    }}
+
+    if (st === "speaking" && s.audio_spectrum_url) {{
+      ttsDurMs = Number(s.tts_duration_ms) || ttsDurMs;
+      loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now());
+    }} else if (st !== "speaking") {{
+      resetWings();
+      if (prev === "speaking" && st === "idle" && !ttsActive) {{
+        clearTimeout(returnTimer);
+        returnTimer = setTimeout(function () {{
+          if (lastState !== "idle" || ttsActive) return;
+          if (Date.now() < userScrollUntil) return;
+          goHome();
+        }}, Math.min(2500, IDLE_MS));
+      }}
     }}
   }}
+
+  window.Lx04CustomOrb = {{ applySnap: applySnap, goHome: goHome }};
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applySnap(p.laoai); }});
   }}
-  setInterval(function () {{
-    fetch(BASE + "/api/orb").then(function(r){{ return r.json(); }}).then(applySnap).catch(function(){{}});
-  }}, 450);
+  function poll() {{
+    fetch(BASE + "/api/orb").then(function(r){{ return r.ok ? r.json() : null; }}).then(applySnap).catch(function(){{}});
+  }}
+  poll();
+  setInterval(poll, 450);
 }})();
 </script>"""
 
@@ -183,13 +445,13 @@ def build_orb_page_config(
     page_id: str = DEFAULT_ORB_PAGE_ID,
     title: str = "老爱表情球",
     icon: str = "⚪",
-    home_page: str = "1",
-    idle_return_seconds: int = 15,
-    use_url_widget: bool = True,
+    home_page: str = "home",
+    idle_return_seconds: int = 120,
+    use_url_widget: bool = False,
 ) -> dict[str, Any]:
-    """Build an official PhoneBox 12x6 Page object hosting the LaoAi orb."""
+    """Build an official PhoneBox 12x6 Page object hosting the LaoAi orb (custom-html-only default)."""
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
-    safe_home = urllib.parse.quote((home_page or "1").strip() or "1", safe="")
+    safe_home = urllib.parse.quote((home_page or "home").strip() or "home", safe="")
     orb_url = f"{base}/phonebox/orb?home={safe_home}"
     html_fallback = build_custom_html_orb_snippet(
         base,
@@ -279,9 +541,9 @@ def build_exportable_pages_bundle(
     page_id: str = DEFAULT_ORB_PAGE_ID,
     title: str = "老爱表情球",
     icon: str = "⚪",
-    home_page: str = "1",
-    idle_return_seconds: int = 15,
-    use_url_widget: bool = True,
+    home_page: str = "home",
+    idle_return_seconds: int = 120,
+    use_url_widget: bool = False,
 ) -> dict[str, Any]:
     """Build an official PhoneBox export/import bundle (`{"phonebox": "pages", "version": 1, "pages": [...]}`)."""
     return {
@@ -348,8 +610,8 @@ class PhoneBoxClient:
         cd = max(0, min(30, int(countdown)))
         return self._request_json("POST", f"/api/goto/{safe_page}?countdown={cd}", {})
 
-    def goto_home(self, *, home_page: str = "1", countdown: int = 0) -> dict[str, Any]:
-        return self.goto_page(home_page or "1", countdown=countdown)
+    def goto_home(self, *, home_page: str = "home", countdown: int = 0) -> dict[str, Any]:
+        return self.goto_page(home_page or "home", countdown=countdown)
 
     def push_value(self, key: str, payload: dict[str, Any], *, ttl: int | None = None) -> dict[str, Any]:
         safe_key = urllib.parse.quote(str(key).strip() or "laoai", safe="")
@@ -387,9 +649,9 @@ class PhoneBoxClient:
         page_id: str = DEFAULT_ORB_PAGE_ID,
         title: str = "老爱表情球",
         icon: str = "⚪",
-        home_page: str = "1",
-        idle_return_seconds: int = 15,
-        use_url_widget: bool = True,
+        home_page: str = "home",
+        idle_return_seconds: int = 120,
+        use_url_widget: bool = False,
         include_admin_page: bool = True,
     ) -> PhoneBoxInstallResult:
         """Idempotently register/update the LaoAi orb page and PC settings shortcut in PhoneBox via PUT /api/settings."""
