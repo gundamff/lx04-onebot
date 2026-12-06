@@ -17,5 +17,5 @@
 - **默认待机目标（阶段 A→B→C 完成后）**：官方 **PhoneBox** 卡片桌面（**最终额度卡走 PhoneBox**）。用户态安装官方 PhoneBox APK（默认实机包名 `net.oxog.phonebox.deskpanel`，部分构建为 `com.ersinkoc.phonebox`，均在设置与壳内可配置），待机态由老爱桌面壳通过用户态 `Intent`（`startPhoneBoxStandby`）拉起。
 - **降级兜底**：WebView 未升至 138 或尚未安装官方 PhoneBox APK 时，自动降级为老爱桌面自带卡片待机桌面（`#standbyHome`）。
 - **语音唤醒**：通过 `returnToOrb`（或 `ACTION_RETURN_TO_ORB` / 悬浮返回入口）切换到 **Aora / 黑白表情球**；对话结束后回到 PhoneBox 待机卡片（未装则回降级卡片待机）。
-- **三种链路不变**：模式 1 原厂唤醒 / 模式 2 OneBot+TTS / 模式 3 实时语音。
+- **四轴配置口径一致**：默认交付路径为「原生唤醒 + 轮次对话 + OneBot + 主动播报 `:8876`」；兼容原版小爱透传（`stock_xiaoai`）并预留实时全双工（尚未交付）。
 - **工程边界**：不设默认 HOME；不改 app-op；不整仓合并 PhoneBox 源码，不提交 APK。

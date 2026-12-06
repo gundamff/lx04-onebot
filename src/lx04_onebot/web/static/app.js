@@ -1878,9 +1878,9 @@
     updateRealtimePanelVisibility();
 
     const modeLabels = {
-      stock_xiaoai: "模式 1 · 官方原版小爱",
-      onebot: "模式 2 · OneBot",
-      realtime_voice: "模式 3 · 双向实时语音",
+      stock_xiaoai: "原版小爱透传",
+      onebot: "轮次对话 · OneBot",
+      realtime_voice: "实时全双工（预留）",
     };
     $("screenModeBadge").textContent = modeLabels[s.conversation.mode] || s.conversation.mode;
     $("screenDeviceName").textContent = s.maintenance.device_name || "LX04";

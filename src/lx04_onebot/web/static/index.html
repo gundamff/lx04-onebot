@@ -64,7 +64,7 @@
               <span id="screenCharacterBadge" class="pill">球球 · dot</span>
             </div>
             <div class="bezel-right">
-              <span id="screenModeBadge" class="pill">模式 2 · OneBot</span>
+              <span id="screenModeBadge" class="pill">轮次对话 · OneBot</span>
               <span id="screenStateBadge" class="pill pill-accent pill-interactive" role="button" tabindex="0" title="点按切换角色预览状态">待机中</span>
             </div>
           </div>
@@ -199,8 +199,8 @@
           
         
       <div class="card card-full settings-mode-panel" data-mode-panel="realtime_voice" hidden>
-        <h3>模式 3 · 双向实时语音</h3>
-        <p class="muted">口子预留，第一版未接通各家实时语音。请先用模式 2。</p>
+        <h3>实时全双工（尚未交付）</h3>
+        <p class="muted">口子预留，尚未接入生产全双工链路。请优先使用「原生唤醒 + 轮次对话 + OneBot」。</p>
       </div>
 <details class="advanced-fold" id="advancedTroubleshoot"><summary>高级 / 排障（开发用）</summary>
         <p class="muted">不会出现在待机主界面。壳上长按角落图标可临时展开地址栏。</p></details>
@@ -279,12 +279,12 @@
         </div>
       </div>
       <div class="settings-mode-switch" id="settingsModeSwitch" role="tablist" aria-label="对话模式切换">
-        <button type="button" class="mode-tier" data-mode-tier="stock_xiaoai">模式 1 · 原厂唤醒</button>
-        <button type="button" class="mode-tier active" data-mode-tier="onebot">模式 2 · OneBot</button>
-        <button type="button" class="mode-tier" data-mode-tier="realtime_voice">模式 3 · 实时语音</button>
+        <button type="button" class="mode-tier" data-mode-tier="stock_xiaoai">原版小爱透传</button>
+        <button type="button" class="mode-tier active" data-mode-tier="onebot">轮次对话 · OneBot</button>
+        <button type="button" class="mode-tier" data-mode-tier="realtime_voice">实时全双工（预留）</button>
       </div>
       <div class="card card-full settings-mode-panel" data-mode-panel="stock_xiaoai" hidden>
-        <h3>模式 1 · 原厂唤醒与接管（说明）</h3>
+        <h3>原版小爱透传与唤醒接管（说明）</h3>
         <p class="muted">保留 MicoLauncher 为系统 HOME 与就近仲裁；获选后再接问答。第一版只提供说明与开关，不会在设备上改 app-op 或 persist.mi.aivs.ip。</p>
         <label class="checkbox-inline"><input type="checkbox" id="takeoverIntentEnabled" /><span>计划启用原厂应答接管（仅本地偏好，不立刻改系统）</span></label>
         <label class="checkbox-inline"><input type="checkbox" id="takeoverMuteOemOverlay" /><span>将来压制原厂建议浮层（需 ADB/app-op，本版不执行）</span></label>
@@ -303,9 +303,9 @@
             <label class="field">
               <span>对话管道 / 后端</span>
               <select id="convModeSelect" name="conversation_mode">
-                <option value="stock_xiaoai">模式 1 · 官方原版小爱 (stock_xiaoai · 保留米家)</option>
-                <option value="onebot" selected>模式 2 · 轮次对话 (turn_based / onebot · Path B 主路)</option>
-                <option value="realtime_voice">模式 3 · 实时对话 (realtime_voice · 预留最后做)</option>
+                <option value="stock_xiaoai">原版小爱透传 (stock_xiaoai · 保留米家)</option>
+                <option value="onebot" selected>轮次对话 · OneBot (turn_based / onebot · Path B 主路)</option>
+                <option value="realtime_voice">实时全双工 (realtime_voice · 尚未交付)</option>
               </select>
             </label>
             <label class="field">
@@ -321,9 +321,9 @@
             <a class="inline-link" href="/phonebox/settings">在 PhoneBox 电脑管理配置页一键写入表情球页 →</a>
           </p>
 
-          <!-- Realtime Voice Backend Sub-panel (only for Mode 3) -->
+          <!-- Realtime Voice Backend Sub-panel (only for realtime_voice) -->
           <div id="realtimeSettingsBox" class="subpanel hidden">
-            <h4>实时语音后端配置（仅模式 3 使用，密钥仅存本地）</h4>
+            <h4>实时全双工后端配置（尚未交付，仅预留，密钥仅存本地）</h4>
             <div class="form-row-2">
               <label class="field">
                 <span>实时语音后端类型</span>
@@ -1021,7 +1021,7 @@
         </div>
         <div class="standby-card standby-card-third">
           <div class="standby-kicker">模式</div>
-          <h3 id="standbyModeTitle">模式 2 · OneBot</h3>
+          <h3 id="standbyModeTitle">轮次对话 · OneBot</h3>
           <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球；当前主路径为原生唤醒 + 轮次对话；其他组合可在设置中规划切换。</p>
         </div>
         <div class="standby-card standby-card-third">
