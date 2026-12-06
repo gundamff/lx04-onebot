@@ -43,7 +43,7 @@ SERIAL = os.environ.get("LX04_SERIAL", "21065/A9NJ92919")
 API = os.environ.get("LX04_API", "http://127.0.0.1:8875")
 PHONEBOX_API = os.environ.get("LX04_PHONEBOX_URL", DEFAULT_PHONEBOX_AGENT_URL).rstrip("/")
 PHONEBOX_ORB_PAGE = os.environ.get("LX04_PHONEBOX_ORB_PAGE", "laoai-orb").strip() or "laoai-orb"
-PHONEBOX_HOME_PAGE = os.environ.get("LX04_PHONEBOX_HOME_PAGE", "1").strip() or "1"
+PHONEBOX_HOME_PAGE = os.environ.get("LX04_PHONEBOX_HOME_PAGE", "home").strip() or "home"
 DSH_START = Path(os.environ.get("DSH_START", r"D:\bots\dsh-tavern\start-dsh.ps1"))
 PHONEBOX = "net.oxog.phonebox.deskpanel/.MainActivity"
 PHONEBOX_PKG = "net.oxog.phonebox.deskpanel"
@@ -237,12 +237,46 @@ def set_phonebox_client(client: PhoneBoxClient | None) -> None:
 def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
     """Switch PhoneBox page via official public POST /api/goto/<page>?countdown=0."""
     try:
+        _ensure_phonebox_instant_switch()
         get_phonebox_client().goto_page(page, countdown=countdown)
         log(f"phonebox goto ok page={page} countdown={countdown}")
         return True
     except Exception as exc:
         log(f"phonebox goto unavailable (page={page}): {exc}")
         return False
+
+
+
+
+_phonebox_instant_switch_ready = False
+
+
+def _ensure_phonebox_instant_switch() -> None:
+    """Force PhoneBox minDwell/switchCountdown to 0 so wake goto is immediate.
+
+    With defaults (minDwellSec=15, switchCountdownSec=3) POST /api/goto returns OK
+    but the device only shows a 「页面切换」countdown banner — users must tap
+    「立即切换」or wait. Persist 0 via full GET→modify→PUT so pages are preserved.
+    """
+    global _phonebox_instant_switch_ready
+    if _phonebox_instant_switch_ready:
+        return
+    try:
+        client = get_phonebox_client()
+        cfg = client.get_settings()
+        display = dict(cfg.get("display") or {})
+        if int(display.get("minDwellSec") or 0) == 0 and int(display.get("switchCountdownSec") or 0) == 0:
+            _phonebox_instant_switch_ready = True
+            return
+        display["minDwellSec"] = 0
+        display["switchCountdownSec"] = 0
+        updated = dict(cfg)
+        updated["display"] = display
+        client.put_settings(updated)
+        _phonebox_instant_switch_ready = True
+        log("phonebox instant-switch: minDwellSec=0 switchCountdownSec=0")
+    except Exception as exc:
+        log(f"phonebox instant-switch ensure failed: {exc}")
 
 
 def _try_phonebox_push_orb(state: str, subtitle: str, user_text: str = "") -> None:
@@ -607,7 +641,8 @@ def show_orb(
 
     if use_adb:
         if used_phonebox_page:
-            _bring_phonebox_to_front()
+            # am start ~2s; do not block wake UI — goto already targeted deskpanel.
+            threading.Thread(target=_bring_phonebox_to_front, daemon=True).start()
         else:
             # Legacy compatibility fallback: MainActivity orb shell when PhoneBox agent is unreachable.
             _launch_orb_activity(asr_mode=eff_mode)
@@ -756,13 +791,9 @@ def on_arbitration_won(
         except Exception as exc:
             log(f"arb_won fast-mute failed: {exc}")
 
-    if use_adb:
-        try:
-            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-            adb("shell", "wm", "dismiss-keyguard")
-        except Exception:
-            pass
-
+    # Switch orb page FIRST (API ~tens of ms once minDwell=0). Wakeup/keyguard
+    # each cost ~1s+ over adb and used to delay goto enough that users saw the
+    # PhoneBox countdown banner and tapped 「立即切换」manually.
     show_orb(
         use_adb=use_adb,
         api_base=api_base,
@@ -770,6 +801,13 @@ def on_arbitration_won(
         force_front=True,
         ui_mode=eff_ui,
     )
+
+    if use_adb:
+        try:
+            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            adb("shell", "wm", "dismiss-keyguard")
+        except Exception:
+            pass
     return True
 
 
@@ -1465,7 +1503,7 @@ def main(argv: list[str] | None = None) -> int:
     API = args.api.rstrip("/")
     PHONEBOX_API = args.phonebox_url.rstrip("/")
     PHONEBOX_ORB_PAGE = args.phonebox_orb_page.strip() or "laoai-orb"
-    PHONEBOX_HOME_PAGE = args.phonebox_home_page.strip() or "1"
+    PHONEBOX_HOME_PAGE = args.phonebox_home_page.strip() or "home"
     asr_mode = normalize_asr_mode(args.asr_mode)
     ui_mode = normalize_ui_mode(args.ui_mode)
     _active_asr_mode = asr_mode
