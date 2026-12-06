@@ -4,6 +4,19 @@
 
 > **设计态度：** 不写死单一后端，也不重复造轮子；优先用开放协议和可组合的分层把体验做好。
 
+## 演示
+
+[演示视频：改造小爱对接后端任意 agent 初步走通](https://www.bilibili.com/video/BV1aYCgzkErg/)（2026-12-06）
+
+<p align="center">
+  <img src="docs/images/lx04-standby.jpg" width="48%" alt="LX04 上的 PhoneBox 待机桌面" />
+  <img src="docs/images/lx04-orb-thinking.jpg" width="48%" alt="表情球页：思考中" />
+</p>
+<p align="center">
+  <img src="docs/images/lx04-orb-tts.jpg" width="48%" alt="表情球页：正在合成语音" />
+  <img src="docs/images/lx04-orb-speaking.jpg" width="48%" alt="表情球页：播报与字幕" />
+</p>
+
 > [!NOTE]
 > **当前交付状态（如实区分已验证与后续规划）**
 > - **当前已交付（已在 LX04 真机、社区官改 SP5.5 上验证）**：**原生唤醒 + 轮次对话**（Path B 官方 ASR 截流：宿主机桥接监听 `MICO.cap` / `MICO.speech` 终稿 → 标准 OneBot v11 / AstrBot → TTS 合成与音箱 `STREAM_ALARM` 播报 + PhoneBox `laoai-orb` 表情球页；配套音箱 APK `:8876` 主动播报接口）。
