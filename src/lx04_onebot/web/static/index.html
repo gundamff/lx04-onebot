@@ -290,18 +290,18 @@
         <label class="checkbox-inline"><input type="checkbox" id="takeoverMuteOemOverlay" /><span>将来压制原厂建议浮层（需 ADB/app-op，本版不执行）</span></label>
       </div>
 
-        <!-- 1. 对话模式与唤醒来源（两个正交维度） -->
+        <!-- 1. 唤醒来源与对话管道（可组合，非三种产品模式） -->
         <div class="card card-full settings-section-card" data-section="mode" data-mode-panel="all">
           <div class="panel-section-head">
             <div class="panel-section-title-wrap">
               <span class="section-kicker">01 · MODE</span>
-              <h3>对话模式与唤醒来源（两个正交维度）</h3>
+              <h3>唤醒来源与对话管道（可组合，非三种产品模式）</h3>
             </div>
             <span id="settingsModeSummary" class="pill pill-accent">轮次对话 · 原生唤醒</span>
           </div>
           <div class="form-row-2">
             <label class="field">
-              <span>维度 A · 对话模式</span>
+              <span>对话管道 / 后端</span>
               <select id="convModeSelect" name="conversation_mode">
                 <option value="stock_xiaoai">模式 1 · 官方原版小爱 (stock_xiaoai · 保留米家)</option>
                 <option value="onebot" selected>模式 2 · 轮次对话 (turn_based / onebot · Path B 主路)</option>
@@ -309,7 +309,7 @@
               </select>
             </label>
             <label class="field">
-              <span>维度 B · 唤醒来源</span>
+              <span>唤醒来源</span>
               <select id="wakeSourceSelect" name="wake_source">
                 <option value="native_xiaoai" selected>原生「小爱同学」（推荐 · 多设备仲裁 + 官方截流）</option>
                 <option value="custom_kws">自定义 KWS（预留 · 尚未完整实现）</option>
@@ -1022,7 +1022,7 @@
         <div class="standby-card standby-card-third">
           <div class="standby-kicker">模式</div>
           <h3 id="standbyModeTitle">模式 2 · OneBot</h3>
-          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球；三种对话链路不变，可在设置里切换。</p>
+          <p style="margin:0;font-size:12px;color:#94a3b8;line-height:1.45;">语音唤醒后会切换到表情球；当前主路径为原生唤醒 + 轮次对话；其他组合可在设置中规划切换。</p>
         </div>
         <div class="standby-card standby-card-third">
           <div class="standby-kicker">待机目标</div>

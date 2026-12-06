@@ -1,7 +1,12 @@
 param(
-  [string]$Serial = "21065/A9NJ92919",
+  [string]$Serial = $env:LX04_SERIAL,
   [string]$AivsIp = "127.0.0.1"
 )
+
+if ([string]::IsNullOrWhiteSpace($Serial)) {
+  Write-Error 'Pass -Serial <device-serial> or set env LX04_SERIAL (see adb devices).'
+  exit 1
+}
 $ErrorActionPreference = "Stop"
 $adb = if ($env:LX04_ADB -and (Test-Path $env:LX04_ADB)) {
   $env:LX04_ADB

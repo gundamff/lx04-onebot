@@ -39,7 +39,7 @@ What the probe does:
 
 ### Enable Path B on LX04 (reversible to Mode 2 takeover)
 ```powershell
-.\scripts\mode2-path-b-enable.ps1 -Serial 21065/A9NJ92919
+.\scripts\mode2-path-b-enable.ps1 -Serial <device-serial>
 ```
 
 ### Start Host Wake Bridge in Path B Mode
@@ -50,13 +50,13 @@ python scripts/device_wake_bridge.py --asr-mode official_intercept
 
 ### Disable Path B (revert to Mode 2 takeover `aivs=127.0.0.1` / Path A)
 ```powershell
-.\scripts\mode2-path-b-disable.ps1 -Serial 21065/A9NJ92919
+.\scripts\mode2-path-b-disable.ps1 -Serial <device-serial>
 $env:LX04_ASR_MODE = "audiorecord"
 ```
 
 ### Full Rollback to Stock XiaoAI (Mode 1)
 ```powershell
-.\scripts\mode1-restore.ps1 -Serial 21065/A9NJ92919
+.\scripts\mode1-restore.ps1 -Serial <device-serial>
 ```
 
 ---
@@ -94,7 +94,7 @@ Behavior (`LX04_AUDIO_MUTE_BACKEND=auto`):
 
 ## SP5.5 silent-probe note (2026-12-05, Asia/Shanghai)
 
-Self-test on community LX04 (21065/A9NJ92919) with reversible aivs clear (~20s), **no human wake**:
+Self-test on a community LX04 (<device-serial>) with reversible aivs clear (~20s), **no human wake**:
 
 - Verdict: `MICO_ASR_TAGS_ABSENT` for Goldloli finals:
   - `MICO.cap` `RecognizeResult` `is_final=true` — not observed

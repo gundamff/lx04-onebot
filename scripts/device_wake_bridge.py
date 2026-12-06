@@ -39,7 +39,7 @@ from lx04_audio_mute import AudioServiceMuteGuard  # noqa: E402
 from lx04_onebot.phonebox import DEFAULT_PHONEBOX_AGENT_URL, PhoneBoxClient  # noqa: E402
 
 ADB = os.environ.get("LX04_ADB", r"C:\Users\zhang\AppData\Local\Android\Sdk\platform-tools\adb.exe")
-SERIAL = os.environ.get("LX04_SERIAL", "21065/A9NJ92919")
+SERIAL = os.environ.get("LX04_SERIAL", "").strip() or None
 API = os.environ.get("LX04_API", "http://127.0.0.1:8875")
 PHONEBOX_API = os.environ.get("LX04_PHONEBOX_URL", DEFAULT_PHONEBOX_AGENT_URL).rstrip("/")
 PHONEBOX_ORB_PAGE = os.environ.get("LX04_PHONEBOX_ORB_PAGE", "laoai-orb").strip() or "laoai-orb"
@@ -2046,9 +2046,16 @@ def process_logcat_line(
     return None
 
 
+def _require_serial() -> str:
+    if not SERIAL:
+        raise SystemExit("Set LX04_SERIAL to your device serial (adb devices), e.g. set LX04_SERIAL=<device-serial>")
+    return SERIAL
+
+
 def main(argv: list[str] | None = None) -> int:
     global _last_won, API, PHONEBOX_API, PHONEBOX_ORB_PAGE, PHONEBOX_HOME_PAGE
     global _active_asr_mode, _active_ui_mode, _active_wake_ack_mode
+    _require_serial()
     parser = argparse.ArgumentParser(description="LX04 mode2 wake bridge (Path A audiorecord / Path B official_intercept)")
     parser.add_argument("--api", default=API, help="lx04-onebot HTTP base URL (default: LX04_API, :8875)")
     parser.add_argument(

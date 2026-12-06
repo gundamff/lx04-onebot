@@ -1,7 +1,7 @@
 ﻿# Path B 链路耗时与模型对比（2026-12-06）
 
 > 测试时间：2026-12-06 18:51–18:56（Asia/Shanghai）  
-> 机器：家里 X1（`zhangpeng-x1`）  
+> 机器：与 LX04 同一局域网的测试主机  
 > 音箱会话：AstrBot `lx04_onebot:FriendMessage:200000001`（OneBot reverse WS `ws://127.0.0.1:6200/ws`）  
 > Path B host：`http://127.0.0.1:8875`（`python -m lx04_onebot --serve`）  
 > 原始数据：[`evidence/path-b-model-latency-20261206.json`](./evidence/path-b-model-latency-20261206.json)

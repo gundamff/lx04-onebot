@@ -1,7 +1,12 @@
 param(
-  [string]$Serial = "21065/A9NJ92919",
+  [string]$Serial = $env:LX04_SERIAL,
   [string]$BaselineJson = "C:\Users\zhang\_lx04-webview-staging\nabu-takeover-baseline\baseline-latest.json"
 )
+
+if ([string]::IsNullOrWhiteSpace($Serial)) {
+  Write-Error 'Pass -Serial <device-serial> or set env LX04_SERIAL (see adb devices).'
+  exit 1
+}
 $ErrorActionPreference = "Stop"
 $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $BaselineJson)) { throw "baseline missing: $BaselineJson" }

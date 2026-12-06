@@ -6,7 +6,7 @@
 >
 > **三仓边界与红线（避免混放）**：
 > - **刷机、备份、WebView 138 升级准备、APK 安装授权与 SP5.5 `logcat` 采样脚本** 已独立拆分至 **[gundamff/lx04-flash](https://github.com/gundamff/lx04-flash)** —— **请勿把刷机或安装脚本放回本目录或 `src/lx04_onebot/`**，更绝对禁止将 LX04 固件用于家里现有的 **X08E**。
-> - **AstrBot 伴随插件** 已独立拆分至 **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)**；额度采集器（供自家降级看板使用；最终额度卡走官方 PhoneBox）与暂留原型的 DSH 酒馆 / Hermes 适配器位于顶层 [`plugins/`](../plugins/README.md)。
+> - **AstrBot 伴随插件** 已独立拆分至 **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)**；仓内暂留原型（DSH / Hermes；历史遗留 `quota-status-board` 不对外主推）与型的 DSH 酒馆 / Hermes 适配器位于顶层 [`plugins/`](../plugins/README.md)。
 > - **绝不整仓合并 PhoneBox 源码，绝不提交任何 APK**；**不设默认 HOME**、**不装 Nabu**、**不改 app-op**。
 
 ---
@@ -124,5 +124,5 @@ adb shell am start -n io.github.gundamff.lx04onebot/.MainActivity `
 ## 5. 额外能力与插件的协作方式（均不混入本目录）
 
 - **AstrBot 伴随插件**：独立维护于 **[gundamff/lx04-astrbot-plugin](https://github.com/gundamff/lx04-astrbot-plugin)**；
-- **仓内保留插件**：`quota-status-board` 额度采集器与暂留原型的 DSH 酒馆 / Hermes 适配器位于顶层 [`plugins/`](../plugins/README.md)（DSH / Hermes 后续可各自独立成仓）；
+- **仓内暂留原型**：DSH 酒馆 / Hermes 及历史遗留 `quota-status-board` 位于顶层 [`plugins/`](../plugins/README.md)（额度展示走 PhoneBox；DSH / Hermes 后续可各自独立成仓）；
 - 以上板端 WebView、APK 安装与后台保活形态均**尚未在 LX04 实机验证**；当前仅具备**可构建脚手架 + 文档化安装路径**。

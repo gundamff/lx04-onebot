@@ -43,7 +43,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 DEFAULT_ADB = os.environ.get("LX04_ADB", r"C:\Users\zhang\AppData\Local\Android\Sdk\platform-tools\adb.exe")
-DEFAULT_SERIAL = os.environ.get("LX04_SERIAL", "21065/A9NJ92919")
+DEFAULT_SERIAL = os.environ.get("LX04_SERIAL", "").strip()
 
 STREAM_MUSIC = 3
 ADJUST_MUTE = -100

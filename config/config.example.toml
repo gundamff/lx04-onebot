@@ -81,7 +81,7 @@ allow_barge_in_on_new_wake = true
 mode = "local_echo_ws"
 
 # 电脑/宿主机地址与端口：
-# 例如家里 X1 上部署的 AstrBot，其 WebUI 常见为 http://127.0.0.1:6185（仅管理面板），
+# 例如本机部署的 AstrBot，其 WebUI 常见为 http://127.0.0.1:6185（仅管理面板），
 # OneBot v11 (aiocqhttp) 反向 WebSocket 端口常见为 6199，请按实际内网 IP 与端口修改，不要提交真实凭证。
 host = "127.0.0.1"
 port = 6199
