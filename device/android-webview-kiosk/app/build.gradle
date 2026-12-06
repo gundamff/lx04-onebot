@@ -11,8 +11,8 @@ android {
         // LX04 / community SP5.5 is an older Android 8.1-class device.
         minSdk 27
         targetSdk 34
-        versionCode 1
-        versionName "0.1.0-unverified"
+        versionCode 2
+        versionName "0.1.0"
         buildConfigField "String", "DEFAULT_UI_URL", "\"http://127.0.0.1:8875/orb\""
         buildConfigField "int", "DEFAULT_API_HTTP_PORT", "8876"
         buildConfigField "String", "DEFAULT_PHONEBOX_PACKAGE", "\"net.oxog.phonebox.deskpanel\""

@@ -9,6 +9,6 @@ Three-repository ecosystem layout:
 3. AstrBot companion plugin: https://github.com/gundamff/lx04-astrbot-plugin
 """
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = ["__version__"]
