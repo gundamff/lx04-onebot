@@ -24,6 +24,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from lx04_onebot.config import TTSConfig
@@ -52,6 +53,11 @@ class MiMoTTSProvider(TTSProvider):
         self._secrets_file = secrets_file
         self._output_dir = Path(config.output_dir)
         self._cancelled = False
+
+    @property
+    def supports_segmented_wav(self) -> bool:
+        fmt = (self._config.mimo_audio_format or "wav").strip().lower() or "wav"
+        return fmt == "wav"
 
     @classmethod
     def has_api_key(cls, config: TTSConfig, *, secrets_file: Path | None = None) -> bool:
@@ -146,8 +152,9 @@ class MiMoTTSProvider(TTSProvider):
         self._output_dir.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha1(cleaned.encode("utf-8")).hexdigest()[:10]
         ts = int(time.time() * 1000)
+        nonce = uuid.uuid4().hex[:6]
         ext = ".mp3" if "mpeg" in mime or "mp3" in mime else ".wav"
-        out_path = self._output_dir / f"tts_mimo_{ts}_{digest}{ext}"
+        out_path = self._output_dir / f"tts_mimo_{ts}_{digest}_{nonce}{ext}"
         await asyncio.to_thread(out_path.write_bytes, audio_bytes)
 
         voice = (self._config.mimo_voice or "茉莉").strip() or "茉莉"

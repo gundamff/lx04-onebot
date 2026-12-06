@@ -12,6 +12,7 @@ import math
 import struct
 import sys
 import time
+import uuid
 import wave
 from pathlib import Path
 
@@ -76,10 +77,15 @@ class WavFallbackTTS(TTSProvider):
         self._play_audio = play_audio
         self._stopped = False
 
+    @property
+    def supports_segmented_wav(self) -> bool:
+        return not self._play_audio
+
     def _make_path(self, text: str) -> Path:
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
         ts = int(time.time() * 1000)
-        return self._output_dir / f"tts_fallback_{ts}_{digest}.wav"
+        nonce = uuid.uuid4().hex[:6]
+        return self._output_dir / f"tts_fallback_{ts}_{digest}_{nonce}.wav"
 
     def _play_sync(self, wav_path: Path) -> bool:
         if not self._play_audio:

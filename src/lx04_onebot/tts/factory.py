@@ -35,6 +35,8 @@ def _volume_to_edge_str(volume: int) -> str:
 class EdgeTTSProvider(TTSProvider):
     """Optional Microsoft Edge neural TTS (`pip install edge-tts`), saves playable MP3 to disk."""
 
+    supports_segmented_wav = False
+
     def __init__(self, config: TTSConfig) -> None:
         self._config = config
         self._output_dir = Path(config.output_dir)
@@ -100,6 +102,16 @@ class AutoTTSProvider(TTSProvider):
             play_audio=config.play_audio,
         )
         self._active: TTSProvider | None = None
+
+    @property
+    def supports_segmented_wav(self) -> bool:
+        if MiMoTTSProvider.has_api_key(self._config):
+            return self._mimo.supports_segmented_wav
+        if SystemTTSProvider.is_available():
+            return self._system.supports_segmented_wav
+        if EdgeTTSProvider.is_installed():
+            return False
+        return self._fallback.supports_segmented_wav
 
     async def speak(self, text: str) -> TTSResult | None:
         cleaned = text.strip()

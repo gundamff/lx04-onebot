@@ -159,6 +159,16 @@ class AgentReply:
 
 
 @dataclass(frozen=True)
+class TTSSegment:
+    """One sentence-sized TTS audio segment (Path B may concat these for STREAM_ALARM)."""
+
+    text: str
+    audio_path: str | None = None
+    mime_type: str = "audio/wav"
+    duration_ms: int = 0
+
+
+@dataclass(frozen=True)
 class TTSResult:
     """Outcome of a TTS synthesis / playback request."""
 
@@ -169,6 +179,10 @@ class TTSResult:
     played_locally: bool = False
     fallback_used: bool = False
     detail: str = ""
+    segments: tuple[TTSSegment, ...] = ()
+    first_segment_ms: int = 0
+    total_synth_ms: int = 0
+    concat_used: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,3 +198,7 @@ class TurnRecord:
     audio_path: str | None = None
     tts_provider: str = ""
     tts_detail: str = ""
+    tts_segments: tuple[TTSSegment, ...] = ()
+    tts_first_segment_ms: int = 0
+    tts_total_synth_ms: int = 0
+    tts_concat_used: bool = False

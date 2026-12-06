@@ -165,12 +165,13 @@ def test_runtime_sanitizes_captions_thinking_and_proactive_tts(
         assert pushed["subtitle"] == "加粗和代码"
 
         # 3. Proactive speak TTS path (/api/internal/apk/tts -> synthesize_tts_for_apk) sanitizes before tts.speak
+        # Real WAV-producing providers segment multi-line plain text in parallel and concat into one WAV.
         spoken_calls: list[str] = []
 
         class _CapturingTTS(TTSProvider):
             async def speak(self, text: str) -> TTSResult:
                 spoken_calls.append(text)
-                wav_path = tmp_path / "audio" / "captured.wav"
+                wav_path = tmp_path / "audio" / f"captured_{len(spoken_calls)}.wav"
                 wav_path.parent.mkdir(parents=True, exist_ok=True)
                 # Minimal valid PCM16 WAV header + 160 samples
                 import wave
@@ -189,7 +190,16 @@ def test_runtime_sanitizes_captions_thinking_and_proactive_tts(
         proactive_res = runtime.synthesize_tts_for_apk("### **下午提醒**\n- 喝口水\n- 查看[日程](https://cal.example.com)")
         assert proactive_res["ok"] is True
         assert proactive_res["text"] == "下午提醒\n喝口水\n查看日程"
-        assert spoken_calls == ["下午提醒\n喝口水\n查看日程"]
+        assert spoken_calls == ["下午提醒", "喝口水", "查看日程"]
+        assert "\n".join(spoken_calls) == "下午提醒\n喝口水\n查看日程"
+        for seg in spoken_calls:
+            assert "###" not in seg
+            assert "**" not in seg
+            assert "https://" not in seg
+            assert "[" not in seg and "]" not in seg
+        assert proactive_res["tts_seg_count"] == 3
+        assert proactive_res["tts_concat_used"] is True
+        assert proactive_res["audio_url"] and proactive_res["audio_url"].endswith(".wav")
     finally:
         runtime.close()
 

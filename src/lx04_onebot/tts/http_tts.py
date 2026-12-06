@@ -20,6 +20,8 @@ class HttpTTSProvider(TTSProvider):
     for real hardware verification (see docs/hardware-notes.md).
     """
 
+    supports_segmented_wav = False
+
     def __init__(
         self,
         config: TTSConfig,

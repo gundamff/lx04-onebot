@@ -39,7 +39,8 @@
   - PhoneBox 切页 `goto laoai-orb` 约 **57 ms**（不是瓶颈）；
   - 短句场景下，`/api/chat` 端到端 wall 耗时约 **8.7–13.2 s**（其中 LLM/AstrBot 等待约 **3.0–6.5 s**，TTS 合成与本地残差约 **5.3–7.0 s**，未计约 2–3 s 的唤醒与官方 ASR）；
   - 长回复在无流式 TTS 情况下体感可达 **16–21 s**。
-- **优化方向**：配合短句提示词（见 `lx04-astrbot-plugin`）、拆分 OneBot/AstrBot 排队与 TTS 合成耗时，以及评估后续按句分段/流式 TTS，而不是抛弃已跑通的 Path B 官方 ASR 截流主路径。
+- **已落地（按句分段 TTS）**：主机侧将回复按句拆分后**并行合成**各段 WAV，再拼接为单一 `audio_url`，保持现有 STREAM_ALARM / 字幕 / 静音门控 / `tts_done` 单次播完逻辑不变；`/api/chat` 额外返回 `audio_segments`、`tts_first_seg_ms`、`tts_total_synth_ms` 指标。长回复的 TTS 墙钟更接近「最慢一句」而非「各句相加」。
+- **仍待**：设备侧按段队列起播（首句合成完即可出声，不必等拼接）；厂商真正流式 TTS；继续压缩 OneBot/AstrBot 等待。不要抛弃已跑通的 Path B 官方 ASR 截流主路径。
 
 ### 3) 唤醒切页与设备侧冷启动
 

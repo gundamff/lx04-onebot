@@ -63,7 +63,7 @@ from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
 from lx04_onebot.realtime import create_realtime_backend
 from lx04_onebot.text import markdown_to_speaker_plain
-from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices
+from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices, speak_plain_segmented
 
 logger = logging.getLogger(__name__)
 
@@ -1292,6 +1292,27 @@ class PreviewRuntime:
             if spec:
                 audio_duration_ms = int(spec.get("duration_ms") or 0)
 
+        audio_segments: list[dict[str, Any]] = []
+        for seg in getattr(record, "tts_segments", ()) or ():
+            seg_url = None
+            seg_dur = int(getattr(seg, "duration_ms", 0) or 0)
+            if getattr(seg, "audio_path", None):
+                seg_name = Path(seg.audio_path).name
+                seg_url = f"/api/audio/{seg_name}"
+                if seg_dur <= 0:
+                    seg_spec = self.get_audio_spectrum(seg_name)
+                    if seg_spec:
+                        seg_dur = int(seg_spec.get("duration_ms") or 0)
+            audio_segments.append(
+                {
+                    "text": getattr(seg, "text", "") or "",
+                    "audio_url": seg_url,
+                    "duration_ms": seg_dur,
+                }
+            )
+        if audio_segments and audio_duration_ms <= 0:
+            audio_duration_ms = sum(int(s.get("duration_ms") or 0) for s in audio_segments)
+
         plain_reply = markdown_to_speaker_plain(record.reply_text)
         item = {
             "time": _now_iso(),
@@ -1305,8 +1326,13 @@ class PreviewRuntime:
             "audio_url": audio_url,
             "audio_spectrum_url": f"{audio_url}/spectrum" if audio_url else None,
             "audio_duration_ms": audio_duration_ms,
+            "audio_segments": audio_segments,
             "tts_provider": record.tts_provider,
             "tts_detail": record.tts_detail,
+            "tts_seg_count": len(audio_segments),
+            "tts_first_seg_ms": int(getattr(record, "tts_first_segment_ms", 0) or 0),
+            "tts_total_synth_ms": int(getattr(record, "tts_total_synth_ms", 0) or 0),
+            "tts_concat_used": bool(getattr(record, "tts_concat_used", False)),
             "orb_state": OrbDisplayState.IDLE.value,
         }
         with self._lock:
@@ -1319,7 +1345,12 @@ class PreviewRuntime:
             self._history.appendleft(item)
         self._log(
             "INFO",
-            f"[OneBot->TTS 完成] source={record.reply_source}, tts={record.tts_provider}, audio={audio_url or 'none'}",
+            (
+                f"[OneBot->TTS 完成] source={record.reply_source}, tts={record.tts_provider}, "
+                f"audio={audio_url or 'none'}, seg={len(audio_segments)}, "
+                f"first_ms={item['tts_first_seg_ms']}, synth_ms={item['tts_total_synth_ms']}, "
+                f"concat={item['tts_concat_used']}"
+            ),
         )
         return item
 
@@ -1728,7 +1759,7 @@ class PreviewRuntime:
 
         tts_cfg = replace(self.config.tts, play_audio=False, save_audio=True)
         tts = create_tts_provider(tts_cfg)
-        res = asyncio.run(tts.speak(cleaned))
+        res = asyncio.run(speak_plain_segmented(tts, cleaned, output_dir=tts_cfg.output_dir))
         if res is None or not res.audio_path:
             raise RuntimeError(
                 f"TTS 合成未产出可播音频文件（provider={res.provider if res else tts_cfg.provider}）。"
@@ -1747,7 +1778,11 @@ class PreviewRuntime:
 
         self._log(
             "INFO",
-            f"[APK 协助 TTS] provider={res.provider} audio={audio_url} dur_ms={audio_duration_ms}",
+            (
+                f"[APK 协助 TTS] provider={res.provider} audio={audio_url} dur_ms={audio_duration_ms} "
+                f"seg={len(res.segments)} first_ms={res.first_segment_ms} "
+                f"synth_ms={res.total_synth_ms} concat={res.concat_used}"
+            ),
         )
         return {
             "ok": True,
@@ -1757,6 +1792,10 @@ class PreviewRuntime:
             "audio_spectrum_url": f"{audio_url}/spectrum",
             "audio_duration_ms": audio_duration_ms,
             "tts_provider": res.provider,
+            "tts_seg_count": len(res.segments),
+            "tts_first_seg_ms": int(res.first_segment_ms or 0),
+            "tts_total_synth_ms": int(res.total_synth_ms or 0),
+            "tts_concat_used": bool(res.concat_used),
             "detail": res.detail,
         }
 

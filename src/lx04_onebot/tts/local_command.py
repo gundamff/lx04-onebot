@@ -11,6 +11,8 @@ from lx04_onebot.tts.base import TTSProvider
 class LocalCommandTTS(TTSProvider):
     """Invoke a configured local TTS executable without invoking a shell."""
 
+    supports_segmented_wav = False
+
     def __init__(self, command: Sequence[str], *, pass_stdin: bool = True) -> None:
         if not command:
             raise ValueError("LocalCommandTTS requires a non-empty command list.")

@@ -47,6 +47,7 @@ from lx04_onebot.models import (
 from lx04_onebot.onebot.base import AgentGateway
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts.base import TTSProvider
+from lx04_onebot.tts.segmented import speak_plain_segmented
 
 logger = logging.getLogger(__name__)
 
@@ -235,17 +236,23 @@ class TurnBasedPipeline:
         audio_path: str | None = None
         tts_provider = ""
         tts_detail = ""
+        tts_segments: tuple = ()
+        tts_first_segment_ms = 0
+        tts_total_synth_ms = 0
+        tts_concat_used = False
         reply_text = markdown_to_speaker_plain(reply.text)
         if reply_text:
             await self._set_state(PipelineState.SPEAKING, reply_text)
             try:
                 t1 = time.perf_counter()
-                tts_res = await self._tts.speak(reply_text)
+                tts_res = await speak_plain_segmented(self._tts, reply_text)
                 tts_ms = int((time.perf_counter() - t1) * 1000)
                 logger.info(
-                    "turn timing onebot_ms=%s tts_ms=%s reply_chars=%s source=%s",
+                    "turn timing onebot_ms=%s tts_ms=%s tts_first_seg_ms=%s tts_seg_count=%s reply_chars=%s source=%s",
                     onebot_ms,
                     tts_ms,
+                    getattr(tts_res, "first_segment_ms", 0) if tts_res else 0,
+                    len(getattr(tts_res, "segments", ()) or ()) if tts_res else 0,
                     len(reply_text),
                     getattr(reply, "source", ""),
                 )
@@ -253,6 +260,10 @@ class TurnBasedPipeline:
                     audio_path = tts_res.audio_path
                     tts_provider = tts_res.provider
                     tts_detail = tts_res.detail
+                    tts_segments = tuple(tts_res.segments or ())
+                    tts_first_segment_ms = int(tts_res.first_segment_ms or 0)
+                    tts_total_synth_ms = int(tts_res.total_synth_ms or tts_ms)
+                    tts_concat_used = bool(tts_res.concat_used)
                 spoken = True
             finally:
                 if self._state == PipelineState.SPEAKING:
@@ -269,6 +280,10 @@ class TurnBasedPipeline:
             audio_path=audio_path,
             tts_provider=tts_provider,
             tts_detail=tts_detail,
+            tts_segments=tts_segments,
+            tts_first_segment_ms=tts_first_segment_ms,
+            tts_total_synth_ms=tts_total_synth_ms,
+            tts_concat_used=tts_concat_used,
         )
 
     def _is_duplicate_asr(self, text: str, timestamp: datetime) -> bool:

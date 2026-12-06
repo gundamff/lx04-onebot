@@ -8,6 +8,8 @@ from lx04_onebot.tts.base import TTSProvider
 class ConsoleStubTTS(TTSProvider):
     """Records and optionally prints reply text without touching any audio hardware."""
 
+    supports_segmented_wav = False
+
     def __init__(self, *, echo_stdout: bool = True) -> None:
         self._echo_stdout = echo_stdout
         self.spoken_texts: list[str] = []

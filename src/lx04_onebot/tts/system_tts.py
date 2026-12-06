@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from lx04_onebot.config import TTSConfig
@@ -77,7 +78,12 @@ class SystemTTSProvider(TTSProvider):
         self._config = config
         self._output_dir = Path(config.output_dir)
         self._proc: asyncio.subprocess.Process | None = None
+        self._active_procs: set[asyncio.subprocess.Process] = set()
         self._stopped = False
+
+    @property
+    def supports_segmented_wav(self) -> bool:
+        return not self._config.play_audio
 
     @staticmethod
     def is_available() -> bool:
@@ -90,8 +96,9 @@ class SystemTTSProvider(TTSProvider):
     def _make_wav_path(self, text: str) -> Path:
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
         ts = int(time.time() * 1000)
+        nonce = uuid.uuid4().hex[:6]
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        return self._output_dir / f"tts_sys_{ts}_{digest}.wav"
+        return self._output_dir / f"tts_sys_{ts}_{digest}_{nonce}.wav"
 
     async def _synthesize_windows_sapi(self, text: str, wav_path: Path) -> None:
         ps = shutil.which("powershell") or shutil.which("pwsh")
@@ -134,7 +141,7 @@ try {
         # Ensure PowerShell reads UTF-8 from stdin cleanly
         full_script = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8\n" + script
 
-        self._proc = await asyncio.create_subprocess_exec(
+        proc = await asyncio.create_subprocess_exec(
             ps,
             "-NoProfile",
             "-Command",
@@ -144,31 +151,39 @@ try {
             stderr=asyncio.subprocess.PIPE,
             env=env,
         )
+        self._active_procs.add(proc)
+        self._proc = proc
         try:
-            _, stderr = await self._proc.communicate(input=text.encode("utf-8"))
-            if self._proc.returncode != 0:
+            _, stderr = await proc.communicate(input=text.encode("utf-8"))
+            if proc.returncode != 0:
                 detail = stderr.decode("utf-8", errors="replace").strip()
-                raise RuntimeError(f"Windows SAPI TTS failed (rc={self._proc.returncode}): {detail}")
+                raise RuntimeError(f"Windows SAPI TTS failed (rc={proc.returncode}): {detail}")
         finally:
-            self._proc = None
+            self._active_procs.discard(proc)
+            if self._proc is proc:
+                self._proc = None
 
     async def _synthesize_macos_say(self, text: str, wav_path: Path) -> None:
         wpm = int(round(180 * max(0.5, min(2.0, self._config.rate))))
         argv = ["say", "-o", str(wav_path), "--data-format=LEI16@22050", "-r", str(wpm)]
         if self._config.voice not in {"", "default", "auto"}:
             argv.extend(["-v", self._config.voice])
-        self._proc = await asyncio.create_subprocess_exec(
+        proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
+        self._active_procs.add(proc)
+        self._proc = proc
         try:
-            _, stderr = await self._proc.communicate(input=text.encode("utf-8"))
-            if self._proc.returncode != 0:
+            _, stderr = await proc.communicate(input=text.encode("utf-8"))
+            if proc.returncode != 0:
                 raise RuntimeError(stderr.decode("utf-8", errors="replace").strip())
         finally:
-            self._proc = None
+            self._active_procs.discard(proc)
+            if self._proc is proc:
+                self._proc = None
 
     async def _synthesize_linux_espeak(self, text: str, wav_path: Path) -> None:
         exe = shutil.which("espeak-ng") or shutil.which("espeak")
@@ -178,18 +193,22 @@ try {
         amp = int(round(200 * max(0.0, min(1.0, self._config.volume / 100.0))))
         voice = "zh" if self._config.voice in {"", "default", "auto"} else self._config.voice
         argv = [exe, "-v", voice, "-s", str(speed), "-a", str(amp), "-w", str(wav_path)]
-        self._proc = await asyncio.create_subprocess_exec(
+        proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
+        self._active_procs.add(proc)
+        self._proc = proc
         try:
-            _, stderr = await self._proc.communicate(input=text.encode("utf-8"))
-            if self._proc.returncode != 0:
+            _, stderr = await proc.communicate(input=text.encode("utf-8"))
+            if proc.returncode != 0:
                 raise RuntimeError(stderr.decode("utf-8", errors="replace").strip())
         finally:
-            self._proc = None
+            self._active_procs.discard(proc)
+            if self._proc is proc:
+                self._proc = None
 
     async def _play_wav(self, wav_path: Path) -> bool:
         if not self._config.play_audio or self._stopped:
@@ -264,11 +283,14 @@ try {
                 winsound.PlaySound(None, winsound.SND_PURGE)
             except Exception:
                 pass
-        proc = self._proc
-        if proc is not None and proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
+        procs = list(self._active_procs)
+        if self._proc is not None and self._proc not in procs:
+            procs.append(self._proc)
+        for proc in procs:
+            if proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()

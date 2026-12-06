@@ -1694,10 +1694,15 @@ def handle_query(
         audio_url = str(res.get("audio_url") or "").strip()
         audio_duration_ms = int(res.get("audio_duration_ms") or 0)
         chat_s = time.perf_counter() - t_final
+        seg_count = int(res.get("tts_seg_count") or len(res.get("audio_segments") or []) or 0)
+        first_seg_ms = int(res.get("tts_first_seg_ms") or 0)
+        total_synth_ms = int(res.get("tts_total_synth_ms") or 0)
         log(
             f"OneBot ok src={res.get('reply_source')} reply={reply_text[:100]} "
             f"audio={audio_url or 'none'} dur_ms={audio_duration_ms} chat_wait_s={chat_s:.2f} "
-            f"tts={res.get('tts_provider','')}"
+            f"tts={res.get('tts_provider','')} seg_count={seg_count} "
+            f"tts_first_seg_ms={first_seg_ms} tts_total_synth_ms={total_synth_ms} "
+            f"tts_concat={res.get('tts_concat_used')}"
         )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
