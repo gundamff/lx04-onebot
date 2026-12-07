@@ -748,8 +748,10 @@ def build_custom_html_dsh_pet_widget_snippet(
   .pet-stage {{ position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden; }}
   .pet-actor {{ position: relative; width: min(90%, 380px); height: min(94%, 360px); display: flex; align-items: center; justify-content: center; transform-origin: 50% 82%; will-change: transform; overflow: hidden; }}
   .pet-actor.is-squashing {{ animation: petSquash .36s cubic-bezier(.22,1,.36,1); }}
-  .pet-video {{ position: absolute; left: 50%; top: 46%; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; object-position: center 40%; transform: translate(-50%, -50%) scale(1.42); background: #000; opacity: 0; pointer-events: none; }}
-  .pet-video.is-ready {{ opacity: 1; }}
+  .pet-video {{ position: absolute; left: 50%; top: 46%; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; object-position: center 40%; transform: translate(-50%, -50%) scale(1.42); background: #000; opacity: 0; z-index: 1; pointer-events: none; will-change: opacity; transition: none; }}
+  .pet-video.is-loading {{ z-index: 1; opacity: 0.001; transition: none; }}
+  .pet-video.is-prev {{ z-index: 2; opacity: 1; transition: none; }}
+  .pet-video.is-active.is-ready {{ z-index: 3; opacity: 1; transition: opacity .09s ease-out; }}
   .pet-video::-webkit-media-controls, .pet-video::-webkit-media-controls-enclosure, .pet-video::-webkit-media-controls-panel, .pet-video::-webkit-media-controls-overlay-play-button, .pet-video::-webkit-media-controls-start-playback-button {{ display: none !important; -webkit-appearance: none; opacity: 0 !important; width: 0 !important; height: 0 !important; pointer-events: none; }}
   .pet-shield {{ position: absolute; inset: 0; z-index: 4; background: #000; pointer-events: none; }}
   .pet-actor.is-ready .pet-shield, .pet-wrap.is-fallback .pet-shield {{ display: none; }}
@@ -785,7 +787,8 @@ def build_custom_html_dsh_pet_widget_snippet(
   <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
     <div class="pet-actor" id="petActor">
       <div class="pet-shield" id="petShield" aria-hidden="true"></div>
-      <video class="pet-video" id="petVideo" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+      <video class="pet-video" id="petVideo" data-slot="a" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+      <video class="pet-video" id="petVideoB" data-slot="b" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
       <div class="pet-fallback" id="petFallback" aria-hidden="true">
         <div class="pet-fb-orb">
           <div class="pet-fb-eye l"></div>
@@ -811,35 +814,40 @@ def build_custom_html_dsh_pet_widget_snippet(
   var wrap = document.getElementById("petWrap");
   var stage = document.getElementById("petStage");
   var actor = document.getElementById("petActor");
-  var video = document.getElementById("petVideo");
+  var videoA = document.getElementById("petVideo");
+  var videoB = document.getElementById("petVideoB");
+  var videos = [videoA, videoB].filter(Boolean);
   var statusText = document.getElementById("petStatusText");
 
   var curOrbState = "idle";
   var curThinkStage = "";
-  var curClipFile = "";
+  var activeIdx = 0;
+  var hasFirstFrame = false;
+  var activeClipFile = "";
+  var activeClipLoop = true;
+  var desiredClipFile = "";
+  var desiredClipLoop = true;
+  var swapToken = 0;
+  var pendingSwap = false;
+  var pendingVid = null;
+  var cancelPendingWait = null;
+  var retireTimer = null;
   var oneShotPlaying = false;
   var oneShotTimer = null;
   var lastClickIdx = -1;
   var lastSeq = 0;
 
-  function markVideoPending() {{
-    if (video) video.classList.remove("is-ready");
-    if (actor) actor.classList.remove("is-ready");
+  function getActiveVideo() {{
+    return videos[activeIdx] || videos[0] || null;
   }}
 
-  function markVideoReady() {{
-    if (video) video.classList.add("is-ready");
-    if (actor) actor.classList.add("is-ready");
-    setFallback(false);
-  }}
-
-  if (video) {{
-    video.muted = true;
-    video.volume = 0;
-    video.controls = false;
-    video.setAttribute("playsinline", "");
-    video.setAttribute("webkit-playsinline", "");
-  }}
+  videos.forEach(function (vid) {{
+    vid.muted = true;
+    vid.volume = 0;
+    vid.controls = false;
+    vid.setAttribute("playsinline", "");
+    vid.setAttribute("webkit-playsinline", "");
+  }});
 
   function setFallback(on) {{
     if (!wrap) return;
@@ -867,28 +875,199 @@ def build_custom_html_dsh_pet_widget_snippet(
     return BASE + ASSETS_PREFIX + "/" + encodeURIComponent(filename);
   }}
 
+  function clearPendingWait() {{
+    if (cancelPendingWait) {{
+      var fn = cancelPendingWait;
+      cancelPendingWait = null;
+      fn();
+    }}
+  }}
+
+  function commitSwap(targetVid, targetIdx, filename, loop, token) {{
+    if (token !== swapToken || !targetVid) return;
+    var prevVid = hasFirstFrame ? getActiveVideo() : null;
+    if (retireTimer) {{
+      clearTimeout(retireTimer);
+      retireTimer = null;
+    }}
+    if (prevVid && prevVid !== targetVid) {{
+      prevVid.classList.remove("is-active", "is-ready", "is-loading");
+      prevVid.classList.add("is-prev");
+    }}
+    targetVid.classList.remove("is-loading", "is-prev");
+    targetVid.classList.add("is-active", "is-ready");
+    activeIdx = targetIdx;
+    activeClipFile = filename;
+    activeClipLoop = loop;
+    pendingSwap = false;
+    pendingVid = null;
+    if (!hasFirstFrame) {{
+      hasFirstFrame = true;
+      if (actor) actor.classList.add("is-ready");
+    }}
+    setFallback(false);
+    if (prevVid && prevVid !== targetVid) {{
+      var retired = prevVid;
+      retireTimer = setTimeout(function () {{
+        retireTimer = null;
+        if (retired !== getActiveVideo()) {{
+          retired.classList.remove("is-prev", "is-active", "is-ready");
+          try {{ retired.pause(); }} catch (_) {{}}
+        }}
+      }}, 120);
+    }}
+  }}
+
+  function waitAndCommit(targetVid, targetIdx, filename, loop, token, isColdStart) {{
+    var settled = false;
+    var frameScheduled = false;
+    var fallbackTimer = null;
+
+    function cleanup() {{
+      if (fallbackTimer) {{
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }}
+      targetVid.removeEventListener("playing", onPlaying);
+      targetVid.removeEventListener("canplay", onCanPlay);
+      targetVid.removeEventListener("loadeddata", onCanPlay);
+    }}
+
+    function commitNow() {{
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (token !== swapToken) return;
+      commitSwap(targetVid, targetIdx, filename, loop, token);
+    }}
+
+    function scheduleFrameCommit() {{
+      if (settled || frameScheduled || token !== swapToken) {{
+        if (token !== swapToken) cleanup();
+        return;
+      }}
+      frameScheduled = true;
+      if (typeof targetVid.requestVideoFrameCallback === "function") {{
+        var vfcDone = false;
+        var vfcGuard = setTimeout(function () {{
+          if (!vfcDone) {{
+            vfcDone = true;
+            commitNow();
+          }}
+        }}, 80);
+        try {{
+          targetVid.requestVideoFrameCallback(function () {{
+            if (!vfcDone) {{
+              vfcDone = true;
+              clearTimeout(vfcGuard);
+              commitNow();
+            }}
+          }});
+          return;
+        }} catch (_) {{
+          clearTimeout(vfcGuard);
+        }}
+      }}
+      requestAnimationFrame(function () {{
+        requestAnimationFrame(commitNow);
+      }});
+    }}
+
+    function onPlaying() {{
+      if (token !== swapToken) {{ cleanup(); return; }}
+      if (targetVid.readyState >= 2) scheduleFrameCommit();
+    }}
+
+    function onCanPlay() {{
+      if (token !== swapToken) {{ cleanup(); return; }}
+      if (targetVid.readyState >= 2) {{
+        if (!targetVid.paused) {{
+          scheduleFrameCommit();
+        }} else if (!fallbackTimer) {{
+          fallbackTimer = setTimeout(function () {{
+            fallbackTimer = null;
+            if (token === swapToken && targetVid.readyState >= 2) commitNow();
+          }}, isColdStart ? 180 : 120);
+        }}
+      }}
+    }}
+
+    targetVid.addEventListener("playing", onPlaying);
+    targetVid.addEventListener("canplay", onCanPlay);
+    targetVid.addEventListener("loadeddata", onCanPlay);
+
+    cancelPendingWait = function () {{
+      settled = true;
+      cleanup();
+    }};
+
+    var p = targetVid.play();
+    if (p && typeof p.then === "function") {{
+      p.then(function () {{
+        if (token === swapToken && targetVid.readyState >= 2) scheduleFrameCommit();
+      }}).catch(function () {{
+        if (token === swapToken && targetVid.readyState >= 2) commitNow();
+      }});
+    }}
+    if (!targetVid.paused && targetVid.readyState >= 2) {{
+      scheduleFrameCommit();
+    }}
+  }}
+
   function playClip(filename, opts) {{
-    if (!video || !filename) return;
+    if (!videos.length || !filename) return;
     opts = opts || {{}};
     var loop = opts.loop !== false;
     var force = !!opts.force;
-    if (!force && curClipFile === filename && video.loop === loop) return;
-    curClipFile = filename;
-    video.muted = true;
-    video.volume = 0;
-    video.loop = loop;
+    if (!force && desiredClipFile === filename && desiredClipLoop === loop) return;
+
+    desiredClipFile = filename;
+    desiredClipLoop = loop;
     var src = clipUrl(filename);
-    if (video.getAttribute("data-src") !== src) {{
-      markVideoPending();
-      video.setAttribute("data-src", src);
-      video.src = src;
-    }} else if (force) {{
-      try {{ video.currentTime = 0; }} catch (_) {{}}
+    var activeVid = getActiveVideo();
+
+    if (hasFirstFrame && !pendingSwap && activeVid && activeClipFile === filename) {{
+      activeVid.muted = true;
+      activeVid.volume = 0;
+      activeVid.loop = loop;
+      activeClipLoop = loop;
+      if (!loop || activeVid.ended || force) {{
+        try {{ activeVid.currentTime = 0; }} catch (_) {{}}
+      }}
+      var pSame = activeVid.play();
+      if (pSame && typeof pSame.catch === "function") pSame.catch(function () {{}});
+      return;
     }}
-    var p = video.play();
-    if (p && typeof p.catch === "function") {{
-      p.catch(function () {{}});
+
+    clearPendingWait();
+    if (retireTimer) {{
+      clearTimeout(retireTimer);
+      retireTimer = null;
     }}
+
+    var targetIdx = (hasFirstFrame && videos.length > 1) ? (1 - activeIdx) : activeIdx;
+    var targetVid = videos[targetIdx];
+    var token = ++swapToken;
+    pendingSwap = true;
+    pendingVid = targetVid;
+
+    targetVid.muted = true;
+    targetVid.volume = 0;
+    targetVid.loop = loop;
+    targetVid.classList.remove("is-prev", "is-active", "is-ready");
+    targetVid.classList.add("is-loading");
+
+    var canReuseBuffered = targetVid.getAttribute("data-src") === src && targetVid.readyState >= 2;
+    if (canReuseBuffered) {{
+      if (!loop || targetVid.ended) {{
+        try {{ targetVid.currentTime = 0; }} catch (_) {{}}
+      }}
+    }} else {{
+      targetVid.setAttribute("data-src", src);
+      targetVid.src = src;
+    }}
+
+    waitAndCommit(targetVid, targetIdx, filename, loop, token, !hasFirstFrame);
   }}
 
   function finishOneShot() {{
@@ -898,16 +1077,36 @@ def build_custom_html_dsh_pet_widget_snippet(
     }}
     if (!oneShotPlaying) return;
     oneShotPlaying = false;
-    playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true, force: true }});
+    playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true }});
   }}
 
-  if (video) {{
-    video.addEventListener("loadeddata", function () {{ markVideoReady(); }});
-    video.addEventListener("canplay", function () {{ markVideoReady(); }});
-    video.addEventListener("playing", function () {{ markVideoReady(); }});
-    video.addEventListener("error", function () {{ setFallback(true); }});
-    video.addEventListener("ended", function () {{ finishOneShot(); }});
-  }}
+  videos.forEach(function (vid) {{
+    vid.addEventListener("ended", function () {{
+      if (vid !== getActiveVideo()) return;
+      if (pendingSwap) return;
+      finishOneShot();
+    }});
+    vid.addEventListener("error", function () {{
+      if (!hasFirstFrame) {{
+        pendingSwap = false;
+        pendingVid = null;
+        setFallback(true);
+        return;
+      }}
+      if (vid === pendingVid && pendingSwap) {{
+        clearPendingWait();
+        pendingSwap = false;
+        pendingVid = null;
+        desiredClipFile = activeClipFile;
+        desiredClipLoop = activeClipLoop;
+        vid.classList.remove("is-loading", "is-prev", "is-active", "is-ready");
+        var curVid = getActiveVideo();
+        if (oneShotPlaying && curVid && curVid.ended) finishOneShot();
+        return;
+      }}
+      if (vid === getActiveVideo() && vid.readyState === 0) setFallback(true);
+    }});
+  }});
 
   function applyOrbSnap(s) {{
     if (!s || typeof s !== "object") return;
@@ -998,7 +1197,8 @@ def build_custom_html_caption_widget_snippet(
     """Build a resizable PhoneBox Custom HTML caption + 5-band PCM spectrum + home-return widget.
 
     Paired with the dsh-pet stage widget in PhoneBox's 12x6 grid (movable/resizable by the user).
-    Uses the same Markdown stripping and keep_orb/tts_active safe goHome() guards as laoai-orb.
+    Uses the same Markdown stripping, centered scrolling caption dock, and keep_orb/tts_active safe
+    goHome() guards as laoai-orb.
     """
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
@@ -1011,37 +1211,44 @@ def build_custom_html_caption_widget_snippet(
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 2px 14px 4px; gap: 1px; background: #000; border: none; border-radius: 0; }}
-  .cap-top {{ flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 0; }}
+  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 2px 16px 4px; background: #000; border: none; border-radius: 0; overflow: hidden; }}
+  .cap-top {{ position: absolute; top: 2px; right: 10px; z-index: 6; display: flex; align-items: center; justify-content: flex-end; gap: 6px; pointer-events: none; }}
   .cap-pill {{ display: none; }}
   .cap-dot {{ width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }}
   .cap-wrap.st-listening .cap-dot {{ background: #34d399; }}
   .cap-wrap.st-thinking .cap-dot {{ background: #a78bfa; }}
   .cap-wrap.st-speaking .cap-dot {{ background: #38bdf8; }}
   .cap-wrap.st-error .cap-dot {{ background: #fb7185; }}
-  .cap-top-right {{ display: flex; align-items: center; gap: 8px; }}
-  .cap-wave {{ display: flex; align-items: center; height: 22px; gap: 3px; opacity: .2; transition: opacity .15s ease; }}
+  .cap-top-right {{ display: flex; align-items: center; gap: 6px; }}
+  .cap-wave {{ display: flex; align-items: center; height: 16px; gap: 2.5px; opacity: 0; transition: opacity .15s ease; pointer-events: none; }}
   .cap-wave.is-active {{ opacity: 1; }}
-  .cwbar {{ display: block; width: 4px; height: 20px; border-radius: 999px; background: linear-gradient(180deg, #38bdf8, #4ade80); transform-origin: center center; transform: scaleY(0.18); }}
-  .cap-home {{ position: absolute; top: 2px; right: 10px; z-index: 5; border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.78); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; }}
-  .cap-q {{ flex: 0 0 auto; font-size: 12px; line-height: 1.3; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 18px; padding-right: 48px; }}
-  .cap-q.collapsed {{ opacity: 0; max-height: 0; overflow: hidden; margin: 0; }}
-  .cap-think {{ display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; gap: 5px; }}
+  .cwbar {{ display: block; width: 3.5px; height: 14px; border-radius: 999px; background: linear-gradient(180deg, #38bdf8, #4ade80); transform-origin: center center; transform: scaleY(0.18); }}
+  .cap-home {{ border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.78); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
+  .cap-q {{ flex: 0 0 auto; max-width: 100%; font-size: 12px; line-height: 1.35; text-align: center; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 56px; margin-bottom: 3px; max-height: 20px; opacity: 1; }}
+  .cap-q.collapsed, .cap-q.is-collapsed, .cap-q[hidden] {{ opacity: 0; max-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
+  .cap-think {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
   .cap-wrap.st-thinking .cap-think {{ display: flex; }}
   .cap-wrap.st-thinking .cap-a-box {{ display: none; }}
-  .cap-tbar {{ position: relative; width: 100%; height: 3px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; flex: 0 0 auto; }}
-  .cap-tfill {{ position: absolute; top: 0; left: 0; height: 100%; width: 38%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399); animation: ctbar 1.5s ease-in-out infinite; }}
-  .cap-tbar.stage-synth .cap-tfill {{ animation: none; width: 84%; }}
-  .cap-tscroll {{ flex: 1 1 auto; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.42; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; }}
-  .cap-a-box {{ flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-right: 4px; }}
-  .cap-a {{ font-size: 14px; line-height: 1.3; color: #f8fafc; white-space: pre-wrap; word-break: break-word; }}
+  .cap-think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1.2; color: #c4b5fd; margin-bottom: 3px; }}
+  .cap-tdot {{ display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; margin-right: 6px; animation: capDotPulse 1.1s ease-in-out infinite; }}
+  .cap-tlabel {{ color: #e2e8f0; font-weight: 500; }}
+  .cap-telapsed {{ margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }}
+  .cap-tbar {{ flex: 0 0 auto; position: relative; width: 72%; max-width: 280px; height: 2.5px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; margin-bottom: 3px; }}
+  .cap-tfill {{ position: absolute; top: 0; left: 0; height: 100%; width: 36%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399); animation: ctbar 1.5s ease-in-out infinite; transition: width .35s ease; }}
+  .cap-tbar.stage-synth .cap-tfill {{ animation: none; width: 84%; left: 0; background: linear-gradient(90deg, #38bdf8, #34d399); }}
+  .cap-tscroll {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 0 8px 2px; font-size: 11.5px; line-height: 1.35; text-align: center; color: #94a3b8; white-space: pre-wrap; word-break: break-word; }}
+  .cap-tscroll.has-stream {{ text-align: left; color: #cbd5e1; }}
+  .cap-a-box {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 10px 4px; text-align: center; scrollbar-width: thin; scrollbar-color: rgba(148,163,184,.28) transparent; }}
+  .cap-a-box.is-scrollable {{ text-align: left; }}
+  .cap-a {{ font-size: 14.5px; line-height: 1.38; color: #f8fafc; white-space: pre-wrap; word-break: break-word; }}
   .cap-a-box::-webkit-scrollbar, .cap-tscroll::-webkit-scrollbar {{ width: 3px; }}
   .cap-a-box::-webkit-scrollbar-thumb, .cap-tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
   @media (max-height: 180px) {{
-    .cap-wrap {{ padding: 6px 10px; gap: 4px; }}
+    .cap-wrap {{ padding: 2px 12px 3px; }}
     .cap-a {{ font-size: 13.5px; line-height: 1.36; }}
   }}
-  @keyframes ctbar {{ 0% {{ left: -38%; }} 100% {{ left: 100%; }} }}
+  @keyframes capDotPulse {{ 0%, 100% {{ opacity: .35; transform: scale(.85); }} 50% {{ opacity: 1; transform: scale(1.15); }} }}
+  @keyframes ctbar {{ 0% {{ left: -36%; }} 100% {{ left: 100%; }} }}
 </style>
 <div class="cap-wrap st-idle" id="cw" data-orb-state="idle">
   <div class="cap-top">
@@ -1053,10 +1260,11 @@ def build_custom_html_caption_widget_snippet(
       <button class="cap-home" id="chome" type="button">待机</button>
     </div>
   </div>
-  <div class="cap-q collapsed" id="cq"></div>
+  <div class="cap-q collapsed is-collapsed" id="cq" hidden></div>
   <div class="cap-think" id="cthink">
+    <div class="cap-think-head"><span class="cap-tdot"></span><span class="cap-tlabel" id="ctlabel">思考中…</span><span class="cap-telapsed" id="ctelapsed"></span></div>
     <div class="cap-tbar" id="ctbar"><div class="cap-tfill"></div></div>
-    <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手思考回复…</div>
+    <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手回复…</div>
   </div>
   <div class="cap-a-box" id="cabox"><div class="cap-a" id="ca"></div></div>
 </div>
@@ -1070,13 +1278,15 @@ def build_custom_html_caption_widget_snippet(
 
   var cw = document.getElementById("cw"), cstate = document.getElementById("cstate"), celapsed = document.getElementById("celapsed");
   var cwave = document.getElementById("cwave"), bars = cwave ? cwave.querySelectorAll(".cwbar") : [];
-  var cq = document.getElementById("cq"), ctbar = document.getElementById("ctbar"), ctscroll = document.getElementById("ctscroll");
+  var cq = document.getElementById("cq"), ctlabel = document.getElementById("ctlabel"), ctelapsed = document.getElementById("ctelapsed");
+  var ctbar = document.getElementById("ctbar"), ctscroll = document.getElementById("ctscroll");
   var cabox = document.getElementById("cabox"), ca = document.getElementById("ca");
 
-  var lastAi = "", lastThink = "", lastAudio = "", spec = null, specStart = 0, ttsDurMs = 0;
+  var lastAi = "", lastUser = "", lastThink = "", lastAudio = "", spec = null, specStart = 0, ttsDurMs = 0, lastTtsSeq = -1;
   var ttsActive = false, keepOrbActive = false, thinkStage = "", thinkDetail = "", thinkStartMs = 0;
   var lastSeq = 0, lastState = "idle", smoothed = [0, 0, 0, 0, 0];
-  var returnTimer = null, userScrollUntil = 0, scrollStartAt = 0, scrollLastTick = 0;
+  var questionTimer = null, returnTimer = null, userScrollUntil = 0, thinkScrollUntil = 0;
+  var scrollStartAt = 0, scrollLastTick = 0, scrollPos = 0;
 
 {_MD_TO_PLAIN_JS}
 
@@ -1086,9 +1296,18 @@ def build_custom_html_caption_widget_snippet(
     try {{ if (window.phonebox && typeof window.phonebox.goto === "function") {{ window.phonebox.goto(HOME); return; }} }} catch (_) {{}}
     fetch(BASE + "/api/phonebox/goto", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ page: HOME, countdown: 0 }}) }}).catch(function () {{}});
   }}
+  function scheduleAutoReturnHome(delayMs) {{
+    clearTimeout(returnTimer);
+    returnTimer = setTimeout(function () {{
+      if (lastState !== "idle" || ttsActive || keepOrbActive) return;
+      if (Date.now() < userScrollUntil) {{ scheduleAutoReturnHome(2500); return; }}
+      goHome();
+    }}, delayMs || Math.min(2500, IDLE_MS));
+  }}
   document.getElementById("chome").addEventListener("click", goHome);
   ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {{
-    cabox.addEventListener(ev, function () {{ userScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
+    cabox.addEventListener(ev, function () {{ userScrollUntil = Date.now() + 8000; scrollLastTick = 0; }}, {{ passive: true }});
+    ctscroll.addEventListener(ev, function () {{ thinkScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
   }});
 
   function setBars(vals, active) {{
@@ -1107,11 +1326,12 @@ def build_custom_html_caption_widget_snippet(
     setBars(smoothed, false);
   }}
 
-  function loadSpectrum(url, startedMs) {{
+  function loadSpectrum(url, startedMs, ttsSeq) {{
     if (!url) return;
     specStart = startedMs || Date.now();
-    if (url === lastAudio && spec) return;
+    if (url === lastAudio && spec && ttsSeq === lastTtsSeq) return;
     lastAudio = url;
+    lastTtsSeq = ttsSeq;
     spec = null;
     fetch(BASE + url).then(function (r) {{ return r.ok ? r.json() : null; }}).then(function (d) {{
       if (d && d.frames && lastAudio === url) {{
@@ -1119,6 +1339,38 @@ def build_custom_html_caption_widget_snippet(
         if (d.duration_ms && !ttsDurMs) ttsDurMs = d.duration_ms;
       }}
     }}).catch(function () {{}});
+  }}
+
+  function updateScrollableClass() {{
+    if (!cabox) return;
+    var overflow = cabox.scrollHeight > cabox.clientHeight + 3;
+    cabox.classList.toggle("is-scrollable", overflow);
+  }}
+
+  function renderThinkingProgress(nowMs) {{
+    if (lastState !== "thinking") return;
+    var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
+    var secText = sec > 0 ? (sec + "s") : "";
+    if (ctelapsed) ctelapsed.textContent = secText;
+    if (celapsed) celapsed.textContent = sec > 0 ? (" " + secText) : "";
+    var isSynth = thinkStage === "synthesizing";
+    if (ctbar) ctbar.classList.toggle("stage-synth", isSynth);
+    var lbl = thinkDetail || "思考中…";
+    if (isSynth) {{
+      lbl = thinkDetail || "已收到回复，正在合成语音…";
+    }} else if (!lastThink) {{
+      if (sec >= 12) lbl = "回复较长，请稍候…";
+      else if (sec >= 5) lbl = "模型深度思考中…";
+      else lbl = thinkDetail || "思考中…";
+    }}
+    if (ctlabel) ctlabel.textContent = lbl;
+    if (cstate) cstate.textContent = lbl;
+    if (!lastThink && ctscroll) {{
+      ctscroll.classList.remove("has-stream");
+      ctscroll.textContent = isSynth
+        ? "文本已就绪，正在生成自然语音播报…"
+        : (sec >= 10 ? "对话耗时稍长，正在整理完整回答…" : "已收到问题，正在等待助手思考回复…");
+    }}
   }}
 
   function tick() {{
@@ -1142,24 +1394,37 @@ def build_custom_html_caption_widget_snippet(
       resetBars();
     }}
 
-    if (lastState === "thinking" && celapsed) {{
-      var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
-      celapsed.textContent = sec > 0 ? (" " + sec + "s") : "";
-    }} else if (celapsed && celapsed.textContent) {{
-      celapsed.textContent = "";
-    }}
-
-    if (lastState !== "thinking" && lastAi && nowMs >= scrollStartAt && nowMs > userScrollUntil) {{
-      var maxScroll = cabox.scrollHeight - cabox.clientHeight;
-      if (maxScroll > 3 && scrollLastTick > 0 && cabox.scrollTop < maxScroll) {{
-        var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
-        var speed = 26;
-        if (ttsDurMs > 2500) {{
-          speed = Math.max(18, Math.min(64, maxScroll / Math.max(2.0, (ttsDurMs - 1400) / 1000)));
+    if (lastState === "thinking") {{
+      renderThinkingProgress(nowMs);
+      if (ctscroll && lastThink && nowMs >= thinkScrollUntil) {{
+        var tMax = ctscroll.scrollHeight - ctscroll.clientHeight;
+        if (tMax > 2 && ctscroll.scrollTop < tMax) {{
+          ctscroll.scrollTop = Math.min(tMax, ctscroll.scrollTop + 0.65);
         }}
-        cabox.scrollTop = Math.min(maxScroll, cabox.scrollTop + speed * dt);
       }}
-      scrollLastTick = nowMs;
+    }} else {{
+      if (celapsed && celapsed.textContent) celapsed.textContent = "";
+      if (ctelapsed && ctelapsed.textContent) ctelapsed.textContent = "";
+      if (cabox && lastAi && nowMs >= scrollStartAt && nowMs >= userScrollUntil) {{
+        var maxScroll = cabox.scrollHeight - cabox.clientHeight;
+        if (maxScroll > 3) {{
+          cabox.classList.add("is-scrollable");
+          if (scrollLastTick <= 0) {{
+            scrollPos = cabox.scrollTop;
+          }} else if (cabox.scrollTop < maxScroll) {{
+            var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
+            var speed = 28;
+            if (ttsDurMs > 2500) {{
+              speed = Math.max(18, Math.min(68, maxScroll / Math.max(2.0, (ttsDurMs - 1400) / 1000)));
+            }}
+            scrollPos = Math.min(maxScroll, scrollPos + speed * dt);
+            cabox.scrollTop = scrollPos;
+          }}
+          scrollLastTick = nowMs;
+        }} else {{
+          cabox.classList.remove("is-scrollable");
+        }}
+      }}
     }}
     requestAnimationFrame(tick);
   }}
@@ -1187,8 +1452,21 @@ def build_custom_html_caption_widget_snippet(
 
     var u = mdToPlain(s.caption_user || s.user_text || "");
     var ai = st === "thinking" ? "" : mdToPlain(s.caption_ai || s.subtitle || "");
-    cq.textContent = u;
-    cq.classList.toggle("collapsed", !u);
+    var userChanged = u !== lastUser;
+    var aiChanged = ai !== lastAi;
+    if (!u) {{
+      cq.textContent = "";
+      cq.setAttribute("hidden", "");
+      cq.classList.add("collapsed", "is-collapsed");
+    }} else {{
+      cq.textContent = u;
+      cq.removeAttribute("hidden");
+      if (st === "listening" || st === "thinking" || !ai || userChanged) {{
+        clearTimeout(questionTimer);
+        cq.classList.remove("collapsed", "is-collapsed");
+      }}
+    }}
+    lastUser = u;
 
     if (st === "thinking") {{
       thinkStage = (s.thinking_stage || "waiting_agent").trim();
@@ -1196,40 +1474,56 @@ def build_custom_html_caption_widget_snippet(
       var ts = Number(s.thinking_started_at_ms) || 0;
       if (ts > 0) thinkStartMs = ts;
       else if (prev !== "thinking" || thinkStartMs <= 0) thinkStartMs = Date.now();
-      var isSynth = thinkStage === "synthesizing";
-      ctbar.className = "cap-tbar" + (isSynth ? " stage-synth" : "");
-      cstate.textContent = isSynth ? (thinkDetail || "正在合成语音…") : (thinkDetail || LABELS.thinking);
       var th = mdToPlain(s.thinking_text || "");
       if (th !== lastThink) {{
         lastThink = th;
-        ctscroll.textContent = th || (isSynth ? "文本已就绪，正在生成自然语音播报…" : "已收到问题，正在等待助手思考回复…");
-        ctscroll.scrollTop = ctscroll.scrollHeight;
+        if (th && ctscroll) {{
+          ctscroll.classList.add("has-stream");
+          ctscroll.textContent = th;
+          if (Date.now() > thinkScrollUntil) {{
+            ctscroll.scrollTop = Math.max(0, ctscroll.scrollHeight - ctscroll.clientHeight);
+          }}
+        }}
       }}
+      renderThinkingProgress(Date.now());
     }} else {{
-      cstate.textContent = LABELS[st] || st;
+      if (cstate) cstate.textContent = LABELS[st] || st;
       lastThink = "";
+      thinkStage = "";
+      thinkDetail = "";
       thinkStartMs = 0;
-      if (ai !== lastAi) {{
+      if (aiChanged) {{
         lastAi = ai;
-        ca.textContent = ai || (st === "listening" ? "请说话…" : "待机中");
+        ttsDurMs = 0;
+        ca.textContent = ai;
+        scrollPos = 0;
         cabox.scrollTop = 0;
         scrollStartAt = Date.now() + 1200;
         scrollLastTick = 0;
       }}
+      if (aiChanged || userChanged) {{
+        clearTimeout(questionTimer);
+        if (ai && u && (st === "speaking" || st === "idle")) {{
+          questionTimer = setTimeout(function () {{
+            if (cq && lastAi) {{
+              cq.classList.add("collapsed", "is-collapsed");
+              updateScrollableClass();
+            }}
+          }}, 2200);
+        }}
+      }}
+      updateScrollableClass();
     }}
 
-    if (st === "speaking" && s.audio_spectrum_url) {{
-      ttsDurMs = Number(s.tts_duration_ms) || ttsDurMs;
-      loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now());
-    }} else if (st !== "speaking") {{
+    if (st === "speaking") {{
+      if (Number(s.tts_duration_ms) > 0) ttsDurMs = Number(s.tts_duration_ms);
+      if (s.audio_spectrum_url) {{
+        loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now(), Number(s.tts_seq) || 0);
+      }}
+    }} else {{
       resetBars();
       if (prev === "speaking" && st === "idle" && !ttsActive && !keepOrbActive) {{
-        clearTimeout(returnTimer);
-        returnTimer = setTimeout(function () {{
-          if (lastState !== "idle" || ttsActive || keepOrbActive) return;
-          if (Date.now() < userScrollUntil) return;
-          goHome();
-        }}, Math.min(2500, IDLE_MS));
+        scheduleAutoReturnHome(Math.min(2500, IDLE_MS));
       }}
     }}
   }}

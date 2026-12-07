@@ -88,6 +88,7 @@
       animation: petSquash 0.36s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
+    /* Dual-video A/B buffers: standby decodes behind active, then crossfades on top with zero black flash. */
     .pet-video {
       position: absolute;
       left: 50%;
@@ -101,9 +102,26 @@
       transform: translate(-50%, -50%) scale(1.42);
       background: #000000;
       opacity: 0;
+      z-index: 1;
       pointer-events: none;
+      will-change: opacity;
+      transition: none;
     }
-    .pet-video.is-ready { opacity: 1; }
+    .pet-video.is-loading {
+      z-index: 1;
+      opacity: 0.001;
+      transition: none;
+    }
+    .pet-video.is-prev {
+      z-index: 2;
+      opacity: 1;
+      transition: none;
+    }
+    .pet-video.is-active.is-ready {
+      z-index: 3;
+      opacity: 1;
+      transition: opacity 0.09s ease-out;
+    }
     .pet-video::-webkit-media-controls,
     .pet-video::-webkit-media-controls-enclosure,
     .pet-video::-webkit-media-controls-panel,
@@ -116,6 +134,7 @@
       height: 0 !important;
       pointer-events: none;
     }
+    /* Black shield covers only cold start until the first video frame is painted; never re-shown afterward. */
     .pet-shield {
       position: absolute;
       inset: 0;
@@ -215,31 +234,12 @@
       color: #94a3b8;
     }
 
-    /* Scrolling caption dock overlaid on the bottom bezel. It does not reserve a tall column. */
-    .cap-pane {
-      position: absolute;
-      left: 22px;
-      right: 22px;
-      bottom: 6px;
-      z-index: 6;
-      width: auto;
-      max-height: 64px;
-      min-width: 0;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      padding: 0 4px;
-      gap: 2px;
-      border-radius: 0;
-      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.9) 40%, #000000 100%);
-      border: none;
-      overflow: hidden;
-      pointer-events: auto;
-    }
+    /* Compact 5-band PCM spectrum positioned below the top-right home pill so bottom captions stay centered. */
     .cap-top {
       position: absolute;
-      right: 4px;
-      bottom: 2px;
+      top: 34px;
+      right: 16px;
+      z-index: 7;
       display: flex;
       align-items: center;
       justify-content: flex-end;
@@ -283,69 +283,164 @@
       font-size: 10.5px;
       cursor: pointer;
     }
+
+    /* Centered scrolling caption dock overlaid on the bottom bezel (matches phonebox-orb.html). */
+    .cap-pane {
+      position: absolute;
+      left: 22px;
+      right: 22px;
+      bottom: 6px;
+      z-index: 6;
+      width: auto;
+      max-width: none;
+      flex: 0 0 auto;
+      height: auto;
+      max-height: 64px;
+      min-width: 0;
+      min-height: 0;
+      display: -webkit-box;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-box-orient: vertical;
+      -webkit-box-direction: normal;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-box-align: center;
+      -webkit-align-items: center;
+      align-items: center;
+      padding: 0 6px;
+      border-radius: 0;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.88) 42%, #000000 100%);
+      border: none;
+      overflow: hidden;
+      pointer-events: auto;
+    }
     .cap-q {
       flex: 0 0 auto;
+      max-width: 100%;
       font-size: 12.5px;
-      line-height: 1.38;
+      line-height: 1.4;
       text-align: center;
       color: #6ee7b7;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      padding: 0 8px;
+      margin-bottom: 4px;
       max-height: 22px;
+      opacity: 1;
     }
-    .cap-q.collapsed { opacity: 0; max-height: 0; overflow: hidden; margin: 0; }
+    .cap-q.collapsed,
+    .cap-q.is-collapsed,
+    .cap-q[hidden] {
+      opacity: 0;
+      max-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden;
+      transition: opacity 0.28s ease, max-height 0.28s ease, margin 0.28s ease;
+    }
+
     .cap-think {
       display: none;
+      width: 100%;
       flex: 1 1 auto;
       min-height: 0;
       flex-direction: column;
-      gap: 5px;
+      align-items: center;
     }
     .pet-page.st-thinking .cap-think { display: flex; }
     .pet-page.st-thinking .cap-a-box { display: none; }
-    .cap-tbar {
-      position: relative;
+
+    .cap-think-head {
+      flex: 0 0 auto;
       width: 100%;
-      height: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12.5px;
+      line-height: 1.2;
+      color: #c4b5fd;
+      margin-bottom: 4px;
+    }
+    .cap-tdot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #38bdf8;
+      margin-right: 6px;
+      animation: capDotPulse 1.1s ease-in-out infinite;
+    }
+    .cap-tlabel { color: #e2e8f0; font-weight: 500; }
+    .cap-telapsed { margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+
+    .cap-tbar {
+      flex: 0 0 auto;
+      position: relative;
+      width: 72%;
+      max-width: 280px;
+      height: 2.5px;
       border-radius: 999px;
       background: rgba(148, 163, 184, 0.2);
       overflow: hidden;
-      flex: 0 0 auto;
+      margin-bottom: 4px;
     }
     .cap-tfill {
       position: absolute;
       top: 0;
       left: 0;
       height: 100%;
-      width: 38%;
+      width: 36%;
       border-radius: 999px;
       background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399);
       animation: ctbar 1.5s ease-in-out infinite;
+      transition: width 0.35s ease;
     }
-    .cap-tbar.stage-synth .cap-tfill { animation: none; width: 84%; }
+    .cap-tbar.stage-synth .cap-tfill {
+      animation: none;
+      width: 84%;
+      left: 0;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+    }
+
     .cap-tscroll {
       flex: 1 1 auto;
       min-height: 0;
+      width: 100%;
       overflow-y: auto;
-      font-size: 12.5px;
-      line-height: 1.42;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      padding: 0 8px 2px;
+      font-size: 12px;
+      line-height: 1.36;
       text-align: center;
-      color: #cbd5e1;
+      color: #94a3b8;
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .cap-tscroll.has-stream {
+      text-align: left;
+      color: #cbd5e1;
+    }
+
     .cap-a-box {
       flex: 1 1 auto;
       min-height: 0;
+      width: 100%;
       overflow-y: auto;
+      overflow-x: hidden;
       -webkit-overflow-scrolling: touch;
-      padding-right: 4px;
-    }
-    .cap-a {
-      font-size: 14px;
-      line-height: 1.35;
+      padding: 1px 10px 4px;
       text-align: center;
+      pointer-events: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+    }
+    .cap-a-box.is-scrollable { text-align: left; }
+    .cap-a {
+      font-size: 15px;
+      line-height: 1.4;
       color: #f8fafc;
       white-space: pre-wrap;
       word-break: break-word;
@@ -358,8 +453,12 @@
     @media (max-width: 500px), (max-height: 360px) {
       .pet-page { padding: 0; }
       .pet-actor { max-width: 260px; max-height: 260px; }
-      .cap-pane { left: 16px; right: 16px; max-height: 56px; }
-      .cap-a { font-size: 13px; }
+      .cap-pane { left: 16px; right: 16px; bottom: 4px; max-height: 52px; }
+      .cap-q { font-size: 11.5px; line-height: 1.4; max-height: 20px; margin-bottom: 3px; }
+      .cap-think-head { font-size: 11.5px; line-height: 1.3; margin-bottom: 4px; }
+      .cap-tbar { margin-bottom: 4px; }
+      .cap-tscroll { font-size: 11px; line-height: 1.35; }
+      .cap-a { font-size: 13.5px; line-height: 1.38; }
     }
 
     @keyframes petSquash {
@@ -370,17 +469,36 @@
       100% { transform: scale(1, 1); }
     }
     @keyframes petBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
-    @keyframes ctbar { 0% { left: -38%; } 100% { left: 100%; } }
+    @keyframes capDotPulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
+    @keyframes ctbar { 0% { left: -36%; } 100% { left: 100%; } }
   </style>
 </head>
 <body>
   <div class="pet-page st-idle" id="petPage" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
     <button class="cap-home" id="chome" type="button">待机</button>
+    <div class="cap-top">
+      <span class="cap-pill">
+        <span class="pet-dot"></span>
+        <span id="cstate">待机中</span>
+        <span id="celapsed" style="color:#94a3b8;font-weight:400;"></span>
+      </span>
+      <div class="cap-top-right">
+        <div class="cap-wave" id="cwave" data-wave-active="false" aria-hidden="true">
+          <span class="cwbar"></span>
+          <span class="cwbar"></span>
+          <span class="cwbar"></span>
+          <span class="cwbar"></span>
+          <span class="cwbar"></span>
+        </div>
+      </div>
+    </div>
+
     <div class="pet-pane">
       <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
         <div class="pet-actor" id="petActor">
           <div class="pet-shield" id="petShield" aria-hidden="true"></div>
-          <video class="pet-video" id="petVideo" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+          <video class="pet-video" id="petVideo" data-slot="a" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+          <video class="pet-video" id="petVideoB" data-slot="b" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
           <div class="pet-fallback" id="petFallback" aria-hidden="true">
             <div class="pet-fb-orb">
               <div class="pet-fb-eye l"></div>
@@ -397,27 +515,16 @@
       </div>
     </div>
 
-    <div class="cap-pane" id="capPane">
-      <div class="cap-top">
-        <span class="cap-pill">
-          <span class="pet-dot"></span>
-          <span id="cstate">待机中</span>
-          <span id="celapsed" style="color:#94a3b8;font-weight:400;"></span>
-        </span>
-        <div class="cap-top-right">
-          <div class="cap-wave" id="cwave" data-wave-active="false" aria-hidden="true">
-            <span class="cwbar"></span>
-            <span class="cwbar"></span>
-            <span class="cwbar"></span>
-            <span class="cwbar"></span>
-            <span class="cwbar"></span>
-          </div>
-        </div>
-      </div>
-      <div class="cap-q collapsed" id="cq"></div>
+    <div class="cap-pane" id="capPane" aria-live="polite">
+      <div class="cap-q collapsed is-collapsed" id="cq" hidden></div>
       <div class="cap-think" id="cthink">
+        <div class="cap-think-head">
+          <span class="cap-tdot"></span>
+          <span class="cap-tlabel" id="ctlabel">思考中…</span>
+          <span class="cap-telapsed" id="ctelapsed"></span>
+        </div>
         <div class="cap-tbar" id="ctbar"><div class="cap-tfill"></div></div>
-        <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手思考回复…</div>
+        <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手回复…</div>
       </div>
       <div class="cap-a-box" id="cabox">
         <div class="cap-a" id="ca"></div>
@@ -471,13 +578,17 @@
     var pageEl = document.getElementById("petPage");
     var stageEl = document.getElementById("petStage");
     var actorEl = document.getElementById("petActor");
-    var videoEl = document.getElementById("petVideo");
+    var videoElA = document.getElementById("petVideo");
+    var videoElB = document.getElementById("petVideoB");
+    var videoEls = [videoElA, videoElB].filter(Boolean);
     var petStatusEl = document.getElementById("petStatusText");
     var cstateEl = document.getElementById("cstate");
     var celapsedEl = document.getElementById("celapsed");
     var cwaveEl = document.getElementById("cwave");
     var barEls = cwaveEl ? cwaveEl.querySelectorAll(".cwbar") : [];
     var cqEl = document.getElementById("cq");
+    var ctlabelEl = document.getElementById("ctlabel");
+    var ctelapsedEl = document.getElementById("ctelapsed");
     var ctbarEl = document.getElementById("ctbar");
     var ctscrollEl = document.getElementById("ctscroll");
     var caboxEl = document.getElementById("cabox");
@@ -486,13 +597,26 @@
 
     var curOrbState = "idle";
     var curThinkStage = "";
-    var curClipFile = "";
+    var curThinkDetail = "";
+    var activeIdx = 0;
+    var hasFirstFrame = false;
+    var activeClipFile = "";
+    var activeClipLoop = true;
+    var desiredClipFile = "";
+    var desiredClipLoop = true;
+    var swapToken = 0;
+    var pendingSwap = false;
+    var pendingVid = null;
+    var cancelPendingWait = null;
+    var retireTimer = null;
     var oneShotPlaying = false;
     var oneShotTimer = null;
     var lastClickIdx = -1;
     var lastSeq = 0;
+    var lastTtsSeq = -1;
 
     var lastAi = "";
+    var lastUser = "";
     var lastThink = "";
     var lastAudio = "";
     var spec = null;
@@ -502,29 +626,28 @@
     var keepOrbActive = false;
     var thinkStartMs = 0;
     var smoothed = [0, 0, 0, 0, 0];
+    var questionTimer = null;
     var returnTimer = null;
     var userScrollUntil = 0;
+    var thinkScrollUntil = 0;
     var scrollStartAt = 0;
     var scrollLastTick = 0;
+    var scrollPos = 0;
 
-    function markVideoPending() {
-      if (videoEl) videoEl.classList.remove("is-ready");
-      if (actorEl) actorEl.classList.remove("is-ready");
+    function getActiveVideo() {
+      return videoEls[activeIdx] || videoEls[0] || null;
     }
 
-    function markVideoReady() {
-      if (videoEl) videoEl.classList.add("is-ready");
-      if (actorEl) actorEl.classList.add("is-ready");
-      setFallback(false);
+    function initVideoElement(vid) {
+      if (!vid) return;
+      vid.muted = true;
+      vid.volume = 0;
+      vid.controls = false;
+      vid.setAttribute("playsinline", "");
+      vid.setAttribute("webkit-playsinline", "");
     }
 
-    if (videoEl) {
-      videoEl.muted = true;
-      videoEl.volume = 0;
-      videoEl.controls = false;
-      videoEl.setAttribute("playsinline", "");
-      videoEl.setAttribute("webkit-playsinline", "");
-    }
+    videoEls.forEach(initVideoElement);
 
     function mdToPlain(raw) {
       var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
@@ -578,28 +701,214 @@
       return ASSETS_PREFIX + "/" + encodeURIComponent(filename);
     }
 
+    function clearPendingWait() {
+      if (cancelPendingWait) {
+        var fn = cancelPendingWait;
+        cancelPendingWait = null;
+        fn();
+      }
+    }
+
+    function commitSwap(targetVid, targetIdx, filename, loop, token) {
+      if (token !== swapToken || !targetVid) return;
+      var prevVid = hasFirstFrame ? getActiveVideo() : null;
+      if (retireTimer) {
+        clearTimeout(retireTimer);
+        retireTimer = null;
+      }
+
+      if (prevVid && prevVid !== targetVid) {
+        prevVid.classList.remove("is-active", "is-ready", "is-loading");
+        prevVid.classList.add("is-prev");
+      }
+
+      targetVid.classList.remove("is-loading", "is-prev");
+      targetVid.classList.add("is-active", "is-ready");
+
+      activeIdx = targetIdx;
+      activeClipFile = filename;
+      activeClipLoop = loop;
+      pendingSwap = false;
+      pendingVid = null;
+
+      if (!hasFirstFrame) {
+        hasFirstFrame = true;
+        if (actorEl) actorEl.classList.add("is-ready");
+      }
+      setFallback(false);
+
+      if (prevVid && prevVid !== targetVid) {
+        var retired = prevVid;
+        retireTimer = setTimeout(function () {
+          retireTimer = null;
+          if (retired !== getActiveVideo()) {
+            retired.classList.remove("is-prev", "is-active", "is-ready");
+            try { retired.pause(); } catch (_) {}
+          }
+        }, 120);
+      }
+    }
+
+    function waitAndCommit(targetVid, targetIdx, filename, loop, token, isColdStart) {
+      var settled = false;
+      var frameScheduled = false;
+      var fallbackTimer = null;
+
+      function cleanup() {
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        targetVid.removeEventListener("playing", onPlaying);
+        targetVid.removeEventListener("canplay", onCanPlay);
+        targetVid.removeEventListener("loadeddata", onCanPlay);
+      }
+
+      function commitNow() {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (token !== swapToken) return;
+        commitSwap(targetVid, targetIdx, filename, loop, token);
+      }
+
+      function scheduleFrameCommit() {
+        if (settled || frameScheduled || token !== swapToken) {
+          if (token !== swapToken) cleanup();
+          return;
+        }
+        frameScheduled = true;
+        if (typeof targetVid.requestVideoFrameCallback === "function") {
+          var vfcDone = false;
+          var vfcGuard = setTimeout(function () {
+            if (!vfcDone) {
+              vfcDone = true;
+              commitNow();
+            }
+          }, 80);
+          try {
+            targetVid.requestVideoFrameCallback(function () {
+              if (!vfcDone) {
+                vfcDone = true;
+                clearTimeout(vfcGuard);
+                commitNow();
+              }
+            });
+            return;
+          } catch (_) {
+            clearTimeout(vfcGuard);
+          }
+        }
+        requestAnimationFrame(function () {
+          requestAnimationFrame(commitNow);
+        });
+      }
+
+      function onPlaying() {
+        if (token !== swapToken) { cleanup(); return; }
+        if (targetVid.readyState >= 2) {
+          scheduleFrameCommit();
+        }
+      }
+
+      function onCanPlay() {
+        if (token !== swapToken) { cleanup(); return; }
+        if (targetVid.readyState >= 2) {
+          if (!targetVid.paused) {
+            scheduleFrameCommit();
+          } else if (!fallbackTimer) {
+            fallbackTimer = setTimeout(function () {
+              fallbackTimer = null;
+              if (token === swapToken && targetVid.readyState >= 2) {
+                commitNow();
+              }
+            }, isColdStart ? 180 : 120);
+          }
+        }
+      }
+
+      targetVid.addEventListener("playing", onPlaying);
+      targetVid.addEventListener("canplay", onCanPlay);
+      targetVid.addEventListener("loadeddata", onCanPlay);
+
+      cancelPendingWait = function () {
+        settled = true;
+        cleanup();
+      };
+
+      var p = targetVid.play();
+      if (p && typeof p.then === "function") {
+        p.then(function () {
+          if (token === swapToken && targetVid.readyState >= 2) {
+            scheduleFrameCommit();
+          }
+        }).catch(function () {
+          if (token === swapToken && targetVid.readyState >= 2) {
+            commitNow();
+          }
+        });
+      }
+
+      if (!targetVid.paused && targetVid.readyState >= 2) {
+        scheduleFrameCommit();
+      }
+    }
+
     function playClip(filename, opts) {
-      if (!videoEl || !filename) return;
+      if (!videoEls.length || !filename) return;
       opts = opts || {};
       var loop = opts.loop !== false;
       var force = !!opts.force;
-      if (!force && curClipFile === filename && videoEl.loop === loop) return;
-      curClipFile = filename;
-      videoEl.muted = true;
-      videoEl.volume = 0;
-      videoEl.loop = loop;
+      if (!force && desiredClipFile === filename && desiredClipLoop === loop) return;
+
+      desiredClipFile = filename;
+      desiredClipLoop = loop;
       var src = clipUrl(filename);
-      if (videoEl.getAttribute("data-src") !== src) {
-        markVideoPending();
-        videoEl.setAttribute("data-src", src);
-        videoEl.src = src;
-      } else if (force) {
-        try { videoEl.currentTime = 0; } catch (_) {}
+      var activeVid = getActiveVideo();
+
+      // Already visible on active buffer with no pending swap: update loop / restart in place with zero flash.
+      if (hasFirstFrame && !pendingSwap && activeVid && activeClipFile === filename) {
+        activeVid.muted = true;
+        activeVid.volume = 0;
+        activeVid.loop = loop;
+        activeClipLoop = loop;
+        if (!loop || activeVid.ended || force) {
+          try { activeVid.currentTime = 0; } catch (_) {}
+        }
+        var pSame = activeVid.play();
+        if (pSame && typeof pSame.catch === "function") pSame.catch(function () {});
+        return;
       }
-      var p = videoEl.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(function () {});
+
+      clearPendingWait();
+      if (retireTimer) {
+        clearTimeout(retireTimer);
+        retireTimer = null;
       }
+
+      var targetIdx = (hasFirstFrame && videoEls.length > 1) ? (1 - activeIdx) : activeIdx;
+      var targetVid = videoEls[targetIdx];
+      var token = ++swapToken;
+      pendingSwap = true;
+      pendingVid = targetVid;
+
+      targetVid.muted = true;
+      targetVid.volume = 0;
+      targetVid.loop = loop;
+      targetVid.classList.remove("is-prev", "is-active", "is-ready");
+      targetVid.classList.add("is-loading");
+
+      var canReuseBuffered = targetVid.getAttribute("data-src") === src && targetVid.readyState >= 2;
+      if (canReuseBuffered) {
+        if (!loop || targetVid.ended) {
+          try { targetVid.currentTime = 0; } catch (_) {}
+        }
+      } else {
+        targetVid.setAttribute("data-src", src);
+        targetVid.src = src;
+      }
+
+      waitAndCommit(targetVid, targetIdx, filename, loop, token, !hasFirstFrame);
     }
 
     function finishOneShot() {
@@ -609,16 +918,40 @@
       }
       if (!oneShotPlaying) return;
       oneShotPlaying = false;
-      playClip(pickClipForState(curOrbState, curThinkStage), { loop: true, force: true });
+      playClip(pickClipForState(curOrbState, curThinkStage), { loop: true });
     }
 
-    if (videoEl) {
-      videoEl.addEventListener("loadeddata", function () { markVideoReady(); });
-      videoEl.addEventListener("canplay", function () { markVideoReady(); });
-      videoEl.addEventListener("playing", function () { markVideoReady(); });
-      videoEl.addEventListener("error", function () { setFallback(true); });
-      videoEl.addEventListener("ended", finishOneShot);
-    }
+    videoEls.forEach(function (vid) {
+      vid.addEventListener("ended", function () {
+        if (vid !== getActiveVideo()) return;
+        if (pendingSwap) return;
+        finishOneShot();
+      });
+      vid.addEventListener("error", function () {
+        if (!hasFirstFrame) {
+          pendingSwap = false;
+          pendingVid = null;
+          setFallback(true);
+          return;
+        }
+        if (vid === pendingVid && pendingSwap) {
+          clearPendingWait();
+          pendingSwap = false;
+          pendingVid = null;
+          desiredClipFile = activeClipFile;
+          desiredClipLoop = activeClipLoop;
+          vid.classList.remove("is-loading", "is-prev", "is-active", "is-ready");
+          var curVid = getActiveVideo();
+          if (oneShotPlaying && curVid && curVid.ended) {
+            finishOneShot();
+          }
+          return;
+        }
+        if (vid === getActiveVideo() && vid.readyState === 0) {
+          setFallback(true);
+        }
+      });
+    });
 
     function handlePoke() {
       triggerSquash();
@@ -668,10 +1001,32 @@
       }).catch(function () {});
     }
 
+    function scheduleAutoReturnHome(delayMs) {
+      clearTimeout(returnTimer);
+      returnTimer = setTimeout(function () {
+        if (curOrbState !== "idle" || ttsActive || keepOrbActive) return;
+        if (Date.now() < userScrollUntil) {
+          scheduleAutoReturnHome(2500);
+          return;
+        }
+        goHome();
+      }, delayMs || IDLE_MS);
+    }
+
     if (homeBtnEl) homeBtnEl.addEventListener("click", goHome);
     if (caboxEl) {
       ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {
-        caboxEl.addEventListener(ev, function () { userScrollUntil = Date.now() + 8000; }, { passive: true });
+        caboxEl.addEventListener(ev, function () {
+          userScrollUntil = Date.now() + 8000;
+          scrollLastTick = 0;
+        }, { passive: true });
+      });
+    }
+    if (ctscrollEl) {
+      ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {
+        ctscrollEl.addEventListener(ev, function () {
+          thinkScrollUntil = Date.now() + 8000;
+        }, { passive: true });
       });
     }
 
@@ -691,11 +1046,12 @@
       setBars(smoothed, false);
     }
 
-    function loadSpectrum(url, startedMs) {
+    function loadSpectrum(url, startedMs, ttsSeq) {
       if (!url) return;
       specStart = startedMs || Date.now();
-      if (url === lastAudio && spec) return;
+      if (url === lastAudio && spec && ttsSeq === lastTtsSeq) return;
       lastAudio = url;
+      lastTtsSeq = ttsSeq;
       spec = null;
       fetch(url)
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -706,6 +1062,85 @@
           }
         })
         .catch(function () {});
+    }
+
+    function updateScrollableClass() {
+      if (!caboxEl) return;
+      var overflow = caboxEl.scrollHeight > caboxEl.clientHeight + 3;
+      caboxEl.classList.toggle("is-scrollable", overflow);
+    }
+
+    function renderThinkingProgress(nowMs) {
+      if (curOrbState !== "thinking") return;
+      var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
+      var secText = sec > 0 ? (sec + "s") : "";
+      if (ctelapsedEl) ctelapsedEl.textContent = secText;
+      if (celapsedEl) celapsedEl.textContent = sec > 0 ? (" " + secText) : "";
+      var isSynth = curThinkStage === "synthesizing";
+      if (ctbarEl) ctbarEl.classList.toggle("stage-synth", isSynth);
+      var lbl = curThinkDetail || "思考中…";
+      if (isSynth) {
+        lbl = curThinkDetail || "已收到回复，正在合成语音…";
+      } else if (!lastThink) {
+        if (sec >= 12) lbl = "回复较长，请稍候…";
+        else if (sec >= 5) lbl = "模型深度思考中…";
+        else lbl = curThinkDetail || "思考中…";
+      }
+      if (ctlabelEl) ctlabelEl.textContent = lbl;
+      if (cstateEl) cstateEl.textContent = lbl;
+      if (!lastThink && ctscrollEl) {
+        ctscrollEl.classList.remove("has-stream");
+        ctscrollEl.textContent = isSynth
+          ? "文本已就绪，正在生成自然语音播报…"
+          : (sec >= 10 ? "对话耗时稍长，正在整理完整回答…" : "已收到问题，正在等待助手思考回复…");
+      }
+    }
+
+    function updateCaptionLayout(st, userText, aiText) {
+      var cleanUser = mdToPlain(userText);
+      var cleanAi = (st === "thinking") ? "" : mdToPlain(aiText);
+      var userChanged = cleanUser !== lastUser;
+      var aiChanged = cleanAi !== lastAi;
+
+      if (cqEl) {
+        if (!cleanUser) {
+          cqEl.textContent = "";
+          cqEl.setAttribute("hidden", "");
+          cqEl.classList.add("collapsed", "is-collapsed");
+        } else {
+          cqEl.textContent = cleanUser;
+          cqEl.removeAttribute("hidden");
+          if (st === "listening" || st === "thinking" || !cleanAi || userChanged) {
+            clearTimeout(questionTimer);
+            cqEl.classList.remove("collapsed", "is-collapsed");
+          }
+        }
+      }
+
+      if (st !== "thinking" && caEl && aiChanged) {
+        lastAi = cleanAi;
+        ttsDurMs = 0;
+        caEl.textContent = cleanAi;
+        scrollPos = 0;
+        if (caboxEl) caboxEl.scrollTop = 0;
+        scrollStartAt = Date.now() + 1200;
+        scrollLastTick = 0;
+      }
+
+      if (st !== "thinking" && (aiChanged || userChanged)) {
+        clearTimeout(questionTimer);
+        if (cleanAi && cleanUser && (st === "speaking" || st === "idle")) {
+          questionTimer = setTimeout(function () {
+            if (cqEl && lastAi) {
+              cqEl.classList.add("collapsed", "is-collapsed");
+              updateScrollableClass();
+            }
+          }, 2200);
+        }
+      }
+
+      lastUser = cleanUser;
+      updateScrollableClass();
     }
 
     function tick() {
@@ -730,24 +1165,38 @@
         resetBars();
       }
 
-      if (curOrbState === "thinking" && celapsedEl) {
-        var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
-        celapsedEl.textContent = sec > 0 ? (" " + sec + "s") : "";
-      } else if (celapsedEl && celapsedEl.textContent) {
-        celapsedEl.textContent = "";
-      }
-
-      if (curOrbState !== "thinking" && lastAi && caboxEl && nowMs >= scrollStartAt && nowMs > userScrollUntil) {
-        var maxScroll = caboxEl.scrollHeight - caboxEl.clientHeight;
-        if (maxScroll > 3 && scrollLastTick > 0 && caboxEl.scrollTop < maxScroll) {
-          var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
-          var speed = 26;
-          if (ttsDurMs > 2500) {
-            speed = Math.max(18, Math.min(64, maxScroll / Math.max(2.0, (ttsDurMs - 1400) / 1000)));
+      if (curOrbState === "thinking") {
+        renderThinkingProgress(nowMs);
+        if (ctscrollEl && lastThink && nowMs >= thinkScrollUntil) {
+          var tMax = ctscrollEl.scrollHeight - ctscrollEl.clientHeight;
+          if (tMax > 2 && ctscrollEl.scrollTop < tMax) {
+            ctscrollEl.scrollTop = Math.min(tMax, ctscrollEl.scrollTop + 0.65);
           }
-          caboxEl.scrollTop = Math.min(maxScroll, caboxEl.scrollTop + speed * dt);
         }
-        scrollLastTick = nowMs;
+      } else {
+        if (celapsedEl && celapsedEl.textContent) celapsedEl.textContent = "";
+        if (ctelapsedEl && ctelapsedEl.textContent) ctelapsedEl.textContent = "";
+        if (caboxEl && lastAi && nowMs >= scrollStartAt && nowMs >= userScrollUntil) {
+          var maxScroll = caboxEl.scrollHeight - caboxEl.clientHeight;
+          if (maxScroll > 3) {
+            caboxEl.classList.add("is-scrollable");
+            if (scrollLastTick <= 0) {
+              scrollPos = caboxEl.scrollTop;
+            } else if (caboxEl.scrollTop < maxScroll) {
+              var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
+              var speed = 28;
+              if (ttsDurMs > 2500) {
+                var availSec = Math.max(2.0, (ttsDurMs - 1400) / 1000);
+                speed = Math.max(18, Math.min(68, maxScroll / availSec));
+              }
+              scrollPos = Math.min(maxScroll, scrollPos + speed * dt);
+              caboxEl.scrollTop = scrollPos;
+            }
+            scrollLastTick = nowMs;
+          } else {
+            caboxEl.classList.remove("is-scrollable");
+          }
+        }
       }
       requestAnimationFrame(tick);
     }
@@ -787,52 +1236,47 @@
         playClip(pickClipForState(st, tg), { loop: true });
       }
 
-      var u = mdToPlain(s.caption_user || s.user_text || "");
-      var ai = st === "thinking" ? "" : mdToPlain(s.caption_ai || s.subtitle || "");
-      if (cqEl) {
-        cqEl.textContent = u;
-        cqEl.classList.toggle("collapsed", !u);
-      }
+      var uText = typeof s.caption_user === "string"
+        ? s.caption_user
+        : (typeof s.user_text === "string" ? s.user_text : "");
+      var aiText = typeof s.caption_ai === "string"
+        ? s.caption_ai
+        : (typeof s.subtitle === "string" ? s.subtitle : "");
+      updateCaptionLayout(st, uText, aiText);
 
       if (st === "thinking") {
-        var thinkDetail = mdToPlain(s.thinking_detail || "");
+        curThinkDetail = mdToPlain(s.thinking_detail || "");
         var ts = Number(s.thinking_started_at_ms) || 0;
         if (ts > 0) thinkStartMs = ts;
         else if (prev !== "thinking" || thinkStartMs <= 0) thinkStartMs = Date.now();
-        var isSynth = tg === "synthesizing";
-        if (ctbarEl) ctbarEl.className = "cap-tbar" + (isSynth ? " stage-synth" : "");
-        if (cstateEl) cstateEl.textContent = isSynth ? (thinkDetail || "正在合成语音…") : (thinkDetail || STATE_LABELS.thinking);
         var th = mdToPlain(s.thinking_text || "");
-        if (th !== lastThink && ctscrollEl) {
+        if (th !== lastThink) {
           lastThink = th;
-          ctscrollEl.textContent = th || (isSynth ? "文本已就绪，正在生成自然语音播报…" : "已收到问题，正在等待助手思考回复…");
-          ctscrollEl.scrollTop = ctscrollEl.scrollHeight;
+          if (th && ctscrollEl) {
+            ctscrollEl.classList.add("has-stream");
+            ctscrollEl.textContent = th;
+            if (Date.now() > thinkScrollUntil) {
+              ctscrollEl.scrollTop = Math.max(0, ctscrollEl.scrollHeight - ctscrollEl.clientHeight);
+            }
+          }
         }
+        renderThinkingProgress(Date.now());
       } else {
         if (cstateEl) cstateEl.textContent = badgeLbl;
         lastThink = "";
+        curThinkDetail = "";
         thinkStartMs = 0;
-        if (ai !== lastAi && caEl) {
-          lastAi = ai;
-          caEl.textContent = ai || (st === "listening" ? "请说话…" : "点按桌宠可本地互动；待机中");
-          if (caboxEl) caboxEl.scrollTop = 0;
-          scrollStartAt = Date.now() + 1200;
-          scrollLastTick = 0;
-        }
       }
 
-      if (st === "speaking" && s.audio_spectrum_url) {
-        ttsDurMs = Number(s.tts_duration_ms) || ttsDurMs;
-        loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now());
-      } else if (st !== "speaking") {
+      if (st === "speaking") {
+        if (Number(s.tts_duration_ms) > 0) ttsDurMs = Number(s.tts_duration_ms);
+        if (s.audio_spectrum_url) {
+          loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now(), Number(s.tts_seq) || 0);
+        }
+      } else {
         resetBars();
         if (prev === "speaking" && st === "idle" && !ttsActive && !keepOrbActive) {
-          clearTimeout(returnTimer);
-          returnTimer = setTimeout(function () {
-            if (curOrbState !== "idle" || ttsActive || keepOrbActive) return;
-            if (Date.now() < userScrollUntil) return;
-            goHome();
-          }, IDLE_MS);
+          scheduleAutoReturnHome(IDLE_MS);
         }
       }
     }
@@ -842,8 +1286,22 @@
       pickClipForState: pickClipForState,
       handlePoke: handlePoke,
       goHome: goHome,
+      mdToPlain: mdToPlain,
       stateClips: STATE_CLIPS,
-      clickClips: CLICK_CLIPS
+      clickClips: CLICK_CLIPS,
+      getStatus: function () {
+        return {
+          orbState: curOrbState,
+          hasFirstFrame: hasFirstFrame,
+          activeSlot: activeIdx,
+          activeClipFile: activeClipFile,
+          pendingSwap: pendingSwap,
+          oneShotPlaying: oneShotPlaying,
+          questionCollapsed: cqEl ? (cqEl.hasAttribute("hidden") || cqEl.classList.contains("is-collapsed")) : true,
+          scrollable: caboxEl ? caboxEl.classList.contains("is-scrollable") : false,
+          scrollTop: caboxEl ? caboxEl.scrollTop : 0
+        };
+      }
     };
 
     if (window.phonebox && typeof window.phonebox.on === "function") {

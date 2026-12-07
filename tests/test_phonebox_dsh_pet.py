@@ -320,9 +320,15 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert w_pet["options"]["url"] == ""
         pet_html = w_pet["options"]["html"]
         assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
-        assert "<video" in pet_html and "muted" in pet_html and "playsinline" in pet_html
+        assert pet_html.count("<video ") == 2
+        assert 'id="petVideo"' in pet_html and 'id="petVideoB"' in pet_html
+        assert "muted" in pet_html and "playsinline" in pet_html
         assert "pet-shield" in pet_html
         assert "is-ready" in pet_html
+        assert "is-loading" in pet_html and "is-prev" in pet_html and "is-active" in pet_html
+        assert "hasFirstFrame" in pet_html and "commitSwap" in pet_html
+        assert "markVideoPending" not in pet_html
+        assert 'actor.classList.remove("is-ready")' not in pet_html
         assert "controlslist" in pet_html
         assert "/api/orb" in pet_html
         assert "is-squashing" in pet_html
@@ -330,8 +336,14 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert ":3080" not in pet_html
         assert "pointermove" not in pet_html
         assert "draggable" not in pet_html
-        assert "cap-pill" in w_cap["options"]["html"]
-        assert "display: none" in w_cap["options"]["html"]
+        cap_html = w_cap["options"]["html"]
+        assert "cap-pill" in cap_html
+        assert "display: none" in cap_html
+        assert "align-items: center" in cap_html
+        assert "text-align: center" in cap_html
+        assert ".cap-a-box.is-scrollable" in cap_html
+        assert "questionTimer" in cap_html
+        assert "scrollPos" in cap_html
 
         # 3) --all-pages updates both cleanly in one PUT without duplicating pages
         puts_before = pb.put_count
@@ -425,14 +437,22 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
 
-        # 1) Standalone self-hosted pet page returns 200 HTML with <video>, static webm assets, no iframe/proxy/drag
+        # 1) Standalone self-hosted pet page returns 200 HTML with dual <video> A/B buffers,
+        # centered scrolling bottom captions, static webm assets, and no iframe/proxy/drag
         st, _, pet_page_html = _http_req(f"{base}/phonebox/dsh-pet")
         assert st == 200
-        assert "<video" in pet_page_html
+        assert pet_page_html.count("<video ") == 2
+        assert 'id="petVideo"' in pet_page_html and 'id="petVideoB"' in pet_page_html
         assert "muted" in pet_page_html and "playsinline" in pet_page_html
         assert "pet-shield" in pet_page_html
         assert "is-ready" in pet_page_html
+        assert "is-loading" in pet_page_html and "is-prev" in pet_page_html and "is-active" in pet_page_html
+        assert "hasFirstFrame" in pet_page_html and "commitSwap" in pet_page_html
+        assert "markVideoPending" not in pet_page_html
+        assert 'actorEl.classList.remove("is-ready")' not in pet_page_html
         assert "max-height: 64px" in pet_page_html
+        assert ".cap-a-box.is-scrollable" in pet_page_html
+        assert "questionTimer" in pet_page_html
         assert DSH_PET_ASSETS_STATIC_PREFIX in pet_page_html
         assert "待机呼吸休闲.webm" in pet_page_html
         assert "/api/orb" in pet_page_html
@@ -695,3 +715,59 @@ def test_config_validation_example_layout_and_docs_attribution() -> None:
         doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
         assert DSH_PET_REPO_URL in doc_text, f"{doc_rel} must link {DSH_PET_REPO_URL}"
         assert "CC BY-NC-SA 4.0" in doc_text, f"{doc_rel} must mention CC BY-NC-SA 4.0"
+
+
+def test_dsh_pet_seamless_dual_video_and_centered_caption_scroll() -> None:
+    """Lock in no-flash dual-video clip swaps, orb-parity centered scrolling captions, and default orb page id."""
+    assert DEFAULT_ORB_PAGE_ID == "laoai-orb"
+    assert PhoneBoxConfig().orb_page_id == "laoai-orb"
+
+    pet_html = (REPO_ROOT / "src" / "lx04_onebot" / "web" / "static" / "phonebox-dsh-pet.html").read_text(
+        encoding="utf-8"
+    )
+    orb_html = (REPO_ROOT / "src" / "lx04_onebot" / "web" / "static" / "phonebox-orb.html").read_text(
+        encoding="utf-8"
+    )
+
+    # 1) Dual <video> A/B seamless swap: cold-start shield only, never re-shown on subsequent clip changes
+    assert pet_html.count("<video ") == 2
+    assert 'id="petVideo" data-slot="a"' in pet_html
+    assert 'id="petVideoB" data-slot="b"' in pet_html
+    assert ".pet-video.is-loading" in pet_html
+    assert ".pet-video.is-prev" in pet_html
+    assert ".pet-video.is-active.is-ready" in pet_html
+    assert "var hasFirstFrame = false;" in pet_html
+    assert "if (!hasFirstFrame)" in pet_html
+    assert 'actorEl.classList.add("is-ready")' in pet_html
+    assert 'actorEl.classList.remove("is-ready")' not in pet_html
+    assert "markVideoPending" not in pet_html
+    assert "canReuseBuffered" in pet_html
+    assert "if (pendingSwap) return;" in pet_html
+    assert 'setFallback(true)' in pet_html
+
+    # 2) Overlaid compact bottom caption dock + orb-parity centered scrolling UX
+    assert ".cap-pane {" in pet_html
+    assert "position: absolute;" in pet_html
+    assert "max-height: 64px;" in pet_html
+    assert "align-items: center;" in pet_html
+    assert ".cap-think-head {" in pet_html
+    assert "width: 72%;" in pet_html
+    assert ".cap-tscroll.has-stream" in pet_html
+    assert ".cap-a-box.is-scrollable { text-align: left; }" in pet_html
+    assert ".pb-ai-scroll.is-scrollable { text-align: left; }" in orb_html
+    assert "scrollStartAt = Date.now() + 1200;" in pet_html
+    assert "updateScrollableClass()" in pet_html
+    assert "questionTimer = setTimeout(" in pet_html
+    assert "2200" in pet_html
+    assert "ttsDurMs > 2500" in pet_html
+    assert "scrollPos = Math.min(maxScroll, scrollPos + speed * dt);" in pet_html
+
+    # 3) Exported PhoneBox example JSON stays synced with dual-video + centered caption widgets
+    example_path = REPO_ROOT / "config" / "phonebox-dsh-pet-page.example.json"
+    example_data = json.loads(example_path.read_text(encoding="utf-8"))
+    w_pet, w_cap = example_data["pages"][0]["widgets"]
+    assert w_pet["options"]["html"].count("<video ") == 2
+    assert "markVideoPending" not in w_pet["options"]["html"]
+    assert 'actor.classList.remove("is-ready")' not in w_pet["options"]["html"]
+    assert ".cap-a-box.is-scrollable" in w_cap["options"]["html"]
+    assert "align-items: center" in w_cap["options"]["html"]
