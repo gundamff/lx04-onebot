@@ -33,18 +33,21 @@
       -webkit-box-align: center;
       -webkit-align-items: center;
       align-items: center;
-      -webkit-box-pack: justify;
-      -webkit-justify-content: space-between;
-      justify-content: space-between;
-      padding: 8px 26px 14px;
+      -webkit-box-pack: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      padding: 0;
       background: #000000;
     }
 
     /* Orb owns the main hero area (~68-72%) and is never squeezed small by captions */
     .pb-orb-zone {
-      position: relative;
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       width: 100%;
-      flex: 1 1 auto;
       min-height: 0;
       display: -webkit-box;
       display: -webkit-flex;
@@ -254,13 +257,18 @@
     .pb-stage.state-error .pb-eye { width: 15%; height: 5%; top: 40%; animation: none; }
     .pb-stage.state-error .pb-mouth { opacity: 0.35; }
 
-    /* Compact bottom dock: strictly bounded height so orb stays large */
+    /* Caption dock overlays the bottom bezel and scrolls. It does not reserve a fixed band. */
     .pb-captions {
-      width: 100%;
-      max-width: 680px;
+      position: absolute;
+      left: 22px;
+      right: 22px;
+      bottom: 6px;
+      z-index: 6;
+      width: auto;
+      max-width: none;
       flex: 0 0 auto;
-      height: 94px;
-      max-height: 31%;
+      height: auto;
+      max-height: 64px;
       display: -webkit-box;
       display: -webkit-flex;
       display: flex;
@@ -272,8 +280,9 @@
       -webkit-align-items: center;
       align-items: center;
       overflow: hidden;
-      margin-top: 6px;
+      margin-top: 0;
       padding: 0 6px;
+      pointer-events: auto;
     }
 
     .pb-user-line {
@@ -428,7 +437,7 @@
     }
 
     @media (max-height: 360px) {
-      .pb-stage { padding: 6px 20px 10px; }
+      .pb-stage { padding: 0; }
       .pb-orb-shell { width: 132px; height: 132px; }
       .pb-wave, .pb-wave-mirror { height: 82px; }
       .pb-wave { margin-right: 14px; }
@@ -439,7 +448,7 @@
       .pb-wave .pb-wave-bar:nth-child(3), .pb-wave-mirror .pb-wave-bar:nth-child(3) { height: 72px; }
       .pb-wave .pb-wave-bar:nth-child(4), .pb-wave-mirror .pb-wave-bar:nth-child(2) { height: 58px; }
       .pb-wave .pb-wave-bar:nth-child(5), .pb-wave-mirror .pb-wave-bar:nth-child(1) { height: 40px; }
-      .pb-captions { height: 80px; max-height: 31%; margin-top: 4px; }
+      .pb-captions { left: 16px; right: 16px; bottom: 4px; height: auto; max-height: 52px; margin-top: 0; }
       .pb-user-line { font-size: 11.5px; line-height: 1.4; max-height: 20px; margin-bottom: 3px; }
       .pb-think-head { font-size: 11.5px; line-height: 1.3; margin-bottom: 4px; }
       .pb-think-bar { margin-bottom: 4px; }

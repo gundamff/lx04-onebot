@@ -739,17 +739,21 @@ def build_custom_html_dsh_pet_widget_snippet(
     click_clips_js = json.dumps(list(SELF_HOSTED_CLICK_CLIPS), ensure_ascii=False)
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ width: 100%; height: 100%; background: transparent; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation; }}
-  .pet-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px; background: radial-gradient(circle at 50% 56%, rgba(56,189,248,.10) 0%, rgba(0,0,0,0) 68%); border-radius: 14px; transition: background .25s ease; }}
-  .pet-wrap.st-listening {{ background: radial-gradient(circle at 50% 56%, rgba(52,211,153,.20) 0%, rgba(0,0,0,0) 70%); }}
-  .pet-wrap.st-thinking {{ background: radial-gradient(circle at 50% 56%, rgba(167,139,250,.22) 0%, rgba(0,0,0,0) 70%); }}
-  .pet-wrap.st-speaking {{ background: radial-gradient(circle at 50% 56%, rgba(56,189,248,.22) 0%, rgba(0,0,0,0) 70%); }}
-  .pet-wrap.st-error {{ background: radial-gradient(circle at 50% 56%, rgba(251,113,133,.22) 0%, rgba(0,0,0,0) 70%); }}
-  .pet-stage {{ position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; }}
-  .pet-actor {{ position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; transform-origin: 50% 82%; will-change: transform; }}
+  html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation; }}
+  .pet-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4px; background: #000; transition: background .25s ease; }}
+  .pet-wrap.st-listening {{ background: radial-gradient(circle at 50% 50%, rgba(52,211,153,.20) 0%, #000 70%); }}
+  .pet-wrap.st-thinking {{ background: radial-gradient(circle at 50% 50%, rgba(167,139,250,.22) 0%, #000 70%); }}
+  .pet-wrap.st-speaking {{ background: radial-gradient(circle at 50% 50%, rgba(56,189,248,.22) 0%, #000 70%); }}
+  .pet-wrap.st-error {{ background: radial-gradient(circle at 50% 50%, rgba(251,113,133,.22) 0%, #000 70%); }}
+  .pet-stage {{ position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden; }}
+  .pet-actor {{ position: relative; width: min(90%, 380px); height: min(94%, 360px); display: flex; align-items: center; justify-content: center; transform-origin: 50% 82%; will-change: transform; overflow: hidden; }}
   .pet-actor.is-squashing {{ animation: petSquash .36s cubic-bezier(.22,1,.36,1); }}
-  .pet-video {{ max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }}
-  .pet-badge {{ position: absolute; left: 8px; bottom: 6px; z-index: 5; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.3; background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }}
+  .pet-video {{ position: absolute; left: 50%; top: 46%; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; object-position: center 40%; transform: translate(-50%, -50%) scale(1.42); background: #000; opacity: 0; pointer-events: none; }}
+  .pet-video.is-ready {{ opacity: 1; }}
+  .pet-video::-webkit-media-controls, .pet-video::-webkit-media-controls-enclosure, .pet-video::-webkit-media-controls-panel, .pet-video::-webkit-media-controls-overlay-play-button, .pet-video::-webkit-media-controls-start-playback-button {{ display: none !important; -webkit-appearance: none; opacity: 0 !important; width: 0 !important; height: 0 !important; pointer-events: none; }}
+  .pet-shield {{ position: absolute; inset: 0; z-index: 4; background: #000; pointer-events: none; }}
+  .pet-actor.is-ready .pet-shield, .pet-wrap.is-fallback .pet-shield {{ display: none; }}
+  .pet-badge {{ position: absolute; left: 8px; top: 6px; z-index: 7; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.3; background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }}
   .pet-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: #94a3b8; }}
   .pet-wrap.st-listening .pet-dot {{ background: #34d399; }}
   .pet-wrap.st-thinking .pet-dot {{ background: #a78bfa; }}
@@ -780,7 +784,8 @@ def build_custom_html_dsh_pet_widget_snippet(
 <div class="pet-wrap st-idle" id="petWrap" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
   <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
     <div class="pet-actor" id="petActor">
-      <video class="pet-video" id="petVideo" muted playsinline autoplay loop preload="auto"></video>
+      <div class="pet-shield" id="petShield" aria-hidden="true"></div>
+      <video class="pet-video" id="petVideo" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
       <div class="pet-fallback" id="petFallback" aria-hidden="true">
         <div class="pet-fb-orb">
           <div class="pet-fb-eye l"></div>
@@ -817,9 +822,23 @@ def build_custom_html_dsh_pet_widget_snippet(
   var lastClickIdx = -1;
   var lastSeq = 0;
 
+  function markVideoPending() {{
+    if (video) video.classList.remove("is-ready");
+    if (actor) actor.classList.remove("is-ready");
+  }}
+
+  function markVideoReady() {{
+    if (video) video.classList.add("is-ready");
+    if (actor) actor.classList.add("is-ready");
+    setFallback(false);
+  }}
+
   if (video) {{
     video.muted = true;
     video.volume = 0;
+    video.controls = false;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
   }}
 
   function setFallback(on) {{
@@ -860,6 +879,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     video.loop = loop;
     var src = clipUrl(filename);
     if (video.getAttribute("data-src") !== src) {{
+      markVideoPending();
       video.setAttribute("data-src", src);
       video.src = src;
     }} else if (force) {{
@@ -882,15 +902,11 @@ def build_custom_html_dsh_pet_widget_snippet(
   }}
 
   if (video) {{
-    video.addEventListener("loadeddata", function () {{
-      setFallback(false);
-    }});
-    video.addEventListener("error", function () {{
-      setFallback(true);
-    }});
-    video.addEventListener("ended", function () {{
-      finishOneShot();
-    }});
+    video.addEventListener("loadeddata", function () {{ markVideoReady(); }});
+    video.addEventListener("canplay", function () {{ markVideoReady(); }});
+    video.addEventListener("playing", function () {{ markVideoReady(); }});
+    video.addEventListener("error", function () {{ setFallback(true); }});
+    video.addEventListener("ended", function () {{ finishOneShot(); }});
   }}
 
   function applyOrbSnap(s) {{
@@ -994,10 +1010,10 @@ def build_custom_html_caption_widget_snippet(
     )
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ width: 100%; height: 100%; background: transparent; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; padding: 10px 12px; gap: 6px; background: rgba(7,11,20,.78); border: 1px solid rgba(148,163,184,.18); border-radius: 14px; }}
-  .cap-top {{ flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
-  .cap-pill {{ display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: rgba(30,41,59,.85); border: 1px solid rgba(148,163,184,.26); color: #e2e8f0; }}
+  html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
+  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 2px 14px 4px; gap: 1px; background: #000; border: none; border-radius: 0; }}
+  .cap-top {{ flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 0; }}
+  .cap-pill {{ display: none; }}
   .cap-dot {{ width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }}
   .cap-wrap.st-listening .cap-dot {{ background: #34d399; }}
   .cap-wrap.st-thinking .cap-dot {{ background: #a78bfa; }}
@@ -1007,8 +1023,8 @@ def build_custom_html_caption_widget_snippet(
   .cap-wave {{ display: flex; align-items: center; height: 22px; gap: 3px; opacity: .2; transition: opacity .15s ease; }}
   .cap-wave.is-active {{ opacity: 1; }}
   .cwbar {{ display: block; width: 4px; height: 20px; border-radius: 999px; background: linear-gradient(180deg, #38bdf8, #4ade80); transform-origin: center center; transform: scaleY(0.18); }}
-  .cap-home {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.68); color: #cbd5e1; border-radius: 999px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; }}
-  .cap-q {{ flex: 0 0 auto; font-size: 12.5px; line-height: 1.38; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; }}
+  .cap-home {{ position: absolute; top: 2px; right: 10px; z-index: 5; border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.78); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; }}
+  .cap-q {{ flex: 0 0 auto; font-size: 12px; line-height: 1.3; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 18px; padding-right: 48px; }}
   .cap-q.collapsed {{ opacity: 0; max-height: 0; overflow: hidden; margin: 0; }}
   .cap-think {{ display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; gap: 5px; }}
   .cap-wrap.st-thinking .cap-think {{ display: flex; }}
@@ -1018,7 +1034,7 @@ def build_custom_html_caption_widget_snippet(
   .cap-tbar.stage-synth .cap-tfill {{ animation: none; width: 84%; }}
   .cap-tscroll {{ flex: 1 1 auto; min-height: 0; overflow-y: auto; font-size: 12.5px; line-height: 1.42; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; }}
   .cap-a-box {{ flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-right: 4px; }}
-  .cap-a {{ font-size: 15px; line-height: 1.45; color: #f8fafc; white-space: pre-wrap; word-break: break-word; }}
+  .cap-a {{ font-size: 14px; line-height: 1.3; color: #f8fafc; white-space: pre-wrap; word-break: break-word; }}
   .cap-a-box::-webkit-scrollbar, .cap-tscroll::-webkit-scrollbar {{ width: 3px; }}
   .cap-a-box::-webkit-scrollbar-thumb, .cap-tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
   @media (max-height: 180px) {{
@@ -1042,7 +1058,7 @@ def build_custom_html_caption_widget_snippet(
     <div class="cap-tbar" id="ctbar"><div class="cap-tfill"></div></div>
     <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手思考回复…</div>
   </div>
-  <div class="cap-a-box" id="cabox"><div class="cap-a" id="ca">唤醒后这里会显示字幕与播报进度</div></div>
+  <div class="cap-a-box" id="cabox"><div class="cap-a" id="ca"></div></div>
 </div>
 <script>
 (function () {{
@@ -1245,9 +1261,9 @@ def build_dsh_pet_page_config(
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page with self-hosted desktop-pet + caption/spectrum widgets.
 
-    Default grid layout (12x6):
-      - Pet stage widget    : x=0, y=0, w=6, h=6 (self-hosted webm clips from :8875, click+squash, no drag)
-      - Caption/wave widget : x=6, y=0, w=6, h=6 (optional; can be moved, resized, or replaced)
+    Default grid layout (12x6), same full-bleed idea as laoai-orb:
+      - Pet stage widget    : x=0, y=0, w=12, h=5 (self-hosted webm clips from :8875, click+squash, no drag)
+      - Caption/wave widget : x=0, y=5, w=12, h=1 (optional bottom strip; can be moved or replaced)
     """
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     eff_page_id = (page_id or DEFAULT_DSH_PET_PAGE_ID).strip() or DEFAULT_DSH_PET_PAGE_ID
@@ -1268,12 +1284,12 @@ def build_dsh_pet_page_config(
             "type": "html",
             "x": 0,
             "y": 0,
-            "w": 6,
-            "h": 6,
+            "w": 12,
+            "h": 5,
             "options": {
                 "url": pet_widget_url if use_url_widget else "",
                 "html": pet_html,
-                "transparent": True,
+                "transparent": False,
             },
         }
     ]
@@ -1287,14 +1303,14 @@ def build_dsh_pet_page_config(
             {
                 "id": f"{eff_page_id}-caption",
                 "type": "html",
-                "x": 6,
-                "y": 0,
-                "w": 6,
-                "h": 6,
+                "x": 0,
+                "y": 5,
+                "w": 12,
+                "h": 1,
                 "options": {
                     "url": caption_widget_url if use_url_widget else "",
                     "html": caption_html,
-                    "transparent": True,
+                    "transparent": False,
                 },
             }
         )

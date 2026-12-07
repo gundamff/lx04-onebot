@@ -67,9 +67,9 @@
 
 ### 12×6 网格布局与可导入示例
 
-- `laoai-dsh-pet` 页面在 PhoneBox **12×6 网格**里默认放置两个可独立拖动、缩放的 Custom HTML widget：
-  - `laoai-dsh-pet-pet`（`x=0, y=0, w=6, h=6`）：自托管桌宠舞台（直接加载 `:8875/static/dsh-pet-assets/webm/...`，点按触发本地互动动画与 Q 弹缩放，无拖拽）。
-  - `laoai-dsh-pet-caption`（`x=6, y=0, w=6, h=6`）：对话字幕（自动剥离 Markdown）、5 段真实 PCM 音频频谱、思考进度与「待机」回主页按钮。
+- `laoai-dsh-pet` 页面在 PhoneBox **12×6 网格**里默认放置两个可独立拖动、缩放的 Custom HTML widget，整屏铺满，字幕只占底下一行：
+  - `laoai-dsh-pet-pet`（`x=0, y=0, w=12, h=5`）：自托管桌宠舞台（直接加载 `:8875/static/dsh-pet-assets/webm/...`，点按触发本地互动动画与 Q 弹缩放，无拖拽）。
+  - `laoai-dsh-pet-caption`（`x=0, y=5, w=12, h=1`）：底栏对话字幕（自动剥离 Markdown）、5 段真实 PCM 音频频谱、思考进度与「待机」回主页按钮。
 - 用户可在 PhoneBox 电脑管理页的 12×6 编辑器中自由调整宠物与字幕格子的位置与大小，也可直接导入仓库自带示例 [`config/phonebox-dsh-pet-page.example.json`](../config/phonebox-dsh-pet-page.example.json)（导入后把示例里的 `http://192.168.1.100:8875` 替换为宿主机实际局域网地址）。
 - 本地浏览器预览整页可直接打开 `http://127.0.0.1:8875/phonebox/dsh-pet`（无需 iframe，单页自托管）；使用 URL widget 模式时可指向 `/phonebox/dsh-pet-widget` 与 `/phonebox/caption-widget`。
 

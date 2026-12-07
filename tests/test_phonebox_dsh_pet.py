@@ -313,18 +313,25 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert pet_page["idleSec"] >= 300
         assert len(pet_page["widgets"]) == 2
         w_pet, w_cap = pet_page["widgets"]
-        assert w_pet["type"] == "html" and (w_pet["x"], w_pet["y"], w_pet["w"], w_pet["h"]) == (0, 0, 6, 6)
-        assert w_cap["type"] == "html" and (w_cap["x"], w_cap["y"], w_cap["w"], w_cap["h"]) == (6, 0, 6, 6)
+        assert w_pet["type"] == "html" and (w_pet["x"], w_pet["y"], w_pet["w"], w_pet["h"]) == (0, 0, 12, 5)
+        assert w_cap["type"] == "html" and (w_cap["x"], w_cap["y"], w_cap["w"], w_cap["h"]) == (0, 5, 12, 1)
+        assert w_pet["options"]["transparent"] is False
+        assert w_cap["options"]["transparent"] is False
         assert w_pet["options"]["url"] == ""
         pet_html = w_pet["options"]["html"]
         assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
         assert "<video" in pet_html and "muted" in pet_html and "playsinline" in pet_html
+        assert "pet-shield" in pet_html
+        assert "is-ready" in pet_html
+        assert "controlslist" in pet_html
         assert "/api/orb" in pet_html
         assert "is-squashing" in pet_html
         assert "/api/dsh-pet/proxy" not in pet_html
         assert ":3080" not in pet_html
         assert "pointermove" not in pet_html
         assert "draggable" not in pet_html
+        assert "cap-pill" in w_cap["options"]["html"]
+        assert "display: none" in w_cap["options"]["html"]
 
         # 3) --all-pages updates both cleanly in one PUT without duplicating pages
         puts_before = pb.put_count
@@ -423,6 +430,9 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert st == 200
         assert "<video" in pet_page_html
         assert "muted" in pet_page_html and "playsinline" in pet_page_html
+        assert "pet-shield" in pet_page_html
+        assert "is-ready" in pet_page_html
+        assert "max-height: 64px" in pet_page_html
         assert DSH_PET_ASSETS_STATIC_PREFIX in pet_page_html
         assert "待机呼吸休闲.webm" in pet_page_html
         assert "/api/orb" in pet_page_html

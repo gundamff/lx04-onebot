@@ -98,8 +98,8 @@ def build_custom_html_orb_snippet(
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 8px 26px 14px; background: #000; }}
-  .stage {{ position: relative; width: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }}
+  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; background: #000; }}
+  .stage {{ position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; min-height: 0; display: flex; align-items: center; justify-content: center; }}
   .wing {{ display: flex; align-items: center; justify-content: center; height: 108px; opacity: 0; pointer-events: none; }}
   .wing.left {{ margin-right: 22px; }}
   .wing.right {{ margin-left: 22px; }}
@@ -135,7 +135,7 @@ def build_custom_html_orb_snippet(
   .wrap.st-error .orb {{ box-shadow: 0 0 0 2.5px rgba(251,113,133,.5), 0 0 24px rgba(251,113,133,.22); animation: none; }}
   .wrap.st-error .eye {{ width: 15%; height: 5%; top: 40%; animation: none; }}
   .wrap.st-error .mouth {{ opacity: 0.35; }}
-  .dock {{ width: 100%; max-width: 680px; flex: 0 0 auto; height: 94px; max-height: 31%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 6px; padding: 0 6px; }}
+  .dock {{ position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; max-width: none; flex: 0 0 auto; height: auto; max-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 0; padding: 0 6px; pointer-events: auto; }}
   .q {{ flex: 0 0 auto; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; margin-bottom: 4px; }}
   .q.collapsed {{ opacity: 0; max-height: 0; margin: 0; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
   .think-ui {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
@@ -159,7 +159,7 @@ def build_custom_html_orb_snippet(
   .a-box::-webkit-scrollbar-thumb, .tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
   .home-btn {{ position: absolute; top: 8px; right: 14px; z-index: 20; border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.75); border-radius: 999px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; }}
   @media (max-height: 360px) {{
-    .wrap {{ padding: 6px 20px 10px; }}
+    .wrap {{ padding: 0; }}
     .orb-shell {{ width: 132px; height: 132px; }}
     .wing {{ height: 82px; }}
     .wing.left {{ margin-right: 14px; }}
@@ -170,7 +170,7 @@ def build_custom_html_orb_snippet(
     .wing.left .wbar:nth-child(3), .wing.right .wbar:nth-child(3) {{ height: 72px; }}
     .wing.left .wbar:nth-child(4), .wing.right .wbar:nth-child(2) {{ height: 58px; }}
     .wing.left .wbar:nth-child(5), .wing.right .wbar:nth-child(1) {{ height: 40px; }}
-    .dock {{ height: 80px; max-height: 31%; margin-top: 4px; }}
+    .dock {{ left: 16px; right: 16px; bottom: 4px; height: auto; max-height: 52px; margin-top: 0; }}
     .q {{ font-size: 11.5px; line-height: 1.4; max-height: 20px; margin-bottom: 3px; }}
     .think-head {{ font-size: 11.5px; line-height: 1.3; margin-bottom: 4px; }}
     .tbar {{ margin-bottom: 4px; }}
@@ -513,7 +513,7 @@ def build_orb_page_config(
                 "options": {
                     "url": orb_url if use_url_widget else "",
                     "html": html_fallback,
-                    "transparent": True,
+                    "transparent": False,
                 },
             }
         ],
