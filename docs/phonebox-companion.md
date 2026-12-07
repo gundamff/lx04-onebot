@@ -1,12 +1,11 @@
 # 官方 PhoneBox 集成与伴随屏说明（老爱桌面）
 
 > **当前定位与边界**：
-> - 产品名 **「老爱桌面」**；默认待机桌面 = **官方 PhoneBox**（[`ersinkoc/phonebox`](https://github.com/ersinkoc/phonebox)，常见包名 `net.oxog.phonebox.deskpanel`）；**语音唤醒 = 切入 PhoneBox 唤醒目标页**（默认 `laoai-orb` 的 `custom-html-only` Aora 风格表情球，也可在配置中替换为 `laoai-dsh-pet` 桌宠页或其它自定义 PhoneBox 页面；Kiosk 覆盖层 Activity 仅保留作过渡/降级兜底）。
-> - **配置方式**：音箱 4 寸屏不承担正式配置录入；配置统一在电脑端 `http://127.0.0.1:8875/phonebox/settings`（配合 PhoneBox 电脑管理页 `http://127.0.0.1:8765/settings`）完成，通过两个正交下拉选择 **对话管道/后端** × **唤醒来源**（当前已交付组合为 **原生唤醒 + 轮次对话**）。
-> - **端口分工**：宿主机服务默认 **`http://<宿主机局域网IP>:8875`**，音箱 APK 主动播报服务默认 **`:8876`**；**绝不抢占 PhoneBox 默认端口 `:8765`**。
-> - **集成方式**：**不反编译、不 fork、不 vendor PhoneBox APK 或源码**；仅调用其公开 HTTP API（`GET/PUT /api/settings`、`POST /api/goto/<page>`、`POST /api/push/<key>`）。最终日常卡片与额度展示归口官方 PhoneBox。
-> - **职责边界**：唤醒截流（Path B）、设备侧静音门控、TTS 播报与后台保活仍由本仓库服务/桥接完成，不塞进 Custom HTML 沙盒。
-> - **系统边界**：保持 `MicoLauncher` 为系统 HOME，不把伴随屏能力硬塞进基础终端。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md)、[`path-b-known-issues.md`](path-b-known-issues.md)。
+> - 产品名 **「老爱桌面」**；默认待机桌面 = **官方 PhoneBox**（[`ersinkoc/phonebox`](https://github.com/ersinkoc/phonebox)，常见包名 `net.oxog.phonebox.deskpanel`）；**语音唤醒 = 切入音箱桌面页**（默认表情球 `laoai-orb`，也可在配置向导中切换为自托管桌宠 `laoai-dsh-pet` 或其它自定义 PhoneBox 页面；Kiosk 壳界面仅作过渡/降级兜底）。
+> - **配置方式**：音箱 4 寸屏不承担正式配置录入；配置统一在电脑端 `http://127.0.0.1:8875/phonebox/settings`（配合 PhoneBox 电脑管理页 `http://127.0.0.1:8765/settings`）完成，第 5 步「音箱桌面配置」支持选择桌面形象与调整表情球外观搭配。
+> - **端口分工**：宿主机服务默认 **`http://<宿主机局域网IP>:8875`**，音箱 APK 主动播报服务默认 **`:8876`**，避开 PhoneBox 默认端口 **`:8765`**。
+> - **集成方式**：直接配合官方 PhoneBox 使用，通过其公开接口注册与切换桌面页，日常卡片与额度展示归口官方 PhoneBox；贡献者开发边界详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
+> - **职责边界**：唤醒截流、设备侧静音门控、TTS 播报与后台保活由本仓库宿主机服务与音箱后台服务完成；保持 `MicoLauncher` 为系统 HOME。详见 [`architecture.md`](architecture.md)、[`roadmap.md`](roadmap.md)、[`path-b-known-issues.md`](path-b-known-issues.md)。
 
 社区开源的 [PhoneBox](https://github.com/ersinkoc/phonebox)（MIT）与 [DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04)（MIT）各有侧重：前者桌面版式、卡片生态和配置完成度更高，后者在 LX04 伴随能力与插件化思路上具参考价值。本项目的原则是**保持各自独立，不将两者缝合成单体 App，也不整仓合并任何一方源码**。
 
@@ -15,12 +14,12 @@
 ## 1. 表情球页面化与电脑端管理配置
 
 1. **PhoneBox 表情球页面（`GET /phonebox/orb` 与 `custom-html-only` 片段，宿主机 `:8875`）**：
-   - 位于 `src/lx04_onebot/web/static/phonebox-orb.html` 与 `src/lx04_onebot/phonebox/client.py`：专为 4 寸横屏圆角屏幕设计，保持黑白表情球为视觉主体、底部紧凑字幕坞自动滚动并剥离 Markdown、真实 5 段 PCM WAV 音频频谱（`/api/audio/<name>/spectrum`，静音严格归零），以及播报结束自动回 PhoneBox 待机主页。**页面零配置表单**。
-2. **PhoneBox 电脑管理配置页（`GET /phonebox/settings`）**：
-   - `src/lx04_onebot/web/static/phonebox-settings.html`：提供四轴向导（唤醒 / 对话 / 后端 / 主动，带矩阵护栏禁止 `stock_xiaoai + custom_kws`）、端口冲突检测（`:8875` 避开 PhoneBox `:8765`）、唤醒目标页下拉（`laoai-orb` / `laoai-dsh-pet` / PhoneBox 已有页面 / 自定义 ID）、一键 `PUT /api/settings` 同步 `laoai-orb` 与/或 `laoai-dsh-pet` 页面（互不覆盖用户其它页面）、切页测试按钮与官方格式 JSON 导出（`{"phonebox":"pages","version":1,"pages":[...]}`）。
+   - 位于 `src/lx04_onebot/web/static/phonebox-orb.html` 与 `src/lx04_onebot/phonebox/client.py`：专为 4 寸横屏圆角屏幕设计，优先加载宿主机 `:8875` 上的 Aora Bot 角色引擎并按 `[display]` 配置与对话状态驱动表情（老 WebView 或离线时自动降级为内置 CSS 表情球）；配合底部紧凑自动滚动字幕（自动剥离 Markdown）、真实 5 段 PCM WAV 音频频谱与播报结束自动回待机主页。**页面零配置表单**。
+2. **电脑端配置向导（`GET /phonebox/settings`）**：
+   - `src/lx04_onebot/web/static/phonebox-settings.html`：分步配置唤醒、语音播报、OneBot 助手连接与第 5 步「音箱桌面配置」（选择表情球 `laoai-orb` 或自托管桌宠 `laoai-dsh-pet`，选中表情球时可展开角色/画风/变体/配色/脸型搭配并实时预览，一键写入音箱桌面、音箱预览切页与导出 JSON）。
    - 音箱 4 寸屏访问 `/settings?device=1` 时自动锁定为只读提示，引导在电脑端完成配置。
-3. **官方公开 HTTP API 客户端与同步 CLI（`src/lx04_onebot/phonebox/client.py`、`src/lx04_onebot/phonebox/dsh_pet.py`、`scripts/phonebox_sync.py`）**：
-   - 仅调用 PhoneBox 公开端点：`GET/PUT /api/settings`、`POST /api/goto/<page>?countdown=0`、`POST /api/push/<key>`。
+3. **PhoneBox 公开接口客户端与同步 CLI（`src/lx04_onebot/phonebox/client.py`、`src/lx04_onebot/phonebox/dsh_pet.py`、`scripts/phonebox_sync.py`）**：
+   - 通过官方 PhoneBox 公开 HTTP 接口完成页面注册、切页与状态推送（接口细节与开发边界见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)）。
    - 命令行快速同步示例（在与音箱和 PhoneBox Agent 同局域网的宿主机执行）：
      ```powershell
      # 仅同步默认表情球页 laoai-orb
@@ -60,10 +59,9 @@
 
 ### 如何在宿主机设置页切换唤醒页（默认仍为 `laoai-orb`）
 
-1. 在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings`，进入最后一步「PhoneBox 表情球」。
-2. 点「检查自托管桌宠素材」确认 12/12 本地 `.webm` 就绪，按需点「写入桌宠页」或「同时写入两页」把 `laoai-dsh-pet` 注册进 PhoneBox（保留 `laoai-orb` 及用户已有页面）。
-3. 若想把唤醒切入页从默认 `laoai-orb` 改为桌宠页，在「唤醒切入目标页」下拉选择 `laoai-dsh-pet`（或直接填写 `orb_page_id = "laoai-dsh-pet"`，亦可设置环境变量 `LX04_PHONEBOX_ORB_PAGE=laoai-dsh-pet`）并点击「保存全部配置」。
-4. 随时可把 `orb_page_id` 改回 `laoai-orb` 切回默认表情球；预留的外部 DSH 桥接开关（`dsh_pet_bridge_enabled`）**默认关闭**。
+1. 在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings`，进入第 5 步「音箱桌面配置」。
+2. 点选「自托管桌宠」（`laoai-dsh-pet`），可按需点「检查桌宠素材」确认 12/12 本地动画就绪，然后点击「写入音箱桌面」即可自动保存唤醒目标并将桌宠页写入 PhoneBox（保留 `laoai-orb` 及用户已有页面）。
+3. 随时可点选「表情球」（`laoai-orb`）调整角色/画风/变体/配色/脸型并切回默认表情球；预留的外部 DSH 桥接开关（`dsh_pet_bridge_enabled`）**默认关闭**。
 
 ### 12×6 网格布局与可导入示例
 
@@ -75,7 +73,7 @@
 
 ### WebView 透明 `.webm` 降级与署名许可
 
-- **性能与 WebView 降级**：页面仅使用单个 `<video muted playsinline>` 以适配 LX04 512MB 内存；静态 `.webm` 返回缓存头减轻重复请求。若目标 WebView 不支持透明 `.webm` 解码或视频加载失败，页面会自动降级为轻量 CSS 表情球占位（仍随 `/api/orb` 状态变色并响应点按 Q 弹）。
+- **性能与 WebView 降级**：页面针对 LX04 512MB 内存做轻量优化，使用双 `<video muted playsinline>` 预加载实现状态切换无缝过渡，静态 `.webm` 返回缓存头减轻重复请求。若目标 WebView 不支持透明 `.webm` 解码或视频加载失败，页面会自动降级为轻量 CSS 表情球占位（仍随 `/api/orb` 状态变色并响应点按 Q 弹）。
 - **署名与许可（CC BY-NC-SA 4.0）**：自托管桌宠页使用的 12 段默认角色动画素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0`（大肥鱼社区二创），遵循 **CC BY-NC-SA 4.0** 许可（公开展示与二创须署名、**禁止商用**、衍生作品须按相同方式共享）；完整片段清单与许可说明见 [`src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md`](../src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md)。`dsh-pet` 上游代码遵循 MIT 许可，本仓库**未复制**其 JS/运行时源码，也不搬运聊天、碎碎念、待办、余额、通知或 dsh-pet 自带 TTS。
 
 ---
@@ -98,13 +96,11 @@
 
 ---
 
-## 3. 明确不做的事
+## 3. 使用与开发边界
 
-- 不反编译、不 fork、不 vendor PhoneBox APK 或源码；不与 DroidDeck-LX04 缝合成单体 App
-- 不抢占 PhoneBox 默认端口 `:8765`
-- 不在音箱 4 寸屏上做正式配置录入
-- 不把截流 / 静音门控 / TTS 逻辑塞进 Custom HTML 沙盒
-- 不修改系统 HOME
+- 保持原厂 `MicoLauncher` 为系统 HOME，不抢占 PhoneBox 默认端口 `:8765`
+- 正式配置统一在电脑端完成，不在音箱 4 寸屏做配置表单
+- 更多贡献者工程纪律与合规边界见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)
 
 ---
 

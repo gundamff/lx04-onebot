@@ -23,14 +23,14 @@
 
 - [x] 为老 WebView（如 Android 8.1 原厂 Chromium 61）增加 Aora Bot / CSS 优雅降级（见 `docs/webview-compat.md`）
 - [x] 在 `device/android-webview-kiosk/` 提供可构建的 **老爱桌面** 后台服务/过渡 Kiosk 壳（`:app`）与跨 UID 看护模块（`:reopen`），暴露 `:8876` 主动播报 HTTP API（**不提交 APK**；**不设默认 HOME**）
-- [x] 落地官方 PhoneBox 公开 HTTP API 客户端与同步脚本（`src/lx04_onebot/phonebox/`、`scripts/phonebox_sync.py --install --custom-html-only`），将 `laoai-orb` 注册为 PhoneBox 页面，配置统一放电脑端 `:8875/phonebox/settings`（**不反编译、不 fork、不 vendor PhoneBox APK**）
+- [x] 落地官方 PhoneBox 公开接口客户端与同步脚本（`src/lx04_onebot/phonebox/`、`scripts/phonebox_sync.py --install --custom-html-only`），将 `laoai-orb` 注册为 PhoneBox 页面，配置统一放电脑端 `:8875/phonebox/settings`（开发边界见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)）
 - [x] 在 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 中维护 `scripts/04-install-app-and-grant.ps1`、`06-webview-upgrade-prep.ps1`、`07-phonebox-pair-hint.ps1` 与 `08-disable-mijia-user.ps1`
 - [x] 落地实时接口 PC `local_loopback` 调试桩（云厂商实流与音箱麦/喇叭交接属于未来规划）
 - [x] 落地 AstrBot 独立插件（[`lx04-astrbot-plugin`](https://github.com/gundamff/lx04-astrbot-plugin)）及本仓 `plugins/` 下的原型适配器（`quota-status-board` 仅作历史遗留原型，最终额度卡走官方 PhoneBox）
 
 ## 升级后集成官方 PhoneBox 路线（阶段 A → 阶段 B → 阶段 C）
 
-> **统一口径（老爱桌面）**：WebView 升至 Chromium 83+（实测可达 138.x）后，**默认待机桌面 = 官方 PhoneBox**（日常与最终额度卡归口 PhoneBox），**语音唤醒 = 切入 PhoneBox `custom-html-only` 表情球页（`laoai-orb`）**，**当前交付主路径 = 原生唤醒 + 轮次对话（Path B + OneBot + TTS）**；Kiosk 壳主要作后台播报/静音服务及未装 PhoneBox 时的降级兜底。全程坚持：**不反编译/不 fork/不 vendor PhoneBox、不提交 APK、不设默认 HOME**。
+> **统一口径（老爱桌面）**：WebView 升至 Chromium 83+（实测可达 138.x）后，**默认待机桌面 = 官方 PhoneBox**（日常与最终额度卡归口 PhoneBox），**语音唤醒 = 切入 PhoneBox 桌面页（默认表情球 `laoai-orb`，可选自托管桌宠 `laoai-dsh-pet`）**，**当前交付主路径 = 原生唤醒 + 轮次对话（Path B + OneBot + TTS）**；Kiosk 壳主要作后台播报/静音服务及未装 PhoneBox 时的降级兜底。工程纪律见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
 
 ### 阶段 A · WebView 升级（底座准备）
 - [ ] 在底标确为 `LX04` 且已刷社区官改 SP5.5 的设备上，使用 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 的 `06-webview-upgrade-prep` 探测当前 System WebView 版本并先备份原厂包
@@ -64,7 +64,7 @@
 
 ## 进行中：唤醒页可替换（自托管桌宠页 v1）
 
-- [x] 在宿主机 `:8875` 落地自托管精简桌宠页 `/phonebox/dsh-pet` 与独立 PhoneBox 12×6 网格页面 `laoai-dsh-pet`（默认唤醒页保留 `laoai-orb`），收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0` 默认角色的 12 段 `.webm` 子集（CC BY-NC-SA 4.0，大肥鱼社区二创；不复制源码、不整包 vendor），无需运行 DSH 或 `dsh-pet` 进程
+- [x] 在宿主机 `:8875` 落地自托管精简桌宠页 `/phonebox/dsh-pet` 与独立 PhoneBox 12×6 网格页面 `laoai-dsh-pet`（默认唤醒页保留 `laoai-orb`），收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0` 默认角色的 12 段 `.webm` 子集（CC BY-NC-SA 4.0，大肥鱼社区二创），无需运行 DSH 或 `dsh-pet` 进程
 - [x] 唤醒目标沿用 `phonebox.orb_page_id` / `LX04_PHONEBOX_ORB_PAGE`（默认 `laoai-orb`，设置页可切换）；页面直接轮询 `/api/orb` 映射 `idle/listening/thinking/speaking/error` 动画，v1 支持本地点击随机互动与 Q 弹缩放（无拖拽）及 WebView 视频降级占位；外部 DSH 桥接默认关闭
 - [ ] 在 LX04 实机 PhoneBox 环境中联调 `laoai-dsh-pet` 触屏点按、透明 `.webm` 渲染（或 CSS 降级占位）与 512MB 内存表现（降级 Kiosk 壳暂不接桌宠；其他桌宠后续按独立适配项目处理）
 

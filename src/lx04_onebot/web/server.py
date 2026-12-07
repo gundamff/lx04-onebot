@@ -135,8 +135,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "application/json",
             }:
                 content_type = f"{content_type}; charset=utf-8"
+        is_vendor_asset = "vendor" in file_path.parts
         eff_cache = cache_control if cache_control is not None else (
-            "public, max-age=3600" if suffix == ".webm" else "no-store"
+            "public, max-age=3600" if (suffix == ".webm" or is_vendor_asset) else "no-store"
         )
         self._send_bytes(HTTPStatus.OK, file_path.read_bytes(), content_type, cache_control=eff_cache)
 

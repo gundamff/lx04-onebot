@@ -410,9 +410,9 @@
         Compat.features.optionalChaining &&
         Compat.features.nullishCoalescing;
 
-      if (canModernBundle && Compat.features.customElements) {
+      if (canModernBundle && Compat.features.customElements && Compat.features.esModules) {
         try {
-          await loadScript("/static/vendor/aora-bot/aora-bot.js", { module: false });
+          await loadScript("/static/vendor/aora-bot/aora-bot.js", { module: true });
           Compat.vendors.aora = await waitForAora(3000);
         } catch (err) {
           Compat.vendors.aora = false;

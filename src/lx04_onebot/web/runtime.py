@@ -2033,6 +2033,16 @@ class PreviewRuntime:
             "probe": probe,
         }
 
+    def _current_aora_display_dict(self) -> dict[str, str]:
+        disp = self.config.display
+        return {
+            "aora_character": disp.aora_character,
+            "aora_style": disp.aora_style,
+            "aora_variant": disp.aora_variant,
+            "aora_color": disp.aora_color,
+            "aora_face": disp.aora_face,
+        }
+
     def get_phonebox_page_bundle(
         self,
         *,
@@ -2042,6 +2052,7 @@ class PreviewRuntime:
         page_kind: str = "orb",
     ) -> dict[str, Any]:
         pb = self.config.phonebox
+        aora_disp = self._current_aora_display_dict()
         base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
         kind = (page_kind or "orb").strip().lower()
         orb_id = (
@@ -2059,6 +2070,7 @@ class PreviewRuntime:
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
+            display_config=aora_disp,
         )
         dsh_page = build_dsh_pet_page_config(
             base,
@@ -2100,6 +2112,7 @@ class PreviewRuntime:
                 base,
                 home_page=pb.home_page,
                 idle_return_seconds=pb.idle_return_seconds,
+                display_config=aora_disp,
             )
             return {
                 "page_kind": "all",
@@ -2119,11 +2132,13 @@ class PreviewRuntime:
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
+            display_config=aora_disp,
         )
         snippet = build_custom_html_orb_snippet(
             base,
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
+            display_config=aora_disp,
         )
         return {
             "page_kind": "orb",
@@ -2252,6 +2267,7 @@ class PreviewRuntime:
             idle_return_seconds=eff_idle,
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
+            display_config=self._current_aora_display_dict(),
         )
         self._log("INFO", res.detail)
         data = asdict(res)

@@ -15,7 +15,7 @@
 | 本仓 · 主体应用 | OneBot v11 后端适配 | `src/lx04_onebot/onebot/` | 协议编解码 + 反向 WS + 正向 WS + 纯标准库 RFC 6455 WS + 本地回声 WS 服务端 + Mock + 连通测试 | 否（PC 可连本地回声或 AstrBot） |
 | 本仓 · 主体应用 | 预留实时语音接口 | `src/lx04_onebot/realtime/` | 未来规划：中立抽象接口 + PC `local_loopback` 调试桩；云厂商实流仍为诚实 stub；不走 OneBot | 云实流与音箱麦/喇叭交接属于后续规划 |
 | 本仓 · 主体应用 | TTS 播报与频谱 | `src/lx04_onebot/tts/` | MiMo TTS (`mimo-v2.5-tts`) / 系统离线 TTS（Windows SAPI / macOS `say` / Linux `espeak-ng`）/ 可选 `edge-tts` / WAV 兜底 + 5 段真实 PCM WAV 频谱提取 | 已随 Path B 跑通设备侧 `STREAM_ALARM` 播报 |
-| 本仓 · 主体应用 | PhoneBox 公开 API 客户端 | `src/lx04_onebot/phonebox/`, `scripts/phonebox_sync.py` | 仅调用官方 PhoneBox 公开 HTTP API（`/api/settings`、`/api/goto`、`/api/push`）生成并同步 `custom-html-only` 表情球页 `laoai-orb`（不反编译/不 fork/不 vendor） | 已在 LX04 + SP5.5 + PhoneBox 联调 |
+| 本仓 · 主体应用 | PhoneBox 公开接口客户端 | `src/lx04_onebot/phonebox/`, `scripts/phonebox_sync.py` | 通过官方 PhoneBox 公开接口生成并同步表情球与自托管桌宠桌面页（开发边界见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)） | 已在 LX04 + SP5.5 + PhoneBox 联调 |
 | 本仓 · 主体应用 | 宿主机 Web 与管理配置 | `src/lx04_onebot/web/` | 默认端口 `:8875`（避开 PhoneBox `:8765`）；提供 `/phonebox/orb`、`/phonebox/settings`、`/orb`、`/settings` 与老 WebView 降级（`docs/webview-compat.md`） | 浏览器端已可测；音箱主路线走 PhoneBox 页面 |
 | 本仓 · 主体应用 | 音箱端后台服务与过渡壳 | `device/android-webview-kiosk/` | 主包 `io.github.gundamff.lx04onebot`（后台 `STREAM_ALARM` 播报、`LocalAudioGate`、`:8876` 主动播报 HTTP API + 过渡/降级 WebView 壳）+ 独立 UID 看护 `:reopen`（不提交 APK） | 需按本机 SP5.5 实测保活与看护行为 |
 | 本仓 · 主体应用 | 音箱主动播报客户端 | `src/lx04_onebot/speaker_client.py` | 纯标准库 HTTP 客户端，直连音箱 APK `:8876/v1/*` | 否（PC 端单测已覆盖） |

@@ -152,6 +152,13 @@
       transition: box-shadow 0.2s ease;
     }
 
+    .pb-aora-el {
+      display: none;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
     .pb-orb-face {
       position: absolute;
       top: 0;
@@ -256,6 +263,16 @@
     }
     .pb-stage.state-error .pb-eye { width: 15%; height: 5%; top: 40%; animation: none; }
     .pb-stage.state-error .pb-mouth { opacity: 0.35; }
+    .pb-stage.has-aora .pb-orb {
+      background: transparent;
+      box-shadow: none;
+      animation: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pb-stage.has-aora .pb-orb-face { display: none; }
+    .pb-stage.has-aora .pb-aora-el { display: flex; align-items: center; justify-content: center; }
 
     /* Caption dock overlays the bottom bezel and scrolls. It does not reserve a fixed band. */
     .pb-captions {
@@ -483,6 +500,7 @@
       <div class="pb-orb-shell">
         <div id="pbOrbRing" class="pb-orb-ring"></div>
         <div id="pbOrb" class="pb-orb" role="button" tabindex="0" aria-label="老爱表情球">
+          <aora-bot id="pbAoraEl" class="pb-aora-el" character="dot" style-id="vector" variant="solid" state="idle" size="164" antics></aora-bot>
           <div class="pb-orb-face">
             <div class="pb-eye left"></div>
             <div class="pb-eye right"></div>
@@ -553,9 +571,26 @@
       var aiEl = document.getElementById("pbAiLine");
       var homeBtnEl = document.getElementById("pbHomeBtn");
       var orbEl = document.getElementById("pbOrb");
+      var aoraEl = document.getElementById("pbAoraEl");
+
+      var AORA_STATE_MAP = {
+        idle: { st: "idle", emph: false, antics: true },
+        listening: { st: "listening", emph: true, antics: false },
+        thinking: { st: "thinking", emph: false, antics: false },
+        speaking: { st: "dictating", emph: false, antics: false },
+        error: { st: "confused", emph: false, antics: false }
+      };
 
       var state = {
         orbState: "idle",
+        aoraReady: false,
+        aoraConfig: {
+          character: "dot",
+          style_id: "vector",
+          variant: "solid",
+          color: "",
+          face: ""
+        },
         lastAiText: "",
         lastUserText: "",
         lastThinkText: "",
@@ -797,6 +832,77 @@
         }
       }
 
+      function setAttrSafe(el, name, val) {
+        if (!el) return;
+        if (val === null || val === false || val === "") {
+          if (typeof el.removeAttribute === "function") el.removeAttribute(name);
+        } else if (val === true) {
+          if (typeof el.setAttribute === "function") el.setAttribute(name, "");
+        } else {
+          if (typeof el.setAttribute === "function") el.setAttribute(name, String(val));
+        }
+      }
+
+      function syncAoraVisual(st) {
+        if (!aoraEl) return;
+        var m = AORA_STATE_MAP[st] || AORA_STATE_MAP.idle;
+        var cfg = state.aoraConfig;
+        setAttrSafe(aoraEl, "character", cfg.character || "dot");
+        setAttrSafe(aoraEl, "style-id", cfg.style_id || "vector");
+        setAttrSafe(aoraEl, "variant", cfg.variant || "solid");
+        setAttrSafe(aoraEl, "color", cfg.color || "");
+        setAttrSafe(aoraEl, "face", cfg.face || "");
+        setAttrSafe(aoraEl, "state", m.st);
+        setAttrSafe(aoraEl, "emphasis", !!m.emph);
+        setAttrSafe(aoraEl, "antics", !!m.antics);
+        var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 480;
+        setAttrSafe(aoraEl, "size", vh <= 360 ? "128" : "164");
+      }
+
+      function markAoraReady() {
+        state.aoraReady = true;
+        if (stageEl) {
+          stageEl.className = "pb-stage state-" + state.orbState + " has-aora";
+          if (typeof stageEl.setAttribute === "function") stageEl.setAttribute("data-aora-active", "true");
+        }
+        syncAoraVisual(state.orbState);
+      }
+
+      function canBootAora() {
+        try {
+          if (!aoraEl || typeof document === "undefined" || typeof document.createElement !== "function" || !document.head) return false;
+          if (typeof window === "undefined" || !window.customElements || typeof window.customElements.define !== "function") return false;
+          if (!("noModule" in document.createElement("script"))) return false;
+          new Function("class C{#x=1;} return ({a:1})" + "?" + ".a " + "?" + "? 1;");
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function bootAora() {
+        if (!canBootAora()) return;
+        if (typeof window.customElements.get === "function" && window.customElements.get("aora-bot")) {
+          markAoraReady();
+          return;
+        }
+        try {
+          var sc = document.createElement("script");
+          sc.type = "module";
+          sc.src = "/static/vendor/aora-bot/aora-bot.js";
+          sc.onload = function () {
+            if (window.customElements && typeof window.customElements.whenDefined === "function") {
+              window.customElements.whenDefined("aora-bot").then(markAoraReady).catch(function () {});
+            }
+          };
+          document.head.appendChild(sc);
+        } catch (_) {}
+      }
+
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("resize", function () { syncAoraVisual(state.orbState); });
+      }
+
       function applySnapshot(snap) {
         if (!snap || typeof snap !== "object") return;
         var seq = Number(snap.state_seq) || 0;
@@ -811,10 +917,19 @@
         if (snap.phonebox && snap.phonebox.home_page) {
           HOME_PAGE = String(snap.phonebox.home_page);
         }
+        if (snap.display && typeof snap.display === "object") {
+          var d = snap.display;
+          if (d.aora_character) state.aoraConfig.character = String(d.aora_character);
+          if (d.aora_style) state.aoraConfig.style_id = String(d.aora_style);
+          if (d.aora_variant) state.aoraConfig.variant = String(d.aora_variant);
+          if (typeof d.aora_color === "string") state.aoraConfig.color = d.aora_color;
+          if (typeof d.aora_face === "string") state.aoraConfig.face = d.aora_face;
+        }
         if (stageEl) {
-          stageEl.className = "pb-stage state-" + next;
+          stageEl.className = "pb-stage state-" + next + (state.aoraReady ? " has-aora" : "");
           stageEl.setAttribute("data-orb-state", next);
         }
+        syncAoraVisual(next);
 
         if (next === "listening" || next === "thinking" || next === "speaking" || state.ttsActive || state.keepOrb) {
           clearTimeout(state.returnTimer);
@@ -932,6 +1047,8 @@
         });
       }
 
+      bootAora();
+      syncAoraVisual(state.orbState);
       pollOnce();
       setInterval(pollOnce, POLL_MS);
 
@@ -942,6 +1059,15 @@
         getStatus: function () {
           return {
             orbState: state.orbState,
+            aoraActive: state.aoraReady,
+            aoraState: (AORA_STATE_MAP[state.orbState] || AORA_STATE_MAP.idle).st,
+            aoraConfig: {
+              character: state.aoraConfig.character,
+              style_id: state.aoraConfig.style_id,
+              variant: state.aoraConfig.variant,
+              color: state.aoraConfig.color,
+              face: state.aoraConfig.face
+            },
             waveSource: state.waveSource,
             isSounding: state.isSounding,
             bands: state.waveBands.slice(),
