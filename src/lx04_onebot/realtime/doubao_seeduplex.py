@@ -509,6 +509,53 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
                 )
             ]
 
+        if ev_type in ("response.output_audio.done", "response.audio.done"):
+            return [
+                RealtimeEvent(
+                    kind="assistant_audio_done",
+                    text="",
+                    metadata={"provider": "doubao_seeduplex", "event_type": ev_type},
+                )
+            ]
+
+        if ev_type == "input_audio_buffer.speech_stopped":
+            return [
+                RealtimeEvent(
+                    kind="user_speech_stopped",
+                    text="",
+                    metadata={"provider": "doubao_seeduplex", "event_type": ev_type},
+                )
+            ]
+
+        if ev_type == "response.function_call_arguments.done":
+            fn_name = str(payload.get("name") or "").strip()
+            call_id = str(payload.get("call_id") or payload.get("item_id") or "")
+            raw_args = payload.get("arguments")
+            if isinstance(raw_args, dict):
+                args_dict = dict(raw_args)
+                raw_args_str = json.dumps(args_dict, ensure_ascii=False)
+            else:
+                raw_args_str = str(raw_args or "")
+                try:
+                    parsed_args = json.loads(raw_args_str) if raw_args_str.strip() else {}
+                    args_dict = parsed_args if isinstance(parsed_args, dict) else {"value": parsed_args}
+                except json.JSONDecodeError:
+                    args_dict = {}
+            return [
+                RealtimeEvent(
+                    kind="tool_call",
+                    text=fn_name,
+                    metadata={
+                        "provider": "doubao_seeduplex",
+                        "event_type": ev_type,
+                        "call_id": call_id,
+                        "name": fn_name,
+                        "arguments": args_dict,
+                        "raw_arguments": raw_args_str,
+                    },
+                )
+            ]
+
         if ev_type in (
             "response.cancelled",
             "response.canceled",

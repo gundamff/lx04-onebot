@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import struct
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -13,6 +15,23 @@ from lx04_onebot.realtime.base import (
     RealtimeSessionInfo,
     RealtimeVoiceBackend,
 )
+
+
+def build_loopback_pcm16(
+    *,
+    duration_ms: int = 120,
+    sample_rate_hz: int = 24000,
+    freq_hz: float = 523.25,
+    amplitude: int = 6000,
+) -> bytes:
+    """Generate a short pure-stdlib PCM16 mono tone for PC loopback playback checks."""
+    n_samples = max(1, int(sample_rate_hz * max(1, duration_ms) / 1000))
+    amp = max(1, min(32767, int(amplitude)))
+    frames = bytearray(n_samples * 2)
+    for i in range(n_samples):
+        val = int(amp * math.sin(2.0 * math.pi * freq_hz * i / sample_rate_hz))
+        struct.pack_into("<h", frames, i * 2, val)
+    return bytes(frames)
 
 
 class LocalLoopbackRealtimeBackend(RealtimeVoiceBackend):
@@ -49,6 +68,7 @@ class LocalLoopbackRealtimeBackend(RealtimeVoiceBackend):
         )
 
     async def open_session(self) -> None:
+        self._queue = asyncio.Queue()
         self._connected = True
         self._audio_frames = 0
         await self._queue.put(
@@ -68,16 +88,57 @@ class LocalLoopbackRealtimeBackend(RealtimeVoiceBackend):
             )
         )
 
-    async def submit_text_turn(self, text: str) -> str:
+    async def emit_event(self, event: RealtimeEvent) -> None:
+        """Enqueue an arbitrary RealtimeEvent onto the loopback stream (PC testing helper)."""
+        if not self._connected:
+            await self.open_session()
+        await self._queue.put(event)
+
+    async def submit_text_turn(
+        self,
+        text: str,
+        *,
+        emit_audio: bool = False,
+        emit_turn_complete: bool = True,
+    ) -> str:
         """PC Web/CLI helper: open (if needed), echo user text as assistant reply, return reply."""
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("empty realtime text")
         if not self._connected:
             await self.open_session()
-        await self._queue.put(RealtimeEvent(kind="user_transcript", text=cleaned))
+        await self._queue.put(
+            RealtimeEvent(
+                kind="user_transcript",
+                text=cleaned,
+                metadata={"provider": "local_loopback", "final": True},
+            )
+        )
         reply = f"【Mode3-loopback】已收到：{cleaned}"
-        await self._queue.put(RealtimeEvent(kind="assistant_text", text=reply, metadata={"echo": True}))
+        await self._queue.put(
+            RealtimeEvent(
+                kind="assistant_text",
+                text=reply,
+                metadata={"provider": "local_loopback", "echo": True},
+            )
+        )
+        if emit_audio:
+            pcm = build_loopback_pcm16(duration_ms=120, sample_rate_hz=24000)
+            await self._queue.put(
+                RealtimeEvent(
+                    kind="assistant_audio",
+                    text="",
+                    audio=RealtimeAudioChunk(data=pcm, sample_rate_hz=24000, channels=1, codec="pcm16"),
+                    metadata={"provider": "local_loopback", "sample_rate_hz": 24000},
+                )
+            )
+            await self._queue.put(
+                RealtimeEvent(kind="assistant_audio_done", text="", metadata={"provider": "local_loopback"})
+            )
+        if emit_turn_complete:
+            await self._queue.put(
+                RealtimeEvent(kind="turn_complete", text="", metadata={"provider": "local_loopback"})
+            )
         return reply
 
     async def interrupt(self) -> None:

@@ -458,6 +458,45 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                     )
                 )
 
+        tool_call = payload.get("toolCall")
+        if isinstance(tool_call, dict):
+            fn_calls = tool_call.get("functionCalls")
+            if isinstance(fn_calls, list):
+                for fc in fn_calls:
+                    if not isinstance(fc, dict):
+                        continue
+                    fn_name = str(fc.get("name") or "").strip()
+                    if not fn_name:
+                        continue
+                    args_obj = fc.get("args")
+                    if isinstance(args_obj, dict):
+                        args_dict = dict(args_obj)
+                        raw_args = json.dumps(args_dict, ensure_ascii=False)
+                    elif isinstance(args_obj, str):
+                        raw_args = args_obj
+                        try:
+                            parsed = json.loads(args_obj) if args_obj.strip() else {}
+                            args_dict = parsed if isinstance(parsed, dict) else {"value": parsed}
+                        except json.JSONDecodeError:
+                            args_dict = {}
+                    else:
+                        args_dict = {}
+                        raw_args = ""
+                    events.append(
+                        RealtimeEvent(
+                            kind="tool_call",
+                            text=fn_name,
+                            metadata={
+                                "provider": "gemini_live",
+                                "event_type": "toolCall",
+                                "call_id": str(fc.get("id") or ""),
+                                "name": fn_name,
+                                "arguments": args_dict,
+                                "raw_arguments": raw_args,
+                            },
+                        )
+                    )
+
         if "goAway" in payload:
             events.append(
                 RealtimeEvent(

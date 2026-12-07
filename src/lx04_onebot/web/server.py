@@ -276,6 +276,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._serve_file(audio_file, ct)
             return
 
+        if path == "/api/realtime/session/status":
+            self._send_json(HTTPStatus.OK, rt.realtime_host_status())
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
     def do_DELETE(self) -> None:  # noqa: N802
@@ -333,6 +337,42 @@ class _RequestHandler(BaseHTTPRequestHandler):
                         or "OneBot/AstrBot 回复超时（TimeoutError）。请确认 AstrBot 反向 WS 在线且未卡住。"
                     },
                 )
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
+            return
+
+        if path == "/api/realtime/mic":
+            try:
+                content_type = (self.headers.get("Content-Type") or "").lower()
+                query = parse_qs(parsed.query)
+                rate = int((query.get("rate") or ["16000"])[0] or "16000")
+                channels = int((query.get("channels") or ["1"])[0] or "1")
+                codec = (query.get("codec") or ["pcm16"])[0] or "pcm16"
+                is_wav = "audio/wav" in content_type or "audio/x-wav" in content_type
+
+                if "application/json" in content_type:
+                    body = self._read_json_body()
+                    b64 = str(body.get("audio_base64", "")).strip()
+                    if not b64:
+                        raise ValueError("缺少 audio_base64 字段。")
+                    raw_audio = base64.b64decode(b64)
+                    rate = int(body.get("sample_rate_hz", rate))
+                    channels = int(body.get("channels", channels))
+                    codec = str(body.get("codec", codec) or "pcm16")
+                    is_wav = bool(body.get("is_wav", is_wav))
+                else:
+                    raw_audio = self._read_raw_body(max_bytes=6 * 1024 * 1024)
+
+                res = rt.push_realtime_mic_audio(
+                    raw_audio,
+                    sample_rate_hz=rate,
+                    channels=channels,
+                    codec=codec,
+                    is_wav=is_wav,
+                )
+                self._send_json(HTTPStatus.OK, res)
+            except (ConfigError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc) or repr(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
             return
@@ -577,6 +617,35 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/tts/test":
                 text = str(body.get("text", "你好，小爱触屏音箱语音播报测试正常。"))
                 res = rt.preview_tts_sample(text)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/realtime/session/start":
+                idle_sec = body.get("idle_timeout_seconds")
+                think_sec = body.get("thinking_delay_seconds")
+                play_host = body.get("play_on_host_speaker")
+                res = rt.start_realtime_host_session(
+                    idle_timeout_seconds=float(idle_sec) if isinstance(idle_sec, (int, float)) else None,
+                    thinking_delay_seconds=float(think_sec) if isinstance(think_sec, (int, float)) else None,
+                    play_on_host_speaker=play_host if isinstance(play_host, bool) else None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/realtime/session/stop":
+                res = rt.stop_realtime_host_session()
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/realtime/session/interrupt":
+                res = rt.interrupt_realtime_host_session()
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/realtime/session/text":
+                text = str(body.get("text", ""))
+                emit_audio = bool(body.get("emit_audio", False))
+                res = rt.submit_realtime_host_text(text, emit_audio=emit_audio)
                 self._send_json(HTTPStatus.OK, res)
                 return
 

@@ -24,10 +24,22 @@ class RealtimeAudioChunk:
 class RealtimeEvent:
     """Normalized event emitted by a realtime voice session."""
 
-    kind: str  # e.g. "session_ready" | "user_transcript" | "assistant_text" | "assistant_audio" | "interrupted"
+    kind: str  # e.g. "session_ready" | "user_transcript" | "assistant_text" | "assistant_audio" | "interrupted" | "turn_complete" | "tool_call"
     text: str = ""
     audio: RealtimeAudioChunk | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RealtimeToolCall:
+    """Normalized vendor tool/function call notification (callback hook only)."""
+
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str = ""
+    call_id: str = ""
+    provider: str = ""
+    raw_event: RealtimeEvent | None = None
 
 
 @dataclass(frozen=True)

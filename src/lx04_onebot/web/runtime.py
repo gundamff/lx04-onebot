@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,7 +74,18 @@ from lx04_onebot.phonebox import (
 )
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
-from lx04_onebot.realtime import create_realtime_backend
+from lx04_onebot.realtime import (
+    RealtimeAudioChunk,
+    RealtimeHostConfig,
+    RealtimeHostSession,
+    RealtimeMicSource,
+    RealtimePlaybackSink,
+    RealtimeToolCall,
+    RealtimeVoiceBackend,
+    WavOrbRealtimePlaybackSink,
+    create_realtime_backend,
+    pcm_chunks_from_wav_bytes,
+)
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices, speak_plain_segmented
 
@@ -339,6 +351,8 @@ class PreviewRuntime:
         }
         self._dsh_pet_pending: tuple[str, str, str, str] | None = None
         self._dsh_pet_worker_running: bool = False
+        self._realtime_session: RealtimeHostSession | None = None
+        self._realtime_tool_call_handler: Callable[[RealtimeToolCall], Any] | None = None
 
         self.config: AppConfig = self._load_initial_config()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
@@ -410,6 +424,7 @@ class PreviewRuntime:
 
     def close(self) -> None:
         """Cleanly close any persistent OneBot WS connection and background event loop."""
+        self._stop_realtime_host_session_quiet()
         self._reset_persistent_reverse_ws()
         with self._lock:
             loop = self._ws_loop
@@ -768,6 +783,8 @@ class PreviewRuntime:
                 save_local_secrets(secret_updates, secrets_file=self.secrets_path)
 
             self.config = new_cfg
+            if new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value or new_cfg.realtime != cfg.realtime:
+                self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
             self._log(
                 "INFO",
@@ -786,6 +803,7 @@ class PreviewRuntime:
             )
             save_config_toml(default_cfg, self.local_config_path)
             self.config = default_cfg
+            self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
             self._log("WARN", "已将基础设置恢复为默认模板值（未改动仓库示例文件）")
             return self.get_basic_settings_payload()
@@ -2369,4 +2387,251 @@ class PreviewRuntime:
             "phonebox_push": phonebox_push_ok,
             "phonebox_error": phonebox_error,
             "orb": snap,
+        }
+
+    # ==================== Mode 3 Host-Side Realtime Session Loop ====================
+
+    def _stop_realtime_host_session_quiet(self) -> None:
+        with self._lock:
+            session = self._realtime_session
+            loop = self._ws_loop
+            self._realtime_session = None
+        if session is not None and loop is not None and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(session.stop(), loop).result(timeout=5.0)
+            except Exception:
+                pass
+
+    def set_realtime_tool_call_handler(
+        self,
+        handler: Callable[[RealtimeToolCall], Any] | None,
+    ) -> None:
+        """Register an optional callback hook for normalized Mode 3 tool_call events."""
+        with self._lock:
+            self._realtime_tool_call_handler = handler
+            session = self._realtime_session
+        if session is not None:
+            session.set_tool_call_handler(handler)
+
+    def realtime_host_status(self) -> dict[str, Any]:
+        """Return current Mode 3 host-side realtime session status (secret-free)."""
+        with self._lock:
+            mode = self.config.conversation.mode
+            provider = self.config.realtime.provider
+            session = self._realtime_session
+            orb_state = self._orb_state.value
+        if session is None:
+            return {
+                "ok": True,
+                "conversation_mode": mode,
+                "mode_active": mode == ConversationMode.REALTIME_VOICE.value,
+                "running": False,
+                "ready": False,
+                "closing": False,
+                "provider": provider,
+                "session_id": "",
+                "orb_state": orb_state,
+                "user_text": "",
+                "assistant_text": "",
+                "events_processed": 0,
+                "turns_completed": 0,
+                "interrupt_count": 0,
+                "audio_chunks_played": 0,
+                "audio_bytes_played": 0,
+                "mic_frames_sent": 0,
+                "mic_bytes_sent": 0,
+                "tool_calls_count": 0,
+                "recent_tool_calls": [],
+                "playback_active": False,
+                "last_error": "",
+            }
+        data = session.status_dict()
+        data["ok"] = True
+        data["conversation_mode"] = mode
+        data["mode_active"] = mode == ConversationMode.REALTIME_VOICE.value
+        return data
+
+    def start_realtime_host_session(
+        self,
+        *,
+        backend: RealtimeVoiceBackend | None = None,
+        playback_sink: RealtimePlaybackSink | None = None,
+        mic_source: RealtimeMicSource | None = None,
+        on_tool_call: Callable[[RealtimeToolCall], Any] | None = None,
+        idle_timeout_seconds: float | None = None,
+        thinking_delay_seconds: float | None = None,
+        play_on_host_speaker: bool | None = None,
+    ) -> dict[str, Any]:
+        """Start a Mode 3 host-side realtime consumption loop when realtime_voice mode is selected."""
+        with self._lock:
+            cfg = self.config
+            if cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value:
+                raise ConfigError(
+                    f"当前对话模式为 {cfg.conversation.mode!r}，仅在 conversation.mode='realtime_voice' 时可启动实时语音会话。"
+                )
+            default_tool_handler = self._realtime_tool_call_handler
+
+        # Cleanly stop any prior session before starting a fresh one.
+        self._stop_realtime_host_session_quiet()
+
+        eff_backend = backend if backend is not None else create_realtime_backend(cfg.realtime)
+        eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
+
+        def _on_wav_audio_ready(audio_url: str, duration_ms: int) -> None:
+            with self._lock:
+                self._last_audio_url = audio_url
+                self._tts_duration_ms = duration_ms
+                active_sess = self._realtime_session
+            if active_sess is not None and active_sess.is_running and active_sess.snapshot().orb_state == "speaking":
+                self.set_preview_orb_state(
+                    "speaking",
+                    audio_url=audio_url,
+                    tts_duration_ms=duration_ms,
+                    keep_orb=True,
+                )
+
+        eff_sink = (
+            playback_sink
+            if playback_sink is not None
+            else WavOrbRealtimePlaybackSink(
+                output_dir=cfg.tts.output_dir,
+                on_audio_ready=_on_wav_audio_ready,
+                play_locally=bool(play_on_host_speaker) if play_on_host_speaker is not None else False,
+            )
+        )
+
+        default_host_cfg = RealtimeHostConfig()
+        host_cfg = RealtimeHostConfig(
+            thinking_text=default_host_cfg.thinking_text,
+            thinking_delay_seconds=(
+                default_host_cfg.thinking_delay_seconds
+                if thinking_delay_seconds is None
+                else float(thinking_delay_seconds)
+            ),
+            idle_timeout_seconds=(
+                default_host_cfg.idle_timeout_seconds
+                if idle_timeout_seconds is None
+                else float(idle_timeout_seconds)
+            ),
+        )
+
+        session = RealtimeHostSession(
+            eff_backend,
+            orb=self,
+            playback_sink=eff_sink,
+            mic_source=mic_source,
+            on_tool_call=eff_tool_handler,
+            config=host_cfg,
+        )
+
+        try:
+            self._run_on_ws_loop(session.start(), timeout=20.0)
+        except Exception:
+            try:
+                self._run_on_ws_loop(session.stop(), timeout=5.0)
+            except Exception:
+                pass
+            raise
+
+        with self._lock:
+            self._realtime_session = session
+
+        self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已启动（provider={session.provider_name}）")
+        return self.realtime_host_status()
+
+    def stop_realtime_host_session(self) -> dict[str, Any]:
+        """Stop the active Mode 3 host-side realtime session cleanly and return orb to idle."""
+        with self._lock:
+            session = self._realtime_session
+            self._realtime_session = None
+
+        if session is not None:
+            provider = session.provider_name
+            self._run_on_ws_loop(session.stop(), timeout=10.0)
+            self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已停止（provider={provider}）")
+        return self.realtime_host_status()
+
+    def push_realtime_mic_audio(
+        self,
+        data: bytes,
+        *,
+        sample_rate_hz: int = 16000,
+        channels: int = 1,
+        codec: str = "pcm16",
+        is_wav: bool = False,
+    ) -> dict[str, Any]:
+        """Feed microphone PCM16/WAV audio bytes into the active Mode 3 realtime host session."""
+        with self._lock:
+            if self.config.conversation.mode != ConversationMode.REALTIME_VOICE.value:
+                raise ConfigError("仅在 conversation.mode='realtime_voice' 模式下接受实时麦克风上行。")
+            session = self._realtime_session
+        if session is None or not session.is_running:
+            raise ValueError("实时语音会话未启动，请先调用 start_realtime_host_session。")
+        if not data:
+            raise ValueError("音频数据不能为空。")
+
+        async def _send() -> tuple[int, int]:
+            if is_wav or data[:4] == b"RIFF":
+                chunks = pcm_chunks_from_wav_bytes(data)
+            else:
+                chunks = [
+                    RealtimeAudioChunk(
+                        data=data,
+                        sample_rate_hz=int(sample_rate_hz or 16000),
+                        channels=max(1, int(channels or 1)),
+                        codec=codec or "pcm16",
+                    )
+                ]
+            total_frames = 0
+            total_bytes = 0
+            for ch in chunks:
+                total_frames += await session.push_mic_audio(ch)
+                total_bytes += len(ch.data)
+            return total_frames, total_bytes
+
+        frames_sent, bytes_sent = self._run_on_ws_loop(_send(), timeout=15.0)
+        return {
+            "ok": True,
+            "frames_sent": frames_sent,
+            "bytes_sent": bytes_sent,
+            "session": self.realtime_host_status(),
+        }
+
+    def interrupt_realtime_host_session(self) -> dict[str, Any]:
+        """Trigger immediate barge-in interruption on the active Mode 3 realtime session."""
+        with self._lock:
+            session = self._realtime_session
+        if session is None or not session.is_running:
+            raise ValueError("实时语音会话未启动。")
+        self._run_on_ws_loop(session.interrupt(), timeout=5.0)
+        return self.realtime_host_status()
+
+    def submit_realtime_host_text(self, text: str, *, emit_audio: bool = False) -> dict[str, Any]:
+        """PC smoke-test helper: inject a text turn into an active local_loopback host session."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise ValueError("请输入测试文本。")
+        with self._lock:
+            if self.config.conversation.mode != ConversationMode.REALTIME_VOICE.value:
+                raise ConfigError("仅在 conversation.mode='realtime_voice' 模式下可用。")
+            session = self._realtime_session
+        if session is None or not session.is_running:
+            raise ValueError("实时语音会话未启动，请先启动会话。")
+        backend = session.backend
+        submit_fn = getattr(backend, "submit_text_turn", None)
+        if not callable(submit_fn):
+            raise ValueError(f"当前 realtime provider={backend.provider_name!r} 不支持本地文本回环注入。")
+
+        async def _submit() -> str:
+            try:
+                return str(await submit_fn(cleaned, emit_audio=emit_audio))
+            except TypeError:
+                return str(await submit_fn(cleaned))
+
+        reply = self._run_on_ws_loop(_submit(), timeout=10.0)
+        return {
+            "ok": True,
+            "user_text": cleaned,
+            "reply_text": reply,
+            "session": self.realtime_host_status(),
         }
