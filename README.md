@@ -22,6 +22,7 @@
 > - **当前已交付（已在 LX04 真机、社区官改 SP5.5 上验证）**：**原生唤醒 + 轮次对话**（Path B 官方 ASR 截流：宿主机桥接监听 `MICO.cap` / `MICO.speech` 终稿 → 标准 OneBot v11 / AstrBot → TTS 合成与音箱 `STREAM_ALARM` 播报 + PhoneBox `laoai-orb` 表情球页；配套音箱 APK `:8876` 主动播报接口）。
 > - **电脑端开箱可独立试跑**：`文字 → 标准 OneBot v11（本机回声 WS / AstrBot）→ 真实 TTS`、PhoneBox 电脑管理配置页（`:8875/phonebox/settings`）、表情球预览页（`:8875/orb` 与 `:8875/phonebox/orb`）。
 > - **明确为未来规划（尚未交付）**：自定义 KWS（`custom_kws`）、全双工实时语音（`realtime-adapter` 云端实流）、完整离线自建语音链路。已知待优化项（端到端延迟拆解、偶发叠音收尾等）详见 [`docs/path-b-known-issues.md`](docs/path-b-known-issues.md)。
+> - **实测延迟基准**：三种音箱对话后端（AstrBot / Grok Bot 插件 / 官方 DSH headless）分阶段耗时对比见 [`docs/path-b-backend-latency-compare-20261207.md`](docs/path-b-backend-latency-compare-20261207.md)；AstrBot 同后端多模型短句对比见 [`docs/path-b-latency-model-compare-20261206.md`](docs/path-b-latency-model-compare-20261206.md)。
 
 ---
 
