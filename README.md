@@ -57,7 +57,7 @@
 ## 2. 待机桌面、表情球与端口分工
 
 - **官方 PhoneBox 为当前待机桌面**：使用官方发布的 [ersinkoc/phonebox](https://github.com/ersinkoc/phonebox)（常见包名 `net.oxog.phonebox.deskpanel`；需 LX04 升级 System WebView 至 Chromium 83+，详见 `lx04-flash`）。**绝不反编译、不 fork、不 vendor PhoneBox APK**，仅调用其公开 HTTP API（`GET/PUT /api/settings`、`POST /api/goto/<page>`、`POST /api/push/<key>`）。
-- **唤醒切入自定义 HTML 表情球（`laoai-orb`）**：表情球作为 PhoneBox 的一个 `custom-html-only` 页面，唤醒时切至该页显示状态与底部紧凑字幕（Markdown 自动剥离为口语纯文本，真实 5 段 PCM WAV 频谱），播完自动回到 PhoneBox 待机主页。
+- **唤醒切入可替换的 PhoneBox 页面（默认 `laoai-orb`，可选 `laoai-dsh-pet`）**：默认表情球（`laoai-orb`）作为 PhoneBox 的 `custom-html-only` 页面展示状态、底部紧凑字幕与真实 5 段 PCM WAV 频谱；同时支持将 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 注册为独立的 12×6 可调网格页面（`laoai-dsh-pet`），由宿主机 `:8875` 做白名单反代并同步 `work-status`（不启用 dsh-pet 语音避免双声）。唤醒目标通过 `phonebox.orb_page_id` / `LX04_PHONEBOX_ORB_PAGE` 切换，详见 [`docs/phonebox-companion.md`](docs/phonebox-companion.md)。
 - **Kiosk 壳定位**：[`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md)（包名 `io.github.gundamff.lx04onebot`）主要作为后台服务（`KioskKeepAliveService`：设备侧 `STREAM_ALARM` TTS 播报、`LocalAudioGate`、对外主动播报 HTTP API `:8876`），其内置 WebView 界面仅作**未装 PhoneBox 或老 WebView 时的过渡/降级兜底**。
 - **配置在电脑端完成**：音箱 4 寸屏不承担正式配置录入，统一在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings`（或 `/settings`）修改并写入本机忽略文件 `config/config.local.toml`。
 - **端口分工（避免冲突）**：
@@ -123,8 +123,8 @@ python -m lx04_onebot --serve --host 0.0.0.0 --port 8875
 
 浏览器打开（默认端口 **`:8875`**，避开 PhoneBox `:8765`）：
 
-- **PhoneBox 电脑管理配置页**：`http://127.0.0.1:8875/phonebox/settings`（配置唤醒/管道组合、OneBot 连接，并一键 `PUT /api/settings` 同步 `laoai-orb` 页面到官方 PhoneBox）
-- **PhoneBox 表情球页面预览**：`http://127.0.0.1:8875/phonebox/orb`
+- **PhoneBox 电脑管理配置页**：`http://127.0.0.1:8875/phonebox/settings`（配置唤醒/管道组合、OneBot 连接，一键同步 `laoai-orb` 与可选 `laoai-dsh-pet` 页面，并选择唤醒目标页）
+- **PhoneBox 表情球 / dsh-pet 桌宠页预览**：`http://127.0.0.1:8875/phonebox/orb` 与 `http://127.0.0.1:8875/phonebox/dsh-pet`
 - **表情角色与文字对话联调页**：`http://127.0.0.1:8875/orb`（支持 4 寸屏 `800×480` 预览）
 - **完整高级设置页**：`http://127.0.0.1:8875/settings`（仅写入本机忽略的 `config/config.local.toml` 与 `config/secrets.local.json`）
 
@@ -160,6 +160,7 @@ python -m lx04_onebot --serve --host 0.0.0.0 --port 8875
 | :--- | :--- | :--- | :--- |
 | [ersinkoc/phonebox](https://github.com/ersinkoc/phonebox) | MIT | 作为当前待机桌面；仅通过官方公开 HTTP API 注册/切换 `laoai-orb` 页面，最终桌面与额度卡归口 PhoneBox | **不反编译、不 fork、不 vendor APK 或源码**；不抢占 `:8765` |
 | [sam70361/aora-bot](https://github.com/sam70361/aora-bot) | MIT（受商标条款约束） | 接入主线 `@aora-bot/element@0.3.0` 表情引擎（保留 `third_party/aora-bot/` 许可与商标文件，标注 **Powered by Aora Bot**） | 产品命名为 **老爱桌面**，**不命名为 Aora Bot**，不用其官方 logo 作产品图标，不用旧版 `emotion-ball` 素材 |
+| [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 代码 MIT；默认素材 CC BY-NC-SA 4.0 | 作为可选的 PhoneBox 12×6 网格唤醒页（`laoai-dsh-pet`），通过 `:8875` 白名单反代与 `/dsh-pet-7340/work-status` 状态映射联动本机 dsh-pet | **不整仓 vendor 源码或素材**；不将聊天/待办/余额/自带 TTS 搬到音箱；不直接暴露其端口到公网 |
 | [Goldloli/xiaoai-deepseek-lx04](https://github.com/Goldloli/xiaoai-deepseek-lx04) | Apache 2.0 | 早期参考其「保留原厂唤醒 + 旁路截获官方 ASR + 临时静音抑制原厂抢答」思路 | **未整包复制其板端 Go/Magisk 实现**；当前为本仓库独立实现的宿主机 Path B（`MICO.cap`/`MICO.speech` + `LocalAudioGate`） |
 | [syu-lk4b/xiaoai-lx04-agent-screen](https://github.com/syu-lk4b/xiaoai-lx04-agent-screen) | MIT | 早期仅参考 4 寸屏轮播与状态页交互思路 | 未整包引入代码，未复制背景视频，已剔除 Mac 专用工具 |
 | [EtherealX2/DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04) | MIT | 仅作 LX04 伴随能力与插件化扩展思路参考 | 不合并进主应用，不与 PhoneBox 缝合成单体 App |
@@ -206,5 +207,6 @@ lx04-onebot/
 ## 7. 开源致谢与许可证
 
 - **Powered by Aora Bot**：表情角色引擎使用 [sam70361/aora-bot](https://github.com/sam70361/aora-bot) 当前 **MIT** 主线（`@aora-bot/element@0.3.0`）；上游 `LICENSE` 与 `TRADEMARKS.md` 保留在 [`third_party/aora-bot/`](third_party/aora-bot/)。
+- **可选桌宠适配（dsh-pet）**：感谢 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（代码 **MIT**，默认形象素材 **CC BY-NC-SA 4.0**，非商用、公开使用与二创请遵循其署名及同协议要求）；本仓库仅调用其公开 HTTP 接口做薄适配与局域网反代，不收录其源码与素材。
 - **前端组件**：使用 **Swiper** (`swiper@14.5.0`, MIT)、**Chart.js** (`chart.js@4.6.2`, MIT) 与 **Lucide** (`lucide@1.87.0`, ISC)，上游许可文件保留在 [`third_party/`](third_party/README.md)。
 - **本项目许可证：许可待定（License TBD）**。当前阶段暂不添加仓库根目录 `LICENSE` 或 `NOTICE` 文件。

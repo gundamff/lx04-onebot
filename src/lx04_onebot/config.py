@@ -338,6 +338,14 @@ class PhoneBoxConfig:
     home_page: str = "home"
     idle_return_seconds: int = 300
     public_base_url: str = ""
+    # Optional dsh-pet PhoneBox page & local LAN reverse-proxy settings (PC2005-cloud/dsh-pet).
+    # Upstream dsh-pet stays bound to 127.0.0.1 on the host; :8875 proxies allowlisted routes to LAN.
+    dsh_pet_page_id: str = "laoai-dsh-pet"
+    dsh_pet_page_title: str = "老爱桌宠"
+    dsh_pet_page_icon: str = "🐾"
+    dsh_pet_upstream_url: str = "http://127.0.0.1:3080"
+    dsh_pet_pet_id: str = "main"
+    dsh_pet_sync_work_status: bool = False
 
 
 @dataclass(frozen=True)
@@ -478,6 +486,12 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.phonebox.idle_return_seconds < 0:
         raise ConfigError("phonebox.idle_return_seconds cannot be negative.")
+
+    if cfg.phonebox.dsh_pet_upstream_url:
+        if not cfg.phonebox.dsh_pet_upstream_url.startswith(("http://", "https://")):
+            raise ConfigError(
+                "phonebox.dsh_pet_upstream_url must start with 'http://' or 'https://'."
+            )
 
     if cfg.daily_management_bridge.mode not in {"stub"}:
         raise ConfigError(
@@ -666,6 +680,21 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         or PhoneBoxConfig.home_page,
         idle_return_seconds=int(pb_raw.get("idle_return_seconds", PhoneBoxConfig.idle_return_seconds)),
         public_base_url=str(pb_raw.get("public_base_url", PhoneBoxConfig.public_base_url)).strip().rstrip("/"),
+        dsh_pet_page_id=str(pb_raw.get("dsh_pet_page_id", PhoneBoxConfig.dsh_pet_page_id)).strip()
+        or PhoneBoxConfig.dsh_pet_page_id,
+        dsh_pet_page_title=str(pb_raw.get("dsh_pet_page_title", PhoneBoxConfig.dsh_pet_page_title)).strip()
+        or PhoneBoxConfig.dsh_pet_page_title,
+        dsh_pet_page_icon=str(pb_raw.get("dsh_pet_page_icon", PhoneBoxConfig.dsh_pet_page_icon)).strip()
+        or PhoneBoxConfig.dsh_pet_page_icon,
+        dsh_pet_upstream_url=str(
+            pb_raw.get("dsh_pet_upstream_url", PhoneBoxConfig.dsh_pet_upstream_url)
+        ).strip().rstrip("/")
+        or PhoneBoxConfig.dsh_pet_upstream_url,
+        dsh_pet_pet_id=str(pb_raw.get("dsh_pet_pet_id", PhoneBoxConfig.dsh_pet_pet_id)).strip()
+        or PhoneBoxConfig.dsh_pet_pet_id,
+        dsh_pet_sync_work_status=bool(
+            pb_raw.get("dsh_pet_sync_work_status", PhoneBoxConfig.dsh_pet_sync_work_status)
+        ),
     )
 
     br_raw = _as_dict(raw, "daily_management_bridge")
@@ -857,6 +886,12 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"home_page = {_toml_val(cfg.phonebox.home_page)}",
         f"idle_return_seconds = {_toml_val(cfg.phonebox.idle_return_seconds)}",
         f"public_base_url = {_toml_val(cfg.phonebox.public_base_url)}",
+        f"dsh_pet_page_id = {_toml_val(cfg.phonebox.dsh_pet_page_id)}",
+        f"dsh_pet_page_title = {_toml_val(cfg.phonebox.dsh_pet_page_title)}",
+        f"dsh_pet_page_icon = {_toml_val(cfg.phonebox.dsh_pet_page_icon)}",
+        f"dsh_pet_upstream_url = {_toml_val(cfg.phonebox.dsh_pet_upstream_url)}",
+        f"dsh_pet_pet_id = {_toml_val(cfg.phonebox.dsh_pet_pet_id)}",
+        f"dsh_pet_sync_work_status = {_toml_val(cfg.phonebox.dsh_pet_sync_work_status)}",
         "",
         "[daily_management_bridge]",
         f"enabled = {_toml_val(cfg.daily_management_bridge.enabled)}",

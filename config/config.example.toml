@@ -204,13 +204,23 @@ speak_base_url_hint = "http://<speaker-lan-ip>:8876"
 # 绝不反编译、不 fork、不 vendor PhoneBox APK；PhoneBox 电脑管理页常用 http://127.0.0.1:8765/settings
 enabled = true
 agent_url = "http://127.0.0.1:8765"
+# 唤醒时切入的目标页面 ID：默认 "laoai-orb"（Aora 风格表情球）；也可改为 "laoai-dsh-pet" 或自定义 PhoneBox 页面 ID
 orb_page_id = "laoai-orb"
 orb_page_title = "老爱表情球"
 orb_page_icon = "⚪"
 home_page = "home"
 idle_return_seconds = 300
-# 可选：供音箱 PhoneBox 页面访问本仓的局域网地址（例如 http://192.168.31.161:8875；留空自动按请求 Host 推导）
+# 可选：供音箱 PhoneBox 页面访问本仓的局域网地址（例如 http://<宿主机局域网IP>:8875；留空自动按请求 Host 推导）
 public_base_url = ""
+# 可选：dsh-pet 桌宠页面集成（PC2005-cloud/dsh-pet，MIT 代码 / 默认素材 CC BY-NC-SA 4.0，不整仓 vendor）
+# 本机运行 dsh-pet 独立模式（默认 127.0.0.1:3080，绝不直接暴露公网），由本仓 :8875 做局域网白名单反代供音箱加载
+dsh_pet_page_id = "laoai-dsh-pet"
+dsh_pet_page_title = "老爱桌宠"
+dsh_pet_page_icon = "🐾"
+dsh_pet_upstream_url = "http://127.0.0.1:3080"
+dsh_pet_pet_id = "main"
+# 当 orb_page_id 选为 dsh_pet_page_id 时自动向本机 dsh-pet 同步 work-status；设为 true 可在任意页面下始终同步
+dsh_pet_sync_work_status = false
 
 # ---------------------------------------------------------------------------
 # 插件连接项（不属于基础设置页）：请复制对应 example 为 *.local.toml（已被 gitignore）

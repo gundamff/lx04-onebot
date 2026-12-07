@@ -65,6 +65,7 @@ class PhoneBoxInstallResult:
     settings_url: str
     pages_count: int = 0
     detail: str = ""
+    installed_page_ids: tuple[str, ...] = ()
 
 
 def _clean_base_url(raw: str, fallback: str) -> str:
@@ -731,7 +732,12 @@ class PhoneBoxClient:
         self.put_settings(updated)
         return True
 
-    def probe(self, *, orb_page_id: str = DEFAULT_ORB_PAGE_ID) -> dict[str, Any]:
+    def probe(
+        self,
+        *,
+        orb_page_id: str = DEFAULT_ORB_PAGE_ID,
+        dsh_pet_page_id: str = "laoai-dsh-pet",
+    ) -> dict[str, Any]:
         try:
             settings = self.get_settings()
         except Exception as exc:
@@ -739,45 +745,95 @@ class PhoneBoxClient:
                 "reachable": False,
                 "agent_url": self.agent_url,
                 "orb_page_installed": False,
+                "default_orb_page_installed": False,
+                "dsh_pet_page_installed": False,
                 "pages": [],
+                "page_items": [],
                 "error": str(exc),
             }
         pages = settings.get("pages") if isinstance(settings.get("pages"), list) else []
         page_ids = [str(p.get("id") or p.get("template") or "") for p in pages if isinstance(p, dict)]
+        page_items = [
+            {
+                "id": str(p.get("id") or p.get("template") or ""),
+                "title": str(p.get("title") or p.get("id") or ""),
+                "icon": str(p.get("icon") or ""),
+                "enabled": bool(p.get("enabled", True)),
+            }
+            for p in pages
+            if isinstance(p, dict) and (p.get("id") or p.get("template"))
+        ]
         shortcuts = settings.get("shortcuts") if isinstance(settings.get("shortcuts"), list) else []
         shortcut_ids = [str(s.get("id") or "") for s in shortcuts if isinstance(s, dict)]
         return {
             "reachable": True,
             "agent_url": self.agent_url,
             "orb_page_installed": orb_page_id in page_ids,
+            "default_orb_page_installed": DEFAULT_ORB_PAGE_ID in page_ids,
+            "dsh_pet_page_installed": dsh_pet_page_id in page_ids,
             "admin_shortcut_installed": DEFAULT_ADMIN_SHORTCUT_ID in shortcut_ids,
             "pages": page_ids,
+            "page_items": page_items,
             "error": "",
         }
 
-    def install_orb_page(
+    def install_companion_pages(
         self,
         lx04_base_url: str,
         *,
-        page_id: str = DEFAULT_ORB_PAGE_ID,
-        title: str = "老爱表情球",
-        icon: str = "⚪",
+        include_orb_page: bool = True,
+        include_dsh_pet_page: bool = False,
+        orb_page_id: str = DEFAULT_ORB_PAGE_ID,
+        orb_title: str = "老爱表情球",
+        orb_icon: str = "⚪",
+        dsh_pet_page_id: str = "laoai-dsh-pet",
+        dsh_pet_title: str = "老爱桌宠",
+        dsh_pet_icon: str = "🐾",
+        dsh_pet_pet_id: str = "main",
+        include_dsh_pet_caption: bool = True,
         home_page: str = "home",
         idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
         use_url_widget: bool = False,
         include_admin_page: bool = True,
     ) -> PhoneBoxInstallResult:
-        """Idempotently register/update the LaoAi orb page and PC settings shortcut in PhoneBox via PUT /api/settings."""
+        """Idempotently register/update LaoAi orb and/or dsh-pet pages in PhoneBox via PUT /api/settings.
+
+        Preserves all unrelated user PhoneBox pages and shortcuts untouched.
+        """
+        from lx04_onebot.phonebox.dsh_pet import build_dsh_pet_page_config
+
+        if not include_orb_page and not include_dsh_pet_page:
+            raise ValueError("At least one of include_orb_page or include_dsh_pet_page must be True.")
+
         base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
-        orb_page = build_orb_page_config(
-            base,
-            page_id=page_id,
-            title=title,
-            icon=icon,
-            home_page=home_page,
-            idle_return_seconds=idle_return_seconds,
-            use_url_widget=use_url_widget,
-        )
+        entries_to_install: list[dict[str, Any]] = []
+        if include_orb_page:
+            entries_to_install.append(
+                build_orb_page_config(
+                    base,
+                    page_id=orb_page_id,
+                    title=orb_title,
+                    icon=orb_icon,
+                    home_page=home_page,
+                    idle_return_seconds=idle_return_seconds,
+                    use_url_widget=use_url_widget,
+                )
+            )
+        if include_dsh_pet_page:
+            entries_to_install.append(
+                build_dsh_pet_page_config(
+                    base,
+                    page_id=dsh_pet_page_id,
+                    title=dsh_pet_title,
+                    icon=dsh_pet_icon,
+                    pet_id=dsh_pet_pet_id,
+                    home_page=home_page,
+                    idle_return_seconds=idle_return_seconds,
+                    use_url_widget=use_url_widget,
+                    include_caption_widget=include_dsh_pet_caption,
+                )
+            )
+
         admin_page = build_admin_settings_page_config(base)
         admin_shortcut = build_admin_settings_shortcut(base)
 
@@ -794,7 +850,8 @@ class PhoneBoxClient:
                     return
             page_list.append(entry)
 
-        _upsert_page(pages, orb_page)
+        for entry in entries_to_install:
+            _upsert_page(pages, entry)
         if include_admin_page:
             _upsert_page(pages, admin_page)
         updated["pages"] = pages
@@ -811,12 +868,72 @@ class PhoneBoxClient:
         updated["shortcuts"] = shortcuts
 
         self.put_settings(updated)
+        primary = entries_to_install[0]
+        installed_ids = tuple(entry["id"] for entry in entries_to_install)
+        ids_label = "、".join(f"'{pid}'" for pid in installed_ids)
         return PhoneBoxInstallResult(
             ok=True,
             agent_url=self.agent_url,
-            orb_page_id=orb_page["id"],
-            orb_widget_url=orb_page["widgets"][0]["options"]["url"],
+            orb_page_id=primary["id"],
+            orb_widget_url=primary["widgets"][0]["options"]["url"],
             settings_url=admin_shortcut["cmd"],
             pages_count=len(pages),
-            detail=f"已通过 PUT /api/settings 写入 PhoneBox 页面 '{orb_page['id']}'（空闲 {idle_return_seconds}s 回主页）及电脑管理页入口。",
+            detail=f"已通过 PUT /api/settings 写入 PhoneBox 页面 {ids_label}（空闲 {idle_return_seconds}s 回主页）及电脑管理页入口。",
+            installed_page_ids=installed_ids,
+        )
+
+    def install_orb_page(
+        self,
+        lx04_base_url: str,
+        *,
+        page_id: str = DEFAULT_ORB_PAGE_ID,
+        title: str = "老爱表情球",
+        icon: str = "⚪",
+        home_page: str = "home",
+        idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
+        use_url_widget: bool = False,
+        include_admin_page: bool = True,
+    ) -> PhoneBoxInstallResult:
+        """Idempotently register/update the LaoAi orb page and PC settings shortcut in PhoneBox via PUT /api/settings."""
+        return self.install_companion_pages(
+            lx04_base_url,
+            include_orb_page=True,
+            include_dsh_pet_page=False,
+            orb_page_id=page_id,
+            orb_title=title,
+            orb_icon=icon,
+            home_page=home_page,
+            idle_return_seconds=idle_return_seconds,
+            use_url_widget=use_url_widget,
+            include_admin_page=include_admin_page,
+        )
+
+    def install_dsh_pet_page(
+        self,
+        lx04_base_url: str,
+        *,
+        page_id: str = "laoai-dsh-pet",
+        title: str = "老爱桌宠",
+        icon: str = "🐾",
+        pet_id: str = "main",
+        include_caption_widget: bool = True,
+        home_page: str = "home",
+        idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
+        use_url_widget: bool = False,
+        include_admin_page: bool = True,
+    ) -> PhoneBoxInstallResult:
+        """Idempotently register/update the LaoAi dsh-pet 12x6 grid page without touching laoai-orb or other pages."""
+        return self.install_companion_pages(
+            lx04_base_url,
+            include_orb_page=False,
+            include_dsh_pet_page=True,
+            dsh_pet_page_id=page_id,
+            dsh_pet_title=title,
+            dsh_pet_icon=icon,
+            dsh_pet_pet_id=pet_id,
+            include_dsh_pet_caption=include_caption_widget,
+            home_page=home_page,
+            idle_return_seconds=idle_return_seconds,
+            use_url_widget=use_url_widget,
+            include_admin_page=include_admin_page,
         )

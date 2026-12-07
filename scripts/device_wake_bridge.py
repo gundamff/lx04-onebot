@@ -41,9 +41,13 @@ from lx04_onebot.phonebox import DEFAULT_PHONEBOX_AGENT_URL, PhoneBoxClient  # n
 ADB = os.environ.get("LX04_ADB", r"C:\Users\zhang\AppData\Local\Android\Sdk\platform-tools\adb.exe")
 SERIAL = os.environ.get("LX04_SERIAL", "").strip() or None
 API = os.environ.get("LX04_API", "http://127.0.0.1:8875")
+_DEFAULT_PHONEBOX_ORB_PAGE = "laoai-orb"
+_DEFAULT_PHONEBOX_HOME_PAGE = "home"
+_PHONEBOX_ORB_PAGE_ENV_SET = bool(os.environ.get("LX04_PHONEBOX_ORB_PAGE", "").strip())
+_PHONEBOX_HOME_PAGE_ENV_SET = bool(os.environ.get("LX04_PHONEBOX_HOME_PAGE", "").strip())
 PHONEBOX_API = os.environ.get("LX04_PHONEBOX_URL", DEFAULT_PHONEBOX_AGENT_URL).rstrip("/")
-PHONEBOX_ORB_PAGE = os.environ.get("LX04_PHONEBOX_ORB_PAGE", "laoai-orb").strip() or "laoai-orb"
-PHONEBOX_HOME_PAGE = os.environ.get("LX04_PHONEBOX_HOME_PAGE", "home").strip() or "home"
+PHONEBOX_ORB_PAGE = os.environ.get("LX04_PHONEBOX_ORB_PAGE", _DEFAULT_PHONEBOX_ORB_PAGE).strip() or _DEFAULT_PHONEBOX_ORB_PAGE
+PHONEBOX_HOME_PAGE = os.environ.get("LX04_PHONEBOX_HOME_PAGE", _DEFAULT_PHONEBOX_HOME_PAGE).strip() or _DEFAULT_PHONEBOX_HOME_PAGE
 DSH_START = Path(os.environ.get("DSH_START", r"D:\bots\dsh-tavern\start-dsh.ps1"))
 PHONEBOX = "net.oxog.phonebox.deskpanel/.MainActivity"
 PHONEBOX_PKG = "net.oxog.phonebox.deskpanel"
@@ -355,9 +359,48 @@ def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
 
 
 _phonebox_instant_switch_ready = False
+_phonebox_instant_switch_page = ""
 _phonebox_orb_idle_sec_ensured = 0
 _phonebox_current_page: str | None = None
 _phonebox_page_updated_at: float = 0.0
+_phonebox_orb_page_explicit: bool = _PHONEBOX_ORB_PAGE_ENV_SET
+_phonebox_home_page_explicit: bool = _PHONEBOX_HOME_PAGE_ENV_SET
+_runtime_phonebox_orb_page: str | None = None
+_runtime_phonebox_home_page: str | None = None
+
+
+def _get_phonebox_orb_page() -> str:
+    """Resolve active wake target page: explicit env/CLI/override wins, else server config orb_page_id."""
+    if _phonebox_orb_page_explicit or PHONEBOX_ORB_PAGE != _DEFAULT_PHONEBOX_ORB_PAGE:
+        return PHONEBOX_ORB_PAGE.strip() or _DEFAULT_PHONEBOX_ORB_PAGE
+    if _runtime_phonebox_orb_page:
+        return _runtime_phonebox_orb_page
+    return PHONEBOX_ORB_PAGE.strip() or _DEFAULT_PHONEBOX_ORB_PAGE
+
+
+def _get_phonebox_home_page() -> str:
+    """Resolve standby home page: explicit env/CLI/override wins, else server config home_page."""
+    if _phonebox_home_page_explicit or PHONEBOX_HOME_PAGE != _DEFAULT_PHONEBOX_HOME_PAGE:
+        return PHONEBOX_HOME_PAGE.strip() or _DEFAULT_PHONEBOX_HOME_PAGE
+    if _runtime_phonebox_home_page:
+        return _runtime_phonebox_home_page
+    return PHONEBOX_HOME_PAGE.strip() or _DEFAULT_PHONEBOX_HOME_PAGE
+
+
+def _sync_phonebox_pages_from_snapshot(snap: dict[str, Any] | None) -> None:
+    """Adopt server-configured phonebox.orb_page_id / home_page from /api/orb snapshot."""
+    global _runtime_phonebox_orb_page, _runtime_phonebox_home_page
+    if not isinstance(snap, dict):
+        return
+    pb = snap.get("phonebox")
+    if not isinstance(pb, dict):
+        return
+    orb_id = str(pb.get("orb_page_id") or "").strip()
+    if orb_id:
+        _runtime_phonebox_orb_page = orb_id
+    home_id = str(pb.get("home_page") or "").strip()
+    if home_id:
+        _runtime_phonebox_home_page = home_id
 
 
 def _set_phonebox_current_page(page: str | None) -> None:
@@ -386,21 +429,21 @@ def _get_phonebox_current_page() -> str | None:
 
 
 def _is_on_phonebox_orb_page() -> bool:
-    """True when PhoneBox is known to be currently showing the orb page."""
+    """True when PhoneBox is known to be currently showing the active wake target page."""
     cur = _get_phonebox_current_page()
-    return bool(cur) and cur == PHONEBOX_ORB_PAGE
+    return bool(cur) and cur == _get_phonebox_orb_page()
 
 
 def _is_confirmed_off_orb_page() -> bool:
-    """True ONLY when PhoneBox is confirmed on a non-orb page (e.g. returned to home).
+    """True ONLY when PhoneBox is confirmed on a non-wake page (e.g. returned to home).
 
-    Conservative by design: when already on laoai-orb OR current page is unknown, returns False
+    Conservative by design: when already on the wake page OR current page is unknown, returns False
     so wait keepalive relies on idleSec renewal + thinking push and never causes a page-reload flash.
     """
     cur = _get_phonebox_current_page()
     if not cur:
         return False
-    return cur != PHONEBOX_ORB_PAGE
+    return cur != _get_phonebox_orb_page()
 
 
 def _compute_tts_hangup_fallback_seconds(audio_duration_ms: int) -> float:
@@ -418,17 +461,22 @@ def _compute_tts_hangup_fallback_seconds(audio_duration_ms: int) -> float:
 
 
 def _ensure_phonebox_instant_switch(*, min_idle_sec: int | None = None) -> None:
-    """Force PhoneBox minDwell/switchCountdown to 0 and safe orb idleSec.
+    """Force PhoneBox minDwell/switchCountdown to 0 and safe wake-page idleSec.
 
     - minDwellSec=0 / switchCountdownSec=0 (8f5e6eb): immediate wake goto without countdown banner.
-    - laoai-orb idleSec >= target_idle (unless explicitly 0): prevents PhoneBox from
-      kicking the orb back to home during long chat waits or long TTS playback (e.g. 170s+).
+    - Active wake page idleSec >= target_idle (unless explicitly 0): prevents PhoneBox from
+      kicking the page back to home during long chat waits or long TTS playback (e.g. 170s+).
     - Supports dynamically bumping idleSec higher when a reply requires more time than the base floor.
     - Preserves custom-html-only widget config untouched (never rewrites options.url).
     """
-    global _phonebox_instant_switch_ready, _phonebox_orb_idle_sec_ensured
+    global _phonebox_instant_switch_ready, _phonebox_instant_switch_page, _phonebox_orb_idle_sec_ensured
+    target_page = _get_phonebox_orb_page()
     target_idle = max(PHONEBOX_ORB_MIN_IDLE_SEC, int(min_idle_sec or PHONEBOX_ORB_MIN_IDLE_SEC))
-    if _phonebox_instant_switch_ready and _phonebox_orb_idle_sec_ensured >= target_idle:
+    if (
+        _phonebox_instant_switch_ready
+        and _phonebox_instant_switch_page == target_page
+        and _phonebox_orb_idle_sec_ensured >= target_idle
+    ):
         return
     try:
         client = get_phonebox_client()
@@ -445,7 +493,7 @@ def _ensure_phonebox_instant_switch(*, min_idle_sec: int | None = None) -> None:
         idle_bumped: int | None = None
         if pages_out is not None:
             for idx, page in enumerate(pages_out):
-                if isinstance(page, dict) and str(page.get("id") or "") == PHONEBOX_ORB_PAGE:
+                if isinstance(page, dict) and str(page.get("id") or "") == target_page:
                     raw_idle = page.get("idleSec")
                     cur_idle = int(raw_idle) if isinstance(raw_idle, (int, float)) else 0
                     if 0 < cur_idle < target_idle:
@@ -458,6 +506,7 @@ def _ensure_phonebox_instant_switch(*, min_idle_sec: int | None = None) -> None:
 
         if not need_put:
             _phonebox_instant_switch_ready = True
+            _phonebox_instant_switch_page = target_page
             _phonebox_orb_idle_sec_ensured = max(_phonebox_orb_idle_sec_ensured, target_idle)
             return
 
@@ -467,8 +516,9 @@ def _ensure_phonebox_instant_switch(*, min_idle_sec: int | None = None) -> None:
             updated["pages"] = pages_out
         client.put_settings(updated)
         _phonebox_instant_switch_ready = True
+        _phonebox_instant_switch_page = target_page
         _phonebox_orb_idle_sec_ensured = max(_phonebox_orb_idle_sec_ensured, target_idle)
-        extra = f" {PHONEBOX_ORB_PAGE}.idleSec={idle_bumped}" if idle_bumped is not None else ""
+        extra = f" {target_page}.idleSec={idle_bumped}" if idle_bumped is not None else ""
         log(f"phonebox instant-switch: minDwellSec=0 switchCountdownSec=0{extra}")
     except Exception as exc:
         log(f"phonebox instant-switch ensure failed: {exc}")
@@ -807,7 +857,9 @@ def set_orb(
     if keep_orb is not None:
         payload["keep_orb"] = bool(keep_orb)
     try:
-        return api_json("/api/orb/state", payload, api_base=api_base)
+        snap = api_json("/api/orb/state", payload, api_base=api_base)
+        _sync_phonebox_pages_from_snapshot(snap)
+        return snap
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
         return None
@@ -1037,9 +1089,10 @@ def _dismiss_official_speech_ui(*, ui_mode: str | None = None) -> None:
     """Bring our orb UI (PhoneBox orb page or legacy orb activity) over ScrollTextActivity without backing out of ourselves."""
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
-        on_orb = _is_on_phonebox_orb_page() or _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+        target_page = _get_phonebox_orb_page()
+        on_orb = _is_on_phonebox_orb_page() or _try_phonebox_goto(target_page, countdown=0)
         if on_orb:
-            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+            _set_phonebox_current_page(target_page)
             try:
                 _bring_phonebox_to_front()
             except Exception as exc:
@@ -1205,14 +1258,16 @@ def show_orb(
     _in_call = True
     # Clear stale captions on the server BEFORE switching UI so orb never flashes stale text.
     snap = set_orb("listening", "我在", api_base=api_base)
+    _sync_phonebox_pages_from_snapshot(snap)
 
-    # Primary direction: Orb as a PhoneBox page (POST /api/goto/<orb_page_id>?countdown=0)
+    # Primary direction: Orb/pet as a PhoneBox page (POST /api/goto/<orb_page_id>?countdown=0)
     # without covering PhoneBox with an overlay Activity.
+    target_page = _get_phonebox_orb_page()
     used_phonebox_page = False
     if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
-        used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+        used_phonebox_page = _try_phonebox_goto(target_page, countdown=0)
         if used_phonebox_page:
-            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+            _set_phonebox_current_page(target_page)
             if isinstance(snap, dict):
                 _try_phonebox_push_orb_snapshot(snap)
             else:
@@ -1248,14 +1303,16 @@ def _ensure_orb_visible_for_thinking(
     _cancel_hangup_timer()
     _in_call = True
 
+    _sync_phonebox_pages_from_snapshot(snap)
+    target_page = _get_phonebox_orb_page()
     used_phonebox_page = False
     if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
         if _is_on_phonebox_orb_page():
             used_phonebox_page = True
         else:
-            used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+            used_phonebox_page = _try_phonebox_goto(target_page, countdown=0)
             if used_phonebox_page:
-                _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+                _set_phonebox_current_page(target_page)
         if used_phonebox_page:
             if isinstance(snap, dict):
                 _try_phonebox_push_orb_snapshot(snap, keep_orb=True)
@@ -1302,8 +1359,9 @@ def play_tts_on_device(
     if eff_ui == UI_MODE_PHONEBOX_PAGE:
         _play_tts_via_service(tts_audio_url=cleaned, service_origin=(api_base or API).rstrip("/"))
         return True
-    if eff_ui == UI_MODE_AUTO and (_is_on_phonebox_orb_page() or _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)):
-        _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+    target_page = _get_phonebox_orb_page()
+    if eff_ui == UI_MODE_AUTO and (_is_on_phonebox_orb_page() or _try_phonebox_goto(target_page, countdown=0)):
+        _set_phonebox_current_page(target_page)
         _play_tts_via_service(tts_audio_url=cleaned, service_origin=(api_base or API).rstrip("/"))
         return True
     _launch_orb_activity(asr_mode=asr_mode, tts_audio_url=cleaned)
@@ -1367,9 +1425,10 @@ def hangup_to_standby(
     # PhoneBox page return: jump back to PhoneBox home page (aligned with PhoneBox idle return).
     phonebox_returned = False
     if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
-        phonebox_returned = _try_phonebox_goto(PHONEBOX_HOME_PAGE, countdown=0)
+        home_page = _get_phonebox_home_page()
+        phonebox_returned = _try_phonebox_goto(home_page, countdown=0)
         if phonebox_returned:
-            _set_phonebox_current_page(PHONEBOX_HOME_PAGE)
+            _set_phonebox_current_page(home_page)
 
     if use_adb:
         adb(
@@ -1875,8 +1934,9 @@ def _wait_for_chat_result(
                     # /api/goto/laoai-orb reloads the entire Custom HTML page and causes a visible flash.
                     # Only goto back to orb when confirmed to have left orb (e.g. returned to home).
                     if _is_confirmed_off_orb_page():
-                        if _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0):
-                            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+                        target_page = _get_phonebox_orb_page()
+                        if _try_phonebox_goto(target_page, countdown=0):
+                            _set_phonebox_current_page(target_page)
 
             if now_m - last_mute >= mute_interval:
                 last_mute = now_m
@@ -2587,6 +2647,7 @@ def _require_serial() -> str:
 
 def main(argv: list[str] | None = None) -> int:
     global _last_won, API, PHONEBOX_API, PHONEBOX_ORB_PAGE, PHONEBOX_HOME_PAGE
+    global _phonebox_orb_page_explicit, _phonebox_home_page_explicit
     global _active_asr_mode, _active_ui_mode, _active_wake_ack_mode
     _require_serial()
     parser = argparse.ArgumentParser(description="LX04 mode2 wake bridge (Path A audiorecord / Path B official_intercept)")
@@ -2610,13 +2671,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--phonebox-orb-page",
-        default=PHONEBOX_ORB_PAGE,
-        help="PhoneBox orb page id for POST /api/goto/<id> (default: laoai-orb)",
+        default=None,
+        help="PhoneBox wake target page id for POST /api/goto/<id> (default: server phonebox.orb_page_id or laoai-orb)",
     )
     parser.add_argument(
         "--phonebox-home-page",
-        default=PHONEBOX_HOME_PAGE,
-        help="PhoneBox home page id/number for post-TTS return (default: home)",
+        default=None,
+        help="PhoneBox home page id/number for post-TTS return (default: server phonebox.home_page or home)",
     )
     parser.add_argument(
         "--mute-backend",
@@ -2655,8 +2716,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     API = args.api.rstrip("/")
     PHONEBOX_API = args.phonebox_url.rstrip("/")
-    PHONEBOX_ORB_PAGE = args.phonebox_orb_page.strip() or "laoai-orb"
-    PHONEBOX_HOME_PAGE = args.phonebox_home_page.strip() or "home"
+    if args.phonebox_orb_page is not None and args.phonebox_orb_page.strip():
+        PHONEBOX_ORB_PAGE = args.phonebox_orb_page.strip()
+        _phonebox_orb_page_explicit = True
+    else:
+        PHONEBOX_ORB_PAGE = PHONEBOX_ORB_PAGE.strip() or _DEFAULT_PHONEBOX_ORB_PAGE
+    if args.phonebox_home_page is not None and args.phonebox_home_page.strip():
+        PHONEBOX_HOME_PAGE = args.phonebox_home_page.strip()
+        _phonebox_home_page_explicit = True
+    else:
+        PHONEBOX_HOME_PAGE = PHONEBOX_HOME_PAGE.strip() or _DEFAULT_PHONEBOX_HOME_PAGE
     asr_mode = normalize_asr_mode(args.asr_mode)
     ui_mode = normalize_ui_mode(args.ui_mode)
     wake_ack_mode = normalize_wake_ack_mode(args.wake_ack_mode)

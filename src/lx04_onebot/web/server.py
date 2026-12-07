@@ -12,6 +12,10 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lx04_onebot.config import ConfigError, PHONEBOX_RESERVED_PORT
+from lx04_onebot.phonebox import (
+    build_custom_html_caption_widget_snippet,
+    build_custom_html_dsh_pet_widget_snippet,
+)
 from lx04_onebot.web.runtime import PreviewRuntime
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -42,7 +46,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LX04-PIN, X-Play-Host-Speaker")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -61,14 +65,36 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        *,
+        cache_control: str = "no-store",
+    ) -> None:
         self.send_response(status)
         self._send_cors_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.end_headers()
         self.wfile.write(data)
+
+    def _handle_dsh_pet_proxy(self, method: str, path: str, query_string: str, body: bytes = b"") -> None:
+        rel_path = path[len("/api/dsh-pet/proxy") :] or "/"
+        res = self.server.runtime.proxy_dsh_pet(
+            method,
+            rel_path,
+            query_string=query_string,
+            body=body,
+        )
+        self._send_bytes(
+            res.status,
+            res.body,
+            res.content_type,
+            cache_control=res.cache_control,
+        )
 
     def _read_raw_body(self, *, max_bytes: int = 6 * 1024 * 1024) -> bytes:
         raw_len = int(self.headers.get("Content-Length", "0") or "0")
@@ -128,6 +154,43 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._serve_file(STATIC_DIR / "phonebox-orb.html", "text/html")
             return
 
+        if path in {"/phonebox/dsh-pet", "/phonebox/dsh-pet/"}:
+            self._serve_file(STATIC_DIR / "phonebox-dsh-pet.html", "text/html")
+            return
+
+        if path in {"/phonebox/dsh-pet-widget", "/phonebox/dsh-pet-widget/"}:
+            pb = rt.config.phonebox
+            pet_id = (query.get("pet") or [pb.dsh_pet_pet_id])[0].strip() or pb.dsh_pet_pet_id
+            home_page = (query.get("home") or [pb.home_page])[0].strip() or pb.home_page
+            base_url = rt.resolve_public_base_url(request_host=req_host)
+            snippet = build_custom_html_dsh_pet_widget_snippet(base_url, pet_id=pet_id, home_page=home_page)
+            doc = (
+                "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" />"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no\" />"
+                "<title>老爱桌宠 · dsh-pet Widget</title></head><body>"
+                f"{snippet}</body></html>"
+            )
+            self._send_bytes(HTTPStatus.OK, doc.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        if path in {"/phonebox/caption-widget", "/phonebox/caption-widget/"}:
+            pb = rt.config.phonebox
+            home_page = (query.get("home") or [pb.home_page])[0].strip() or pb.home_page
+            base_url = rt.resolve_public_base_url(request_host=req_host)
+            snippet = build_custom_html_caption_widget_snippet(
+                base_url,
+                home_page=home_page,
+                idle_return_seconds=pb.idle_return_seconds,
+            )
+            doc = (
+                "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" />"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no\" />"
+                "<title>老爱字幕 · Caption Widget</title></head><body>"
+                f"{snippet}</body></html>"
+            )
+            self._send_bytes(HTTPStatus.OK, doc.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
         if path in {"/phonebox/settings", "/phonebox/settings/"}:
             self._serve_file(STATIC_DIR / "phonebox-settings.html", "text/html")
             return
@@ -157,6 +220,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, rt.get_status_dashboard_data())
             return
 
+        if path == "/api/dsh-pet/status":
+            self._send_json(HTTPStatus.OK, rt.get_dsh_pet_status(request_host=req_host))
+            return
+
+        if path == "/api/dsh-pet/proxy" or path.startswith("/api/dsh-pet/proxy/"):
+            self._handle_dsh_pet_proxy("GET", path, parsed.query)
+            return
+
         if path == "/api/phonebox/status":
             self._send_json(HTTPStatus.OK, rt.get_phonebox_status(request_host=req_host))
             return
@@ -164,12 +235,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/phonebox/page-json":
             override_base = (query.get("base_url") or [""])[0].strip() or None
             use_url = (query.get("use_url_widget") or ["0"])[0].strip().lower() in {"1", "true", "yes"}
+            page_kind = (query.get("page") or ["orb"])[0].strip() or "orb"
             self._send_json(
                 HTTPStatus.OK,
                 rt.get_phonebox_page_bundle(
                     request_host=req_host,
                     public_base_url=override_base,
                     use_url_widget=use_url,
+                    page_kind=page_kind,
                 ),
             )
             return
@@ -195,10 +268,27 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/api/dsh-pet/proxy" or path.startswith("/api/dsh-pet/proxy/"):
+            self._handle_dsh_pet_proxy("DELETE", path, parsed.query)
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
         rt = self.server.runtime
+
+        if path == "/api/dsh-pet/proxy" or path.startswith("/api/dsh-pet/proxy/"):
+            try:
+                raw_body = self._read_raw_body(max_bytes=64 * 1024)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._handle_dsh_pet_proxy("POST", path, parsed.query, body=raw_body)
+            return
 
         if path == "/api/asr/chat":
             try:
@@ -390,6 +480,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/dsh-pet/sync-state":
+                res = rt.sync_orb_state_to_dsh_pet(
+                    orb_state=body.get("state") if isinstance(body.get("state"), str) else None,
+                    subtitle=body.get("subtitle") if isinstance(body.get("subtitle"), str) else None,
+                    thinking_stage=body.get("thinking_stage") if isinstance(body.get("thinking_stage"), str) else None,
+                    thinking_detail=body.get("thinking_detail") if isinstance(body.get("thinking_detail"), str) else None,
+                    force=bool(body.get("force", True)),
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/phonebox/config":
                 updated_pb = rt.update_phonebox_config(body)
                 self._send_json(HTTPStatus.OK, {"ok": True, "phonebox": updated_pb})
@@ -397,10 +498,13 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/phonebox/install":
                 req_host = self.headers.get("Host")
+                pub_base = body.get("public_base_url")
+                if not isinstance(pub_base, str) and isinstance(body.get("lx04_base_url"), str):
+                    pub_base = body.get("lx04_base_url")
                 res = rt.install_phonebox_page(
                     request_host=req_host,
                     agent_url=body.get("agent_url") if isinstance(body.get("agent_url"), str) else None,
-                    public_base_url=body.get("public_base_url") if isinstance(body.get("public_base_url"), str) else None,
+                    public_base_url=pub_base if isinstance(pub_base, str) else None,
                     page_id=body.get("page_id") if isinstance(body.get("page_id"), str) else None,
                     title=body.get("title") if isinstance(body.get("title"), str) else None,
                     icon=body.get("icon") if isinstance(body.get("icon"), str) else None,
@@ -412,6 +516,30 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     ),
                     use_url_widget=bool(body.get("use_url_widget", False)),
                     include_admin_page=bool(body.get("include_admin_page", True)),
+                    target=body.get("target") if isinstance(body.get("target"), str) else None,
+                    include_orb_page=(
+                        bool(body["include_orb_page"])
+                        if isinstance(body.get("include_orb_page"), bool)
+                        else None
+                    ),
+                    include_dsh_pet_page=(
+                        bool(body["include_dsh_pet_page"])
+                        if isinstance(body.get("include_dsh_pet_page"), bool)
+                        else None
+                    ),
+                    dsh_pet_page_id=(
+                        body.get("dsh_pet_page_id") if isinstance(body.get("dsh_pet_page_id"), str) else None
+                    ),
+                    dsh_pet_title=(
+                        body.get("dsh_pet_title") if isinstance(body.get("dsh_pet_title"), str) else None
+                    ),
+                    dsh_pet_icon=(
+                        body.get("dsh_pet_icon") if isinstance(body.get("dsh_pet_icon"), str) else None
+                    ),
+                    dsh_pet_pet_id=(
+                        body.get("dsh_pet_pet_id") if isinstance(body.get("dsh_pet_pet_id"), str) else None
+                    ),
+                    include_dsh_pet_caption=bool(body.get("include_dsh_pet_caption", True)),
                 )
                 self._send_json(HTTPStatus.OK, res)
                 return
@@ -488,6 +616,7 @@ def run_web_server(
             "建议改用 --port 8875 避免冲突！"
         )
     print(f"  - PhoneBox 表情球页面（音箱侧）         : {base}/phonebox/orb")
+    print(f"  - PhoneBox dsh-pet 桌宠页预览           : {base}/phonebox/dsh-pet")
     print(f"  - PhoneBox 电脑管理页配置面板           : {base}/phonebox/settings")
     print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
     print(f"  - 电脑端基础设置（两个下拉）            : {base}/settings")

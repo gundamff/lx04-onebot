@@ -62,9 +62,15 @@
 - [ ] 明确「日常管理」原生接口契约与鉴权方式
 - [ ] 基于 `src/lx04_onebot/bridge/` 预留接口实现独立协议转换转发桥，保持音箱端协议纯粹
 
+## 进行中：唤醒页可替换（dsh-pet v1）
+
+- [x] 将 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（代码 MIT，默认素材 CC BY-NC-SA 4.0；不整仓 vendor）接入为独立 PhoneBox 12×6 网格页面 `laoai-dsh-pet`（默认保留 `laoai-orb`），支持 `phonebox_sync.py` 与 `/phonebox/settings` 安装/更新两页且互不覆盖用户页面
+- [x] 唤醒目标沿用 `phonebox.orb_page_id` / `LX04_PHONEBOX_ORB_PAGE`（默认 `laoai-orb`，设置页可切换）；完成 `:8875` 白名单局域网反代（不暴露 dsh-pet 语音/聊天/管理端点）、`idle/listening/thinking/speaking/error` → `work-status` 状态映射、可导入示例 [`config/phonebox-dsh-pet-page.example.json`](../config/phonebox-dsh-pet-page.example.json) 与自动化测试
+- [ ] 在 LX04 实机 PhoneBox 环境中联调 `laoai-dsh-pet` 触屏交互、透明 `.webm` 帧率与 512MB 内存表现（降级 Kiosk 壳暂不接 dsh-pet；其他桌宠后续按独立适配项目处理）
+
 ## 已记录、暂不着手
 
 以下条目已记入路线图，**当前不排期、不开始实现**。
 
 - [ ] **返回原生小爱桌面并可再拉起 PhoneBox**：提供一个 tab / 页面，让用户可以回到原生小爱桌面，使用原生机功能；同时也能再次拉起官方 PhoneBox。
-- [ ] **表情球可替换**：唤醒后的表情球应可替换，例如换成 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)。若要支持其他桌宠，交互部分预计需要单独的适配项目，不把各桌宠的交互逻辑塞进主体应用。
+- [ ] **其他桌宠生态扩展**：除已接入的 `dsh-pet` 外，若后续支持其他桌宠，交互部分预计以独立适配项目推进，不把各桌宠逻辑塞进主体应用。

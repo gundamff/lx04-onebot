@@ -53,11 +53,20 @@ from lx04_onebot.onebot import (
     test_onebot_connectivity,
 )
 from lx04_onebot.phonebox import (
+    DEFAULT_DSH_PET_PAGE_ID,
+    DEFAULT_ORB_PAGE_ID,
+    DshPetClient,
+    DshPetProxyResult,
     PhoneBoxClient,
+    build_custom_html_caption_widget_snippet,
+    build_custom_html_dsh_pet_widget_snippet,
     build_custom_html_orb_snippet,
+    build_dsh_pet_page_config,
     build_exportable_pages_bundle,
     build_orb_page_config,
     build_orb_push_payload,
+    map_orb_state_to_dsh_pet,
+    proxy_dsh_pet_request,
 )
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
@@ -317,6 +326,16 @@ class PreviewRuntime:
             "checked_at": "",
         }
         self._voices_cache: list[dict[str, str]] | None = None
+        self._dsh_pet_last_sig: tuple[Any, ...] | None = None
+        self._dsh_pet_last_sync: dict[str, Any] = {
+            "ok": None,
+            "action": "",
+            "work_status": None,
+            "task": None,
+            "error": "",
+        }
+        self._dsh_pet_pending: tuple[str, str, str, str] | None = None
+        self._dsh_pet_worker_running: bool = False
 
         self.config: AppConfig = self._load_initial_config()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
@@ -584,6 +603,21 @@ class PreviewRuntime:
                 or cfg.phonebox.home_page,
                 idle_return_seconds=int(pb_in.get("idle_return_seconds", cfg.phonebox.idle_return_seconds)),
                 public_base_url=str(pb_in.get("public_base_url", cfg.phonebox.public_base_url)).strip().rstrip("/"),
+                dsh_pet_page_id=str(pb_in.get("dsh_pet_page_id", cfg.phonebox.dsh_pet_page_id)).strip()
+                or cfg.phonebox.dsh_pet_page_id,
+                dsh_pet_page_title=str(pb_in.get("dsh_pet_page_title", cfg.phonebox.dsh_pet_page_title)).strip()
+                or cfg.phonebox.dsh_pet_page_title,
+                dsh_pet_page_icon=str(pb_in.get("dsh_pet_page_icon", cfg.phonebox.dsh_pet_page_icon)).strip()
+                or cfg.phonebox.dsh_pet_page_icon,
+                dsh_pet_upstream_url=str(
+                    pb_in.get("dsh_pet_upstream_url", cfg.phonebox.dsh_pet_upstream_url)
+                ).strip().rstrip("/")
+                or cfg.phonebox.dsh_pet_upstream_url,
+                dsh_pet_pet_id=str(pb_in.get("dsh_pet_pet_id", cfg.phonebox.dsh_pet_pet_id)).strip()
+                or cfg.phonebox.dsh_pet_pet_id,
+                dsh_pet_sync_work_status=bool(
+                    pb_in.get("dsh_pet_sync_work_status", cfg.phonebox.dsh_pet_sync_work_status)
+                ),
             )
             new_wake_word = (
                 "小爱同学"
@@ -936,6 +970,15 @@ class PreviewRuntime:
                 self._keep_orb = bool(keep_orb)
             elif tts_done:
                 self._keep_orb = False
+            sync_sub = self._subtitle
+            sync_stage = self._thinking_stage
+            sync_detail = self._thinking_detail
+        self._schedule_dsh_pet_state_sync(
+            state.value,
+            subtitle=sync_sub,
+            thinking_stage=sync_stage,
+            thinking_detail=sync_detail,
+        )
         return self.get_orb_snapshot()
 
     def push_thinking_update(
@@ -981,6 +1024,15 @@ class PreviewRuntime:
             elif not self._thinking_detail:
                 self._thinking_detail = "思考中…"
                 self._subtitle = "思考中…"
+            sync_sub = self._subtitle
+            sync_stage = self._thinking_stage
+            sync_detail = self._thinking_detail
+        self._schedule_dsh_pet_state_sync(
+            OrbDisplayState.THINKING.value,
+            subtitle=sync_sub,
+            thinking_stage=sync_stage,
+            thinking_detail=sync_detail,
+        )
         return self.get_orb_snapshot()
 
     def mark_turn_complete(self, *, reason: str = "agent_done") -> dict[str, Any]:
@@ -1015,6 +1067,7 @@ class PreviewRuntime:
                 self._last_audio_url = audio_url
         self._log("INFO", f"TTS 播报完成（reason={reason}, audio={audio_url or self._last_audio_url or '-'}）")
         snap = self.get_orb_snapshot()
+        self._schedule_dsh_pet_state_sync(str(snap.get("orb_state") or "idle"))
         if push_phonebox and self.config.phonebox.enabled:
             try:
                 client = PhoneBoxClient(self.config.phonebox.agent_url, timeout=1.5)
@@ -1103,6 +1156,7 @@ class PreviewRuntime:
                     "enabled": self.config.phonebox.enabled,
                     "agent_url": self.config.phonebox.agent_url,
                     "orb_page_id": self.config.phonebox.orb_page_id,
+                    "dsh_pet_page_id": self.config.phonebox.dsh_pet_page_id,
                     "home_page": self.config.phonebox.home_page,
                     "idle_return_seconds": self.config.phonebox.idle_return_seconds,
                 },
@@ -1154,6 +1208,10 @@ class PreviewRuntime:
         turn_started_ms = int(time.time() * 1000)
 
         def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
+            sync_state = o_state.value
+            sync_sub = ""
+            sync_stage = ""
+            sync_detail = ""
             with self._lock:
                 self._state_seq += 1
                 if p_state == PipelineState.ARBITRATION_WON and not host_will_speak:
@@ -1166,8 +1224,13 @@ class PreviewRuntime:
                     self._thinking_detail = "思考中…"
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
-                    return
-                if p_state == PipelineState.WAITING_AGENT:
+                    sync_state, sync_sub, sync_stage, sync_detail = (
+                        "thinking",
+                        self._subtitle,
+                        self._thinking_stage,
+                        self._thinking_detail,
+                    )
+                elif p_state == PipelineState.WAITING_AGENT:
                     self._orb_state = OrbDisplayState.THINKING
                     self._caption_ai = ""
                     self._subtitle = "思考中…"
@@ -1175,8 +1238,13 @@ class PreviewRuntime:
                     self._thinking_detail = "思考中…"
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
-                    return
-                if p_state == PipelineState.SPEAKING and not host_will_speak:
+                    sync_state, sync_sub, sync_stage, sync_detail = (
+                        "thinking",
+                        self._subtitle,
+                        self._thinking_stage,
+                        self._thinking_detail,
+                    )
+                elif p_state == PipelineState.SPEAKING and not host_will_speak:
                     # Host is only synthesizing WAV before device MediaPlayer starts.
                     # Stay in thinking(synthesizing) so Custom HTML NEVER sees a false
                     # speaking -> idle transition that prematurely fires goHome().
@@ -1187,16 +1255,32 @@ class PreviewRuntime:
                     self._thinking_detail = "已收到回复，正在合成语音…"
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
-                    return
-                self._orb_state = o_state
-                if o_state != OrbDisplayState.THINKING:
-                    self._thinking_stage = ""
-                    self._thinking_detail = ""
-                    self._thinking_started_at_ms = 0
-                if sub and o_state != OrbDisplayState.THINKING:
-                    plain_sub = markdown_to_speaker_plain(sub)
-                    self._subtitle = plain_sub
-                    self._caption_ai = plain_sub
+                    sync_state, sync_sub, sync_stage, sync_detail = (
+                        "thinking",
+                        self._subtitle,
+                        self._thinking_stage,
+                        self._thinking_detail,
+                    )
+                else:
+                    self._orb_state = o_state
+                    if o_state != OrbDisplayState.THINKING:
+                        self._thinking_stage = ""
+                        self._thinking_detail = ""
+                        self._thinking_started_at_ms = 0
+                    if sub and o_state != OrbDisplayState.THINKING:
+                        plain_sub = markdown_to_speaker_plain(sub)
+                        self._subtitle = plain_sub
+                        self._caption_ai = plain_sub
+                    sync_state = o_state.value
+                    sync_sub = self._subtitle
+                    sync_stage = self._thinking_stage
+                    sync_detail = self._thinking_detail
+            self._schedule_dsh_pet_state_sync(
+                sync_state,
+                subtitle=sync_sub,
+                thinking_stage=sync_stage,
+                thinking_detail=sync_detail,
+            )
 
         def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
             self.push_thinking_update(chunk, append=True, stage=stage, detail="思考中…")
@@ -1638,20 +1722,195 @@ class PreviewRuntime:
         ip = self._guess_lan_ip()
         return f"http://{ip}:{self.config.web.port}"
 
+    # ==================== dsh-pet Local State Sync & Safe LAN Proxy ====================
+
+    def _should_sync_dsh_pet(self) -> bool:
+        pb = self.config.phonebox
+        if not (pb.dsh_pet_upstream_url or "").strip():
+            return False
+        return bool(pb.dsh_pet_sync_work_status or pb.orb_page_id == pb.dsh_pet_page_id)
+
+    def sync_orb_state_to_dsh_pet(
+        self,
+        orb_state: str | None = None,
+        *,
+        subtitle: str | None = None,
+        thinking_stage: str | None = None,
+        thinking_detail: str | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Synchronously map & push an orb state onto local dsh-pet /work-status (+ /wake)."""
+        with self._lock:
+            pb = self.config.phonebox
+            eff_state = orb_state if orb_state is not None else self._orb_state.value
+            eff_sub = subtitle if subtitle is not None else self._subtitle
+            eff_stage = thinking_stage if thinking_stage is not None else self._thinking_stage
+            eff_detail = thinking_detail if thinking_detail is not None else self._thinking_detail
+
+        mapped = map_orb_state_to_dsh_pet(
+            eff_state,
+            subtitle=eff_sub,
+            thinking_stage=eff_stage,
+            thinking_detail=eff_detail,
+        )
+        sig = (
+            pb.dsh_pet_upstream_url,
+            pb.dsh_pet_pet_id,
+            mapped.action,
+            mapped.work_status,
+            mapped.task,
+        )
+        with self._lock:
+            if not force and self._dsh_pet_last_sig == sig:
+                return {**self._dsh_pet_last_sync, "skipped_duplicate": True}
+
+        client = DshPetClient(pb.dsh_pet_upstream_url, timeout=1.5)
+        res = client.sync_orb_state(
+            eff_state,
+            subtitle=eff_sub,
+            thinking_stage=eff_stage,
+            thinking_detail=eff_detail,
+            pet_id=pb.dsh_pet_pet_id,
+        )
+        with self._lock:
+            self._dsh_pet_last_sync = res
+            if res.get("ok"):
+                self._dsh_pet_last_sig = sig
+        return res
+
+    def _schedule_dsh_pet_state_sync(
+        self,
+        orb_state: str,
+        *,
+        subtitle: str = "",
+        thinking_stage: str = "",
+        thinking_detail: str = "",
+    ) -> None:
+        """Coalesce and asynchronously push orb states to local dsh-pet without blocking wake/TTS."""
+        if not self._should_sync_dsh_pet():
+            return
+        with self._lock:
+            self._dsh_pet_pending = (orb_state, subtitle, thinking_stage, thinking_detail)
+            if self._dsh_pet_worker_running:
+                return
+            self._dsh_pet_worker_running = True
+
+        def _worker() -> None:
+            while True:
+                with self._lock:
+                    item = self._dsh_pet_pending
+                    self._dsh_pet_pending = None
+                    if item is None:
+                        self._dsh_pet_worker_running = False
+                        return
+                st, sub, stage, detail = item
+                try:
+                    self.sync_orb_state_to_dsh_pet(
+                        st,
+                        subtitle=sub,
+                        thinking_stage=stage,
+                        thinking_detail=detail,
+                    )
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, name="lx04-dsh-pet-sync", daemon=True).start()
+
+    def get_dsh_pet_status(self, *, request_host: str | None = None) -> dict[str, Any]:
+        pb = self.config.phonebox
+        base = self.resolve_public_base_url(request_host=request_host)
+        probe = DshPetClient(pb.dsh_pet_upstream_url, timeout=1.5).probe()
+        with self._lock:
+            last_sync = dict(self._dsh_pet_last_sync)
+        return {
+            "config": {
+                "dsh_pet_page_id": pb.dsh_pet_page_id,
+                "dsh_pet_page_title": pb.dsh_pet_page_title,
+                "dsh_pet_page_icon": pb.dsh_pet_page_icon,
+                "dsh_pet_upstream_url": pb.dsh_pet_upstream_url,
+                "dsh_pet_pet_id": pb.dsh_pet_pet_id,
+                "dsh_pet_sync_work_status": pb.dsh_pet_sync_work_status,
+                "active_for_wake": pb.orb_page_id == pb.dsh_pet_page_id,
+            },
+            "proxy_base_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340",
+            "preview_url": f"{base}/phonebox/dsh-pet",
+            "widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+            "caption_widget_url": f"{base}/phonebox/caption-widget?home={pb.home_page}",
+            "probe": probe,
+            "last_sync": last_sync,
+        }
+
+    def proxy_dsh_pet(
+        self,
+        method: str,
+        rel_path: str,
+        *,
+        query_string: str = "",
+        body: bytes = b"",
+    ) -> DshPetProxyResult:
+        return proxy_dsh_pet_request(
+            self.config.phonebox.dsh_pet_upstream_url,
+            method,
+            rel_path,
+            query_string=query_string,
+            body=body,
+        )
+
     def get_phonebox_status(self, *, request_host: str | None = None) -> dict[str, Any]:
         pb = self.config.phonebox
         client = PhoneBoxClient(pb.agent_url, timeout=2.0)
-        probe = client.probe(orb_page_id=pb.orb_page_id)
+        probe = client.probe(orb_page_id=pb.orb_page_id, dsh_pet_page_id=pb.dsh_pet_page_id)
         base = self.resolve_public_base_url(request_host=request_host)
+
+        seen_ids: set[str] = set()
+        wake_options: list[dict[str, Any]] = []
+        for preset in (
+            {
+                "id": DEFAULT_ORB_PAGE_ID,
+                "title": pb.orb_page_title or "老爱表情球",
+                "icon": pb.orb_page_icon or "⚪",
+                "kind": "orb",
+                "installed": bool(probe.get("default_orb_page_installed")),
+            },
+            {
+                "id": pb.dsh_pet_page_id or DEFAULT_DSH_PET_PAGE_ID,
+                "title": pb.dsh_pet_page_title or "老爱桌宠",
+                "icon": pb.dsh_pet_page_icon or "🐾",
+                "kind": "dsh_pet",
+                "installed": bool(probe.get("dsh_pet_page_installed")),
+            },
+        ):
+            if preset["id"] not in seen_ids:
+                seen_ids.add(preset["id"])
+                wake_options.append(preset)
+        for item in probe.get("page_items") or []:
+            pid = str(item.get("id") or "").strip()
+            if not pid or pid in seen_ids or not item.get("enabled", True):
+                continue
+            seen_ids.add(pid)
+            wake_options.append(
+                {
+                    "id": pid,
+                    "title": str(item.get("title") or pid),
+                    "icon": str(item.get("icon") or ""),
+                    "kind": "phonebox",
+                    "installed": True,
+                }
+            )
+
         return {
             "config": asdict(pb),
             "lx04_base_url": base,
             "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
+            "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+            "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+            "dsh_pet_proxy_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340",
             "admin_settings_url": f"{base}/phonebox/settings",
             "phonebox_admin_url": f"{pb.agent_url}/settings",
             "web_port": self.config.web.port,
             "phonebox_reserved_port": PHONEBOX_RESERVED_PORT,
             "port_conflict": self.config.web.port == PHONEBOX_RESERVED_PORT,
+            "wake_page_options": wake_options,
             "probe": probe,
         }
 
@@ -1661,21 +1920,81 @@ class PreviewRuntime:
         request_host: str | None = None,
         public_base_url: str | None = None,
         use_url_widget: bool = False,
+        page_kind: str = "orb",
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
-        bundle = build_exportable_pages_bundle(
+        kind = (page_kind or "orb").strip().lower()
+        orb_id = (
+            DEFAULT_ORB_PAGE_ID
+            if pb.orb_page_id == pb.dsh_pet_page_id
+            else (pb.orb_page_id or DEFAULT_ORB_PAGE_ID)
+        )
+        dsh_id = pb.dsh_pet_page_id or DEFAULT_DSH_PET_PAGE_ID
+
+        orb_page = build_orb_page_config(
             base,
-            page_id=pb.orb_page_id,
+            page_id=orb_id,
             title=pb.orb_page_title,
             icon=pb.orb_page_icon,
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
         )
-        page = build_orb_page_config(
+        dsh_page = build_dsh_pet_page_config(
             base,
-            page_id=pb.orb_page_id,
+            page_id=dsh_id,
+            title=pb.dsh_pet_page_title,
+            icon=pb.dsh_pet_page_icon,
+            pet_id=pb.dsh_pet_pet_id,
+            home_page=pb.home_page,
+            idle_return_seconds=pb.idle_return_seconds,
+            use_url_widget=use_url_widget,
+        )
+
+        if kind in {"dsh_pet", "dsh-pet", "pet"}:
+            bundle = {"phonebox": "pages", "version": 1, "pages": [dsh_page]}
+            pet_snippet = build_custom_html_dsh_pet_widget_snippet(
+                base,
+                pet_id=pb.dsh_pet_pet_id,
+                home_page=pb.home_page,
+            )
+            caption_snippet = build_custom_html_caption_widget_snippet(
+                base,
+                home_page=pb.home_page,
+                idle_return_seconds=pb.idle_return_seconds,
+            )
+            return {
+                "page_kind": "dsh_pet",
+                "bundle": bundle,
+                "page": dsh_page,
+                "custom_html": pet_snippet,
+                "caption_custom_html": caption_snippet,
+                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+                "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+                "admin_settings_url": f"{base}/phonebox/settings",
+            }
+
+        if kind == "all":
+            bundle = {"phonebox": "pages", "version": 1, "pages": [orb_page, dsh_page]}
+            snippet = build_custom_html_orb_snippet(
+                base,
+                home_page=pb.home_page,
+                idle_return_seconds=pb.idle_return_seconds,
+            )
+            return {
+                "page_kind": "all",
+                "bundle": bundle,
+                "pages": [orb_page, dsh_page],
+                "custom_html": snippet,
+                "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
+                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+                "admin_settings_url": f"{base}/phonebox/settings",
+            }
+
+        bundle = build_exportable_pages_bundle(
+            base,
+            page_id=orb_id,
             title=pb.orb_page_title,
             icon=pb.orb_page_icon,
             home_page=pb.home_page,
@@ -1688,8 +2007,9 @@ class PreviewRuntime:
             idle_return_seconds=pb.idle_return_seconds,
         )
         return {
+            "page_kind": "orb",
             "bundle": bundle,
-            "page": page,
+            "page": orb_page,
             "custom_html": snippet,
             "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
             "admin_settings_url": f"{base}/phonebox/settings",
@@ -1708,6 +2028,21 @@ class PreviewRuntime:
                 home_page=str(payload.get("home_page", pb.home_page)).strip() or pb.home_page,
                 idle_return_seconds=int(payload.get("idle_return_seconds", pb.idle_return_seconds)),
                 public_base_url=str(payload.get("public_base_url", pb.public_base_url)).strip().rstrip("/"),
+                dsh_pet_page_id=str(payload.get("dsh_pet_page_id", pb.dsh_pet_page_id)).strip()
+                or pb.dsh_pet_page_id,
+                dsh_pet_page_title=str(payload.get("dsh_pet_page_title", pb.dsh_pet_page_title)).strip()
+                or pb.dsh_pet_page_title,
+                dsh_pet_page_icon=str(payload.get("dsh_pet_page_icon", pb.dsh_pet_page_icon)).strip()
+                or pb.dsh_pet_page_icon,
+                dsh_pet_upstream_url=str(
+                    payload.get("dsh_pet_upstream_url", pb.dsh_pet_upstream_url)
+                ).strip().rstrip("/")
+                or pb.dsh_pet_upstream_url,
+                dsh_pet_pet_id=str(payload.get("dsh_pet_pet_id", pb.dsh_pet_pet_id)).strip()
+                or pb.dsh_pet_pet_id,
+                dsh_pet_sync_work_status=bool(
+                    payload.get("dsh_pet_sync_work_status", pb.dsh_pet_sync_work_status)
+                ),
             )
             new_cfg = replace(self.config, phonebox=new_pb)
             validate_config(new_cfg)
@@ -1715,7 +2050,7 @@ class PreviewRuntime:
             self.config = new_cfg
             self._log(
                 "INFO",
-                f"PhoneBox 集成配置已更新（agent={new_pb.agent_url}, page={new_pb.orb_page_id}, idle={new_pb.idle_return_seconds}s）",
+                f"PhoneBox 集成配置已更新（agent={new_pb.agent_url}, wake_page={new_pb.orb_page_id}, dsh_pet={new_pb.dsh_pet_page_id}, idle={new_pb.idle_return_seconds}s）",
             )
             return asdict(new_pb)
 
@@ -1732,29 +2067,73 @@ class PreviewRuntime:
         idle_return_seconds: int | None = None,
         use_url_widget: bool = False,
         include_admin_page: bool = True,
+        target: str | None = None,
+        include_orb_page: bool | None = None,
+        include_dsh_pet_page: bool | None = None,
+        dsh_pet_page_id: str | None = None,
+        dsh_pet_title: str | None = None,
+        dsh_pet_icon: str | None = None,
+        dsh_pet_pet_id: str | None = None,
+        include_dsh_pet_caption: bool = True,
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
         eff_base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
-        eff_page_id = (page_id or pb.orb_page_id).strip() or pb.orb_page_id
+        eff_dsh_id = (dsh_pet_page_id or pb.dsh_pet_page_id).strip() or DEFAULT_DSH_PET_PAGE_ID
+        eff_dsh_title = (dsh_pet_title or pb.dsh_pet_page_title).strip() or pb.dsh_pet_page_title
+        eff_dsh_icon = (dsh_pet_icon or pb.dsh_pet_page_icon).strip() or pb.dsh_pet_page_icon
+        eff_pet_id = (dsh_pet_pet_id or pb.dsh_pet_pet_id).strip() or pb.dsh_pet_pet_id
+
+        norm_target = (target or "").strip().lower()
+        if include_orb_page is None and include_dsh_pet_page is None:
+            if norm_target in {"all", "both"}:
+                inc_orb, inc_dsh = True, True
+            elif norm_target in {"dsh_pet", "dsh-pet", "pet"}:
+                inc_orb, inc_dsh = False, True
+            elif norm_target == "orb":
+                inc_orb, inc_dsh = True, False
+            elif page_id and page_id.strip() == eff_dsh_id and eff_dsh_id != DEFAULT_ORB_PAGE_ID:
+                inc_orb, inc_dsh = False, True
+            else:
+                inc_orb, inc_dsh = True, False
+        else:
+            inc_orb = bool(include_orb_page)
+            inc_dsh = bool(include_dsh_pet_page)
+
+        # Never overwrite the dsh-pet page with the Aora orb page when orb_page_id currently points to dsh-pet.
+        default_orb_target = (
+            DEFAULT_ORB_PAGE_ID if pb.orb_page_id == eff_dsh_id else (pb.orb_page_id or DEFAULT_ORB_PAGE_ID)
+        )
+        eff_orb_id = (page_id or default_orb_target).strip() or DEFAULT_ORB_PAGE_ID
+        if inc_orb and inc_dsh and eff_orb_id == eff_dsh_id:
+            eff_orb_id = DEFAULT_ORB_PAGE_ID
         eff_title = (title or pb.orb_page_title).strip() or pb.orb_page_title
         eff_icon = (icon or pb.orb_page_icon).strip() or pb.orb_page_icon
         eff_home = (home_page or pb.home_page).strip() or pb.home_page
         eff_idle = pb.idle_return_seconds if idle_return_seconds is None else int(idle_return_seconds)
 
         client = PhoneBoxClient(eff_agent, timeout=4.0)
-        res = client.install_orb_page(
+        res = client.install_companion_pages(
             eff_base,
-            page_id=eff_page_id,
-            title=eff_title,
-            icon=eff_icon,
+            include_orb_page=inc_orb,
+            include_dsh_pet_page=inc_dsh,
+            orb_page_id=eff_orb_id,
+            orb_title=eff_title,
+            orb_icon=eff_icon,
+            dsh_pet_page_id=eff_dsh_id,
+            dsh_pet_title=eff_dsh_title,
+            dsh_pet_icon=eff_dsh_icon,
+            dsh_pet_pet_id=eff_pet_id,
+            include_dsh_pet_caption=include_dsh_pet_caption,
             home_page=eff_home,
             idle_return_seconds=eff_idle,
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
         )
         self._log("INFO", res.detail)
-        return asdict(res)
+        data = asdict(res)
+        data["installed_page_ids"] = list(res.installed_page_ids)
+        return data
 
     def phonebox_goto(
         self,

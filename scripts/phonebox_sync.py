@@ -1,10 +1,10 @@
-"""CLI helper to sync the LaoAi Orb page & PC settings shortcut with official PhoneBox.
+"""CLI helper to sync LaoAi Orb and optional dsh-pet pages with official PhoneBox.
 
 Uses ONLY documented PhoneBox public HTTP endpoints on PC (default http://127.0.0.1:8765):
   GET  /api/settings
   PUT  /api/settings
   POST /api/goto/<page>?countdown=0
-Never decompiles, forks, or vendors PhoneBox APK, and never steals port 8765.
+Never decompiles, forks, or vendors PhoneBox APK or dsh-pet, and never steals port 8765.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -20,15 +21,69 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from lx04_onebot.phonebox import (  # noqa: E402
+    DEFAULT_DSH_PET_ID,
+    DEFAULT_DSH_PET_PAGE_ICON,
+    DEFAULT_DSH_PET_PAGE_ID,
+    DEFAULT_DSH_PET_PAGE_TITLE,
+    DEFAULT_ORB_PAGE_ID,
     DEFAULT_PHONEBOX_AGENT_URL,
     PhoneBoxClient,
-    build_exportable_pages_bundle,
+    build_dsh_pet_page_config,
+    build_orb_page_config,
 )
+
+
+def _build_bundle(
+    lx04_url: str,
+    *,
+    include_orb: bool,
+    include_dsh_pet: bool,
+    orb_page_id: str,
+    orb_title: str,
+    dsh_pet_page_id: str,
+    dsh_pet_title: str,
+    dsh_pet_pet_id: str,
+    include_dsh_pet_caption: bool,
+    home_page: str,
+    idle_sec: int,
+    use_url_widget: bool,
+) -> dict[str, Any]:
+    pages: list[dict[str, Any]] = []
+    if include_orb:
+        pages.append(
+            build_orb_page_config(
+                lx04_url,
+                page_id=orb_page_id,
+                title=orb_title,
+                home_page=home_page,
+                idle_return_seconds=idle_sec,
+                use_url_widget=use_url_widget,
+            )
+        )
+    if include_dsh_pet:
+        pages.append(
+            build_dsh_pet_page_config(
+                lx04_url,
+                page_id=dsh_pet_page_id,
+                title=dsh_pet_title,
+                icon=DEFAULT_DSH_PET_PAGE_ICON,
+                pet_id=dsh_pet_pet_id,
+                home_page=home_page,
+                idle_return_seconds=idle_sec,
+                use_url_widget=use_url_widget,
+                include_caption_widget=include_dsh_pet_caption,
+            )
+        )
+    return {
+        "phonebox": "pages",
+        "version": 1,
+        "pages": pages,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sync LaoAi Orb page into official PhoneBox via public HTTP API (never steals :8765)."
+        description="Sync LaoAi Orb and optional dsh-pet pages into official PhoneBox via public HTTP API (never steals :8765)."
     )
     parser.add_argument(
         "--phonebox-url",
@@ -40,8 +95,47 @@ def main(argv: list[str] | None = None) -> int:
         default="http://127.0.0.1:8875",
         help="lx04-onebot HTTP base URL reachable by LX04 (default: http://127.0.0.1:8875; never :8765)",
     )
-    parser.add_argument("--page-id", default="laoai-orb", help="PhoneBox page id for the orb (default: laoai-orb)")
-    parser.add_argument("--title", default="老爱表情球", help="PhoneBox page title")
+    parser.add_argument(
+        "--page-id",
+        default=DEFAULT_ORB_PAGE_ID,
+        help="PhoneBox page id for the default orb page (default: laoai-orb)",
+    )
+    parser.add_argument("--title", default="老爱表情球", help="PhoneBox default orb page title")
+    parser.add_argument(
+        "--dsh-pet",
+        action="store_true",
+        help="Also install/export the optional dsh-pet 12x6 grid page alongside laoai-orb",
+    )
+    parser.add_argument(
+        "--all-pages",
+        action="store_true",
+        help="Install/export both laoai-orb and laoai-dsh-pet pages without overwriting other PhoneBox pages",
+    )
+    parser.add_argument(
+        "--dsh-pet-only",
+        action="store_true",
+        help="Install/export ONLY the dsh-pet page (preserves laoai-orb and all other PhoneBox pages)",
+    )
+    parser.add_argument(
+        "--dsh-pet-page-id",
+        default=DEFAULT_DSH_PET_PAGE_ID,
+        help="PhoneBox page id for the dsh-pet page (default: laoai-dsh-pet)",
+    )
+    parser.add_argument(
+        "--dsh-pet-title",
+        default=DEFAULT_DSH_PET_PAGE_TITLE,
+        help="PhoneBox dsh-pet page title (default: 老爱桌宠)",
+    )
+    parser.add_argument(
+        "--dsh-pet-id",
+        default=DEFAULT_DSH_PET_ID,
+        help="Target pet id inside dsh-pet config (default: main)",
+    )
+    parser.add_argument(
+        "--no-dsh-pet-caption",
+        action="store_true",
+        help="Place only the resizable dsh-pet widget on laoai-dsh-pet (omit the companion caption widget)",
+    )
     parser.add_argument("--home-page", default="home", help="PhoneBox home page id/number (default: home)")
     parser.add_argument(
         "--idle-sec",
@@ -60,19 +154,29 @@ def main(argv: list[str] | None = None) -> int:
         help="Opt in to PhoneBox Web Page Address URL widget instead of custom-html-only",
     )
     parser.add_argument("--probe", action="store_true", help="Probe PhoneBox agent status and exit")
-    parser.add_argument("--install", action="store_true", help="Install/update orb page via PUT /api/settings")
+    parser.add_argument("--install", action="store_true", help="Install/update selected page(s) via PUT /api/settings")
     parser.add_argument("--goto", default="", help="Switch PhoneBox active page via POST /api/goto/<page>?countdown=0")
     parser.add_argument("--export-json", default="", help="Write importable PhoneBox pages bundle JSON to PATH")
     args = parser.parse_args(argv)
+
     use_url_widget = bool(args.use_url_widget and not args.custom_html_only)
+    include_dsh_pet = bool(args.dsh_pet or args.all_pages or args.dsh_pet_only)
+    include_orb = not bool(args.dsh_pet_only) or bool(args.all_pages)
+    include_dsh_pet_caption = not bool(args.no_dsh_pet_caption)
 
     if args.export_json:
-        bundle = build_exportable_pages_bundle(
+        bundle = _build_bundle(
             args.lx04_url,
-            page_id=args.page_id,
-            title=args.title,
+            include_orb=include_orb,
+            include_dsh_pet=include_dsh_pet,
+            orb_page_id=args.page_id,
+            orb_title=args.title,
+            dsh_pet_page_id=args.dsh_pet_page_id,
+            dsh_pet_title=args.dsh_pet_title,
+            dsh_pet_pet_id=args.dsh_pet_id,
+            include_dsh_pet_caption=include_dsh_pet_caption,
             home_page=args.home_page,
-            idle_return_seconds=args.idle_sec,
+            idle_sec=args.idle_sec,
             use_url_widget=use_url_widget,
         )
         out = Path(args.export_json)
@@ -85,20 +189,28 @@ def main(argv: list[str] | None = None) -> int:
     client = PhoneBoxClient(args.phonebox_url)
 
     if args.probe:
-        info = client.probe(orb_page_id=args.page_id)
+        info = client.probe(orb_page_id=args.page_id, dsh_pet_page_id=args.dsh_pet_page_id)
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 0 if info["reachable"] else 1
 
     if args.install:
-        res = client.install_orb_page(
+        res = client.install_companion_pages(
             args.lx04_url,
-            page_id=args.page_id,
-            title=args.title,
+            include_orb_page=include_orb,
+            include_dsh_pet_page=include_dsh_pet,
+            orb_page_id=args.page_id,
+            orb_title=args.title,
+            dsh_pet_page_id=args.dsh_pet_page_id,
+            dsh_pet_title=args.dsh_pet_title,
+            dsh_pet_pet_id=args.dsh_pet_id,
+            include_dsh_pet_caption=include_dsh_pet_caption,
             home_page=args.home_page,
             idle_return_seconds=args.idle_sec,
             use_url_widget=use_url_widget,
         )
-        print(json.dumps(res.__dict__, ensure_ascii=False, indent=2))
+        payload = dict(res.__dict__)
+        payload["installed_page_ids"] = list(res.installed_page_ids)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         if not res.ok:
             return 1
         if not args.goto:

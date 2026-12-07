@@ -1,8 +1,8 @@
-"""Official PhoneBox public-API companion helpers (Pages + Custom HTML + webhooks).
+"""Official PhoneBox public-API companion helpers (Pages + Custom HTML + webhooks + dsh-pet).
 
-Never decompiles, forks, or vendors PhoneBox APK. Strictly uses public
-ersinkoc/phonebox HTTP endpoints: GET/PUT /api/settings, POST /api/goto/<page>,
-and POST /api/push/<key>.
+Never decompiles, forks, or vendors PhoneBox APK or dsh-pet source/assets. Strictly uses public
+ersinkoc/phonebox HTTP endpoints (GET/PUT /api/settings, POST /api/goto/<page>, POST /api/push/<key>)
+and PC2005-cloud/dsh-pet documented /dsh-pet-7340 HTTP API.
 """
 
 from lx04_onebot.phonebox.client import (
@@ -19,18 +19,62 @@ from lx04_onebot.phonebox.client import (
     build_orb_page_config,
     build_orb_push_payload,
 )
+from lx04_onebot.phonebox.dsh_pet import (
+    DEFAULT_DSH_PET_ID,
+    DEFAULT_DSH_PET_PAGE_ICON,
+    DEFAULT_DSH_PET_PAGE_ID,
+    DEFAULT_DSH_PET_PAGE_TITLE,
+    DEFAULT_DSH_PET_UPSTREAM_URL,
+    DSH_PET_API_PREFIX,
+    DSH_PET_REPO_URL,
+    WORK_STATUS_INDEX,
+    WORK_STATUS_STATES,
+    DshPetClient,
+    DshPetProxyResult,
+    DshPetStateAction,
+    build_custom_html_caption_widget_snippet,
+    build_custom_html_dsh_pet_widget_snippet,
+    build_dsh_pet_exportable_pages_bundle,
+    build_dsh_pet_page_config,
+    is_allowed_dsh_pet_proxy_path,
+    map_orb_state_to_dsh_pet,
+    proxy_dsh_pet_request,
+    sanitize_dsh_pet_payload,
+    trim_work_status_task,
+)
 
 __all__ = [
     "DEFAULT_ADMIN_SETTINGS_PAGE_ID",
     "DEFAULT_ADMIN_SHORTCUT_ID",
+    "DEFAULT_DSH_PET_ID",
+    "DEFAULT_DSH_PET_PAGE_ICON",
+    "DEFAULT_DSH_PET_PAGE_ID",
+    "DEFAULT_DSH_PET_PAGE_TITLE",
+    "DEFAULT_DSH_PET_UPSTREAM_URL",
     "DEFAULT_ORB_PAGE_ID",
     "DEFAULT_PHONEBOX_AGENT_URL",
+    "DSH_PET_API_PREFIX",
+    "DSH_PET_REPO_URL",
+    "DshPetClient",
+    "DshPetProxyResult",
+    "DshPetStateAction",
     "PhoneBoxClient",
     "PhoneBoxInstallResult",
+    "WORK_STATUS_INDEX",
+    "WORK_STATUS_STATES",
     "build_admin_settings_page_config",
     "build_admin_settings_shortcut",
+    "build_custom_html_caption_widget_snippet",
+    "build_custom_html_dsh_pet_widget_snippet",
     "build_custom_html_orb_snippet",
+    "build_dsh_pet_exportable_pages_bundle",
+    "build_dsh_pet_page_config",
     "build_exportable_pages_bundle",
     "build_orb_page_config",
     "build_orb_push_payload",
+    "is_allowed_dsh_pet_proxy_path",
+    "map_orb_state_to_dsh_pet",
+    "proxy_dsh_pet_request",
+    "sanitize_dsh_pet_payload",
+    "trim_work_status_task",
 ]

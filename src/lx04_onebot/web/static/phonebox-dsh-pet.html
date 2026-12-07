@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>老爱桌宠 (dsh-pet) · PhoneBox 12×6 网格预览</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      color: #f4f6fb;
+      overflow: hidden;
+      font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+    .grid-preview {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      grid-template-rows: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      padding: 8px;
+      background: #000000;
+    }
+    .cell-pet {
+      grid-column: 1 / span 6;
+      grid-row: 1 / span 6;
+      min-width: 0;
+      min-height: 0;
+    }
+    .cell-caption {
+      grid-column: 7 / span 6;
+      grid-row: 1 / span 6;
+      min-width: 0;
+      min-height: 0;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: transparent;
+      display: block;
+    }
+    @media (max-width: 520px) {
+      .cell-pet { grid-column: 1 / span 12; grid-row: 1 / span 4; }
+      .cell-caption { grid-column: 1 / span 12; grid-row: 5 / span 2; }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid-preview" id="dshPetGrid" data-grid="12x6">
+    <div class="cell-pet">
+      <iframe id="petFrame" title="dsh-pet 桌宠舞台 widget" allow="autoplay"></iframe>
+    </div>
+    <div class="cell-caption">
+      <iframe id="captionFrame" title="字幕与声波 widget"></iframe>
+    </div>
+  </div>
+  <script>
+  (function () {
+    "use strict";
+    var qs = window.location.search || "";
+    var petFrame = document.getElementById("petFrame");
+    var captionFrame = document.getElementById("captionFrame");
+    if (petFrame) petFrame.src = "/phonebox/dsh-pet-widget" + qs;
+    if (captionFrame) captionFrame.src = "/phonebox/caption-widget" + qs;
+  })();
+  </script>
+</body>
+</html>
