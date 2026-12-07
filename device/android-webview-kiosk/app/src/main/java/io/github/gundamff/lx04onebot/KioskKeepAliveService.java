@@ -53,6 +53,11 @@ public class KioskKeepAliveService extends Service {
     public static final String ACTION_AUDIO_MUTE = LocalAudioGate.ACTION_AUDIO_MUTE;
     public static final String ACTION_AUDIO_RESTORE = LocalAudioGate.ACTION_AUDIO_RESTORE;
     public static final String ACTION_PLAY_TTS = MainActivity.ACTION_PLAY_TTS;
+    public static final String ACTION_STOP_TTS = "io.github.gundamff.lx04onebot.ACTION_STOP_TTS";
+    public static final String ACTION_START_REALTIME_MIC =
+            "io.github.gundamff.lx04onebot.ACTION_START_REALTIME_MIC";
+    public static final String ACTION_STOP_REALTIME_MIC =
+            "io.github.gundamff.lx04onebot.ACTION_STOP_REALTIME_MIC";
     public static final String ACTION_CONFIGURE_API = "io.github.gundamff.lx04onebot.ACTION_CONFIGURE_API";
     public static final String EXTRA_API_HTTP_PORT = "api_http_port";
     public static final String ACTION_SHOW_CONVERSATION_OVERLAY =
@@ -481,6 +486,18 @@ public class KioskKeepAliveService extends Service {
             if (audioUrl != null && !audioUrl.trim().isEmpty()) {
                 WakeSpeechHelper.playExternalTtsService(this, startUrl, audioUrl.trim());
             }
+        } else if (ACTION_STOP_TTS.equals(action)) {
+            WakeSpeechHelper.stopPlaybackOnly(this);
+        } else if (ACTION_START_REALTIME_MIC.equals(action)) {
+            String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
+            if (startUrl != null && !startUrl.trim().isEmpty()) {
+                maybeUpdatePersistedUiUrl(startUrl, false);
+            } else {
+                startUrl = readPersistedUiUrl();
+            }
+            WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);
+        } else if (ACTION_STOP_REALTIME_MIC.equals(action)) {
+            WakeSpeechHelper.stopRealtimeMicUplink();
         } else if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
             hideReopenBubble();
@@ -614,6 +631,7 @@ public class KioskKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         mainFocused = false;
+        WakeSpeechHelper.stopRealtimeMicUplink();
         stopSpeakerHttpServer();
         sendHeartbeatToWatchdog();
         handler.removeCallbacksAndMessages(null);

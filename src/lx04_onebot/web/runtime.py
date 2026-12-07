@@ -82,6 +82,7 @@ from lx04_onebot.realtime import (
     RealtimePlaybackSink,
     RealtimeToolCall,
     RealtimeVoiceBackend,
+    SpeakerAlarmRealtimePlaybackSink,
     WavOrbRealtimePlaybackSink,
     create_realtime_backend,
     pcm_chunks_from_wav_bytes,
@@ -282,6 +283,8 @@ AORA_STATE_MAPPING: dict[str, dict[str, str]] = {
 }
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
+_SAFE_DEVICE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_SAFE_SERVICE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
 
 
 def _now_iso() -> str:
@@ -353,6 +356,11 @@ class PreviewRuntime:
         self._dsh_pet_worker_running: bool = False
         self._realtime_session: RealtimeHostSession | None = None
         self._realtime_tool_call_handler: Callable[[RealtimeToolCall], Any] | None = None
+        self._realtime_device_handoff: bool = False
+        self._realtime_playback_sink_name: str = ""
+        self._realtime_speaker_play_hook: Callable[[str, int], None] | None = None
+        self._realtime_speaker_stop_hook: Callable[[], None] | None = None
+        self._realtime_adb_runner: Callable[..., Any] | None = None
 
         self.config: AppConfig = self._load_initial_config()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
@@ -1079,6 +1087,11 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         """Record that device/client TTS playback completed and transition orb cleanly to idle."""
         with self._lock:
+            rt_running = self._realtime_session is not None and self._realtime_session.is_running
+            if rt_running:
+                if audio_url:
+                    self._last_audio_url = audio_url
+                return self.get_orb_snapshot()
             self._tts_active = False
             self._keep_orb = False
             self._tts_started_at_ms = 0
@@ -1178,6 +1191,16 @@ class PreviewRuntime:
                 "wake_source": self.config.pipeline.wake_source,
                 "onebot_mode": self.config.onebot.mode,
                 "tts_provider": self.config.tts.provider,
+                "realtime": {
+                    "provider": self.config.realtime.provider,
+                    "handoff_after_xiaoai_wake": bool(self.config.realtime.handoff_after_xiaoai_wake),
+                    "handoff_enabled": bool(
+                        self.config.conversation.mode == ConversationMode.REALTIME_VOICE.value
+                        and self.config.realtime.handoff_after_xiaoai_wake
+                    ),
+                    "session_running": bool(self._realtime_session is not None and self._realtime_session.is_running),
+                    "device_handoff": bool(self._realtime_device_handoff),
+                },
                 "phonebox": {
                     "enabled": self.config.phonebox.enabled,
                     "agent_url": self.config.phonebox.agent_url,
@@ -2396,11 +2419,26 @@ class PreviewRuntime:
             session = self._realtime_session
             loop = self._ws_loop
             self._realtime_session = None
+            self._realtime_device_handoff = False
+            self._realtime_playback_sink_name = ""
         if session is not None and loop is not None and not loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(session.stop(), loop).result(timeout=5.0)
             except Exception:
                 pass
+
+    def set_realtime_speaker_hooks(
+        self,
+        *,
+        play_hook: Callable[[str, int], None] | None = None,
+        stop_hook: Callable[[], None] | None = None,
+        adb_runner: Callable[..., Any] | None = None,
+    ) -> None:
+        """Register injectable speaker playback hooks or ADB runner for Mode 3 device handoff."""
+        with self._lock:
+            self._realtime_speaker_play_hook = play_hook
+            self._realtime_speaker_stop_hook = stop_hook
+            self._realtime_adb_runner = adb_runner
 
     def set_realtime_tool_call_handler(
         self,
@@ -2418,13 +2456,22 @@ class PreviewRuntime:
         with self._lock:
             mode = self.config.conversation.mode
             provider = self.config.realtime.provider
+            handoff_cfg = bool(self.config.realtime.handoff_after_xiaoai_wake)
+            mode_active = mode == ConversationMode.REALTIME_VOICE.value
+            handoff_enabled = bool(mode_active and handoff_cfg)
             session = self._realtime_session
             orb_state = self._orb_state.value
+            device_handoff = bool(self._realtime_device_handoff)
+            playback_sink = self._realtime_playback_sink_name
         if session is None:
             return {
                 "ok": True,
                 "conversation_mode": mode,
-                "mode_active": mode == ConversationMode.REALTIME_VOICE.value,
+                "mode_active": mode_active,
+                "handoff_after_xiaoai_wake": handoff_cfg,
+                "handoff_enabled": handoff_enabled,
+                "device_handoff": False,
+                "playback_sink": "",
                 "running": False,
                 "ready": False,
                 "closing": False,
@@ -2448,7 +2495,11 @@ class PreviewRuntime:
         data = session.status_dict()
         data["ok"] = True
         data["conversation_mode"] = mode
-        data["mode_active"] = mode == ConversationMode.REALTIME_VOICE.value
+        data["mode_active"] = mode_active
+        data["handoff_after_xiaoai_wake"] = handoff_cfg
+        data["handoff_enabled"] = handoff_enabled
+        data["device_handoff"] = device_handoff
+        data["playback_sink"] = playback_sink
         return data
 
     def start_realtime_host_session(
@@ -2461,6 +2512,14 @@ class PreviewRuntime:
         idle_timeout_seconds: float | None = None,
         thinking_delay_seconds: float | None = None,
         play_on_host_speaker: bool | None = None,
+        device_handoff: bool = False,
+        playback_sink_mode: str | None = None,
+        device_serial: str | None = None,
+        service_origin: str | None = None,
+        close_on_idle_timeout: bool | None = None,
+        speaker_play_hook: Callable[[str, int], None] | None = None,
+        speaker_stop_hook: Callable[[], None] | None = None,
+        request_host: str | None = None,
     ) -> dict[str, Any]:
         """Start a Mode 3 host-side realtime consumption loop when realtime_voice mode is selected."""
         with self._lock:
@@ -2470,6 +2529,24 @@ class PreviewRuntime:
                     f"当前对话模式为 {cfg.conversation.mode!r}，仅在 conversation.mode='realtime_voice' 时可启动实时语音会话。"
                 )
             default_tool_handler = self._realtime_tool_call_handler
+            default_play_hook = self._realtime_speaker_play_hook
+            default_stop_hook = self._realtime_speaker_stop_hook
+            default_adb_runner = self._realtime_adb_runner
+
+        norm_sink_mode = (playback_sink_mode or "auto").strip().lower() or "auto"
+        if norm_sink_mode not in {"auto", "speaker_alarm", "wav_orb"}:
+            raise ValueError(f"不支持的 playback_sink 模式：{playback_sink_mode!r}（仅支持 auto / speaker_alarm / wav_orb）。")
+
+        eff_serial = (device_serial or "").strip() or (os.environ.get("LX04_SERIAL", "").strip() or None)
+        if eff_serial is not None and not _SAFE_DEVICE_SERIAL_RE.match(eff_serial):
+            raise ValueError(f"无效的 device_serial：{device_serial!r}")
+
+        eff_origin = (service_origin or "").strip().rstrip("/")
+        if eff_origin:
+            if not _SAFE_SERVICE_ORIGIN_RE.match(eff_origin):
+                raise ValueError(f"无效的 service_origin：{service_origin!r}")
+        else:
+            eff_origin = self.resolve_public_base_url(request_host=request_host)
 
         # Cleanly stop any prior session before starting a fresh one.
         self._stop_realtime_host_session_quiet()
@@ -2490,15 +2567,47 @@ class PreviewRuntime:
                     keep_orb=True,
                 )
 
-        eff_sink = (
-            playback_sink
-            if playback_sink is not None
-            else WavOrbRealtimePlaybackSink(
-                output_dir=cfg.tts.output_dir,
-                on_audio_ready=_on_wav_audio_ready,
-                play_locally=bool(play_on_host_speaker) if play_on_host_speaker is not None else False,
+        eff_play_hook = speaker_play_hook if speaker_play_hook is not None else default_play_hook
+        eff_stop_hook = speaker_stop_hook if speaker_stop_hook is not None else default_stop_hook
+
+        if playback_sink is not None:
+            eff_sink = playback_sink
+            sink_name = (
+                "speaker_alarm"
+                if isinstance(playback_sink, SpeakerAlarmRealtimePlaybackSink)
+                else ("wav_orb" if isinstance(playback_sink, WavOrbRealtimePlaybackSink) else type(playback_sink).__name__)
             )
-        )
+        else:
+            use_speaker_sink = norm_sink_mode == "speaker_alarm" or (
+                norm_sink_mode == "auto"
+                and bool(device_handoff)
+                and (
+                    eff_play_hook is not None
+                    or eff_stop_hook is not None
+                    or default_adb_runner is not None
+                    or eff_serial is not None
+                )
+            )
+            if use_speaker_sink:
+                eff_adb_path = os.environ.get("LX04_ADB", "").strip() or "adb"
+                eff_sink = SpeakerAlarmRealtimePlaybackSink(
+                    output_dir=cfg.tts.output_dir,
+                    on_audio_ready=_on_wav_audio_ready,
+                    play_hook=eff_play_hook,
+                    stop_hook=eff_stop_hook,
+                    service_origin=eff_origin,
+                    adb_path=eff_adb_path,
+                    device_serial=eff_serial,
+                    adb_runner=default_adb_runner,
+                )
+                sink_name = "speaker_alarm"
+            else:
+                eff_sink = WavOrbRealtimePlaybackSink(
+                    output_dir=cfg.tts.output_dir,
+                    on_audio_ready=_on_wav_audio_ready,
+                    play_locally=bool(play_on_host_speaker) if play_on_host_speaker is not None else False,
+                )
+                sink_name = "wav_orb"
 
         default_host_cfg = RealtimeHostConfig()
         host_cfg = RealtimeHostConfig(
@@ -2512,6 +2621,11 @@ class PreviewRuntime:
                 default_host_cfg.idle_timeout_seconds
                 if idle_timeout_seconds is None
                 else float(idle_timeout_seconds)
+            ),
+            close_on_idle_timeout=(
+                bool(device_handoff)
+                if close_on_idle_timeout is None
+                else bool(close_on_idle_timeout)
             ),
         )
 
@@ -2535,8 +2649,13 @@ class PreviewRuntime:
 
         with self._lock:
             self._realtime_session = session
+            self._realtime_device_handoff = bool(device_handoff)
+            self._realtime_playback_sink_name = sink_name
 
-        self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已启动（provider={session.provider_name}）")
+        self._log(
+            "INFO",
+            f"[Mode 3] 实时语音宿主机消费循环已启动（provider={session.provider_name}, sink={sink_name}, device_handoff={bool(device_handoff)}）",
+        )
         return self.realtime_host_status()
 
     def stop_realtime_host_session(self) -> dict[str, Any]:
@@ -2544,6 +2663,8 @@ class PreviewRuntime:
         with self._lock:
             session = self._realtime_session
             self._realtime_session = None
+            self._realtime_device_handoff = False
+            self._realtime_playback_sink_name = ""
 
         if session is not None:
             provider = session.provider_name

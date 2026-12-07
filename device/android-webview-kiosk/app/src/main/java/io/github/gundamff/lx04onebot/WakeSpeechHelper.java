@@ -89,6 +89,10 @@ public final class WakeSpeechHelper {
     private static volatile boolean levelMeterActive = false;
     private static Thread levelMeterThread = null;
     private static AudioRecord levelMeterRecord = null;
+    private static volatile boolean realtimeMicActive = false;
+    private static volatile int realtimeMicSeq = 0;
+    private static Thread realtimeMicThread = null;
+    private static AudioRecord realtimeMicRecord = null;
     private static volatile int sessionSeq = 0;
     private static long lastStartAtMs = 0L;
 
@@ -142,6 +146,182 @@ public final class WakeSpeechHelper {
         stopLevelMeterOnly();
         stopRecognizerLocked();
         stopPlayerLocked();
+    }
+
+    /**
+     * Immediately stop STREAM_ALARM MediaPlayer playback (e.g. Mode 3 barge-in) without
+     * interrupting an active continuous Mode 3 realtime mic uplink stream.
+     */
+    public static synchronized void stopPlaybackOnly(Context ctx) {
+        if (activePlayer != null || activeSession) {
+            Log.i(TAG, "stopPlaybackOnly() sessionSeq=" + sessionSeq + " active=" + activeSession);
+        }
+        sessionSeq++;
+        activeSession = false;
+        stopPlayerLocked();
+    }
+
+    /**
+     * Start continuous 16 kHz mono PCM16 AudioRecord capture and POST chunks to the host
+     * Mode 3 endpoint (/api/realtime/mic?rate=16000&channels=1&codec=pcm16) until stopped
+     * or the host reports the realtime session ended (HTTP 400).
+     */
+    public static synchronized boolean startRealtimeMicUplink(
+            final Context context,
+            final String serviceUrl
+    ) {
+        stopRealtimeMicUplink();
+        if (!hasRecordAudioPermission(context)) {
+            Log.i(TAG, "realtime_mic abort RECORD_AUDIO permission missing");
+            return false;
+        }
+        final String origin = extractOrigin(serviceUrl);
+        if (origin == null || origin.isEmpty()) {
+            Log.i(TAG, "realtime_mic abort empty host origin");
+            return false;
+        }
+        final int myMicSeq = ++realtimeMicSeq;
+        realtimeMicActive = true;
+        final String endpoint = origin + "/api/realtime/mic?rate=" + SAMPLE_RATE + "&channels=1&codec=pcm16";
+        realtimeMicThread = new Thread(() -> {
+            AudioRecord rec = null;
+            try {
+                Log.i(TAG, "realtime_mic start seq=" + myMicSeq + " endpoint=" + endpoint);
+                rec = openAudioRecordWithRetryInternal(
+                        () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
+                        "realtimeMic=" + myMicSeq
+                );
+                if (rec == null) {
+                    Log.e(TAG, "realtime_mic AudioRecord unavailable seq=" + myMicSeq);
+                    return;
+                }
+                synchronized (WakeSpeechHelper.class) {
+                    if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
+                        return;
+                    }
+                    realtimeMicRecord = rec;
+                }
+                final int captureRate = rec.getSampleRate() > 0 ? rec.getSampleRate() : SAMPLE_RATE;
+                final int frameSamples = Math.max(320, captureRate / 10); // ~100ms chunks -> host frames to 20ms
+                short[] frame = new short[frameSamples];
+                int consecutiveErrors = 0;
+                while (realtimeMicActive && myMicSeq == realtimeMicSeq) {
+                    int n = rec.read(frame, 0, frame.length);
+                    if (n <= 0) {
+                        SystemClock.sleep(20L);
+                        continue;
+                    }
+                    byte[] pcmBytes = new byte[n * 2];
+                    for (int i = 0; i < n; i++) {
+                        short s = frame[i];
+                        pcmBytes[i * 2] = (byte) (s & 0xFF);
+                        pcmBytes[i * 2 + 1] = (byte) ((s >> 8) & 0xFF);
+                    }
+                    if (captureRate != SAMPLE_RATE) {
+                        pcmBytes = resamplePcm16Mono(pcmBytes, captureRate, SAMPLE_RATE);
+                    }
+                    int code = postRealtimeMicPcm(endpoint, pcmBytes);
+                    if (code >= 200 && code < 300) {
+                        consecutiveErrors = 0;
+                    } else if (code == 400) {
+                        Log.i(TAG, "realtime_mic stopped by host code=400 seq=" + myMicSeq);
+                        break;
+                    } else {
+                        consecutiveErrors++;
+                        if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {
+                            Log.w(TAG, "realtime_mic post failed code=" + code
+                                    + " streak=" + consecutiveErrors + " seq=" + myMicSeq);
+                        }
+                        if (consecutiveErrors >= 15) {
+                            Log.w(TAG, "realtime_mic giving up after " + consecutiveErrors + " errors seq=" + myMicSeq);
+                            break;
+                        }
+                        SystemClock.sleep(80L);
+                    }
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "realtime_mic loop failed seq=" + myMicSeq, t);
+            } finally {
+                synchronized (WakeSpeechHelper.class) {
+                    if (myMicSeq == realtimeMicSeq) {
+                        realtimeMicActive = false;
+                    }
+                    if (realtimeMicRecord == rec) {
+                        realtimeMicRecord = null;
+                    }
+                }
+                if (rec != null) {
+                    try {
+                        if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                            rec.stop();
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        rec.release();
+                    } catch (Throwable ignored) {}
+                }
+                Log.i(TAG, "realtime_mic stopped seq=" + myMicSeq);
+            }
+        }, "lx04-realtime-mic-" + myMicSeq);
+        realtimeMicThread.setDaemon(true);
+        realtimeMicThread.start();
+        return true;
+    }
+
+    public static synchronized void stopRealtimeMicUplink() {
+        boolean wasActive = realtimeMicActive || realtimeMicRecord != null || realtimeMicThread != null;
+        realtimeMicActive = false;
+        realtimeMicSeq++;
+        AudioRecord rec = realtimeMicRecord;
+        realtimeMicRecord = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (Throwable ignored) {}
+            try { rec.release(); } catch (Throwable ignored) {}
+        }
+        Thread t = realtimeMicThread;
+        realtimeMicThread = null;
+        if (t != null) {
+            try { t.interrupt(); } catch (Throwable ignored) {}
+        }
+        if (wasActive) {
+            Log.i(TAG, "realtime_mic stop requested");
+        }
+    }
+
+    private static int postRealtimeMicPcm(final String endpoint, final byte[] pcmBytes) {
+        if (pcmBytes == null || pcmBytes.length == 0) {
+            return 200;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(endpoint);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(3000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/octet-stream");
+            conn.setFixedLengthStreamingMode(pcmBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(pcmBytes);
+            }
+            int code = conn.getResponseCode();
+            try (InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
+                if (is != null) {
+                    byte[] drain = new byte[256];
+                    while (is.read(drain) != -1) {
+                        // Drain response to keep HTTP keep-alive clean.
+                    }
+                }
+            } catch (Throwable ignored) {}
+            return code;
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     /**
@@ -533,7 +713,21 @@ public final class WakeSpeechHelper {
         }
     }
 
+    private interface CaptureContinueCheck {
+        boolean shouldContinue();
+    }
+
     private static AudioRecord openAudioRecordWithRetry(int mySession) {
+        return openAudioRecordWithRetryInternal(
+                () -> mySession == sessionSeq,
+                "session=" + mySession
+        );
+    }
+
+    private static AudioRecord openAudioRecordWithRetryInternal(
+            CaptureContinueCheck continueCheck,
+            String label
+    ) {
         // Prefer MIC before VOICE_RECOGNITION: on LX04, aivs loopback can distort/attenuate VOICE_RECOGNITION.
         int[] sources = new int[]{
                 MediaRecorder.AudioSource.MIC,
@@ -544,7 +738,7 @@ public final class WakeSpeechHelper {
 
         final long openStartMs = SystemClock.elapsedRealtime();
         for (int attempt = 0; attempt < 5; attempt++) {
-            if (mySession != sessionSeq) return null;
+            if (!continueCheck.shouldContinue()) return null;
             int[] ratesForAttempt = (attempt < 3) ? new int[]{SAMPLE_RATE} : candidateRates;
             for (int reqRate : ratesForAttempt) {
                 int minBuf = AudioRecord.getMinBufferSize(
@@ -575,7 +769,7 @@ public final class WakeSpeechHelper {
                         if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                             int actualRate = rec.getSampleRate();
                             int actualCh = rec.getChannelCount();
-                            Log.i(TAG, "AudioRecord opened session=" + mySession
+                            Log.i(TAG, "AudioRecord opened " + label
                                     + " attempt=" + (attempt + 1)
                                     + " source=" + audioSourceName(src) + "(" + src + ")"
                                     + " requestedRate=" + reqRate

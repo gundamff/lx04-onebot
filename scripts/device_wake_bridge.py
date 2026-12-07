@@ -23,9 +23,11 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -108,6 +110,18 @@ MUTE_HOLD_UNTIL_OUR_TTS = "until_our_tts"
 MUTE_HOLD_UNTIL_TTS_DONE = "until_tts_done"
 MUTE_HOLD_DISABLED = "disabled"
 VALID_MUTE_HOLD_MODES = (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE, MUTE_HOLD_DISABLED)
+
+ACTION_STOP_TTS = "io.github.gundamff.lx04onebot.ACTION_STOP_TTS"
+ACTION_START_REALTIME_MIC = "io.github.gundamff.lx04onebot.ACTION_START_REALTIME_MIC"
+ACTION_STOP_REALTIME_MIC = "io.github.gundamff.lx04onebot.ACTION_STOP_REALTIME_MIC"
+
+REALTIME_CONVERSATION_MODE = "realtime_voice"
+REALTIME_STATUS_POLL_INTERVAL_SECONDS = float(
+    os.environ.get("LX04_REALTIME_POLL_SEC", "0.5")
+)
+REALTIME_START_READY_GRACE_SECONDS = float(
+    os.environ.get("LX04_REALTIME_START_GRACE_SEC", "2.5")
+)
 
 
 def normalize_asr_mode(raw: str | None) -> str:
@@ -248,6 +262,19 @@ _reassert_timer: threading.Timer | None = None
 _lock = threading.Lock()
 _query_lock = threading.Lock()
 _mute_guard: AudioServiceMuteGuard | None = None
+
+# Mode 3 realtime handoff state (active only when host conversation.mode == "realtime_voice"
+# and realtime.handoff_after_xiaoai_wake is True).
+_runtime_conversation_mode: str | None = None
+_runtime_realtime_handoff: bool | None = None
+_realtime_session_active: bool = False
+_realtime_session_epoch: int = -1
+_realtime_session_started_at: float = 0.0
+_realtime_session_seen_non_idle: bool = False
+_realtime_monitor_stop: threading.Event | None = None
+_realtime_monitor_thread: threading.Thread | None = None
+_realtime_mic_uplink: Any | None = None
+_realtime_mic_uplink_factory: Callable[..., Any] | None = None
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -401,6 +428,127 @@ def _sync_phonebox_pages_from_snapshot(snap: dict[str, Any] | None) -> None:
     home_id = str(pb.get("home_page") or "").strip()
     if home_id:
         _runtime_phonebox_home_page = home_id
+
+
+def _sync_runtime_mode_from_snapshot(snap: dict[str, Any] | None) -> None:
+    """Adopt host conversation.mode and realtime.handoff_after_xiaoai_wake from existing host APIs."""
+    global _runtime_conversation_mode, _runtime_realtime_handoff
+    if not isinstance(snap, dict):
+        return
+
+    mode: str | None = None
+    handoff: bool | None = None
+
+    raw_mode = snap.get("conversation_mode")
+    if isinstance(raw_mode, str) and raw_mode.strip():
+        mode = raw_mode.strip().lower()
+
+    rt_block = snap.get("realtime")
+    if isinstance(rt_block, dict) and "handoff_after_xiaoai_wake" in rt_block:
+        handoff = bool(rt_block["handoff_after_xiaoai_wake"])
+
+    if "handoff_after_xiaoai_wake" in snap:
+        handoff = bool(snap["handoff_after_xiaoai_wake"])
+
+    # Also support GET /api/settings payload shape: {"settings": {"conversation": ..., "realtime": ...}}
+    settings_block = snap.get("settings")
+    if isinstance(settings_block, dict):
+        conv_cfg = settings_block.get("conversation")
+        if isinstance(conv_cfg, dict) and isinstance(conv_cfg.get("mode"), str) and conv_cfg["mode"].strip():
+            mode = conv_cfg["mode"].strip().lower()
+        rt_cfg = settings_block.get("realtime")
+        if isinstance(rt_cfg, dict) and "handoff_after_xiaoai_wake" in rt_cfg:
+            handoff = bool(rt_cfg["handoff_after_xiaoai_wake"])
+
+    if mode is None and handoff is None:
+        return
+    with _lock:
+        if mode is not None:
+            _runtime_conversation_mode = mode
+        if handoff is not None:
+            _runtime_realtime_handoff = handoff
+
+
+def sync_realtime_handoff_config(*, api_base: str | None = None) -> tuple[str | None, bool | None]:
+    """Learn conversation.mode + realtime.handoff_after_xiaoai_wake from existing host HTTP API."""
+    for path in ("/api/realtime/session/status", "/api/settings"):
+        try:
+            data = api_json(path, api_base=api_base, timeout=3.0)
+            _sync_runtime_mode_from_snapshot(data)
+            with _lock:
+                mode, handoff = _runtime_conversation_mode, _runtime_realtime_handoff
+            if mode is not None and handoff is not None:
+                return mode, handoff
+        except Exception as exc:
+            log(f"realtime config probe failed ({path}): {exc}")
+    with _lock:
+        return _runtime_conversation_mode, _runtime_realtime_handoff
+
+
+def is_realtime_handoff_enabled(
+    *,
+    orb_snapshot: dict[str, Any] | None = None,
+    api_base: str | None = None,
+    allow_http_probe: bool = False,
+) -> bool:
+    """True only when host conversation.mode == 'realtime_voice' AND handoff_after_xiaoai_wake is True."""
+    if isinstance(orb_snapshot, dict):
+        _sync_runtime_mode_from_snapshot(orb_snapshot)
+        if "conversation_mode" in orb_snapshot:
+            mode = str(orb_snapshot.get("conversation_mode") or "").strip().lower()
+            if mode != REALTIME_CONVERSATION_MODE:
+                return False
+            rt_block = orb_snapshot.get("realtime")
+            if isinstance(rt_block, dict) and "handoff_after_xiaoai_wake" in rt_block:
+                return bool(rt_block["handoff_after_xiaoai_wake"])
+            if "handoff_after_xiaoai_wake" in orb_snapshot:
+                return bool(orb_snapshot["handoff_after_xiaoai_wake"])
+            # Snapshot confirmed realtime_voice without handoff flag -> probe status/settings once.
+            sync_realtime_handoff_config(api_base=api_base)
+            with _lock:
+                return (
+                    _runtime_conversation_mode == REALTIME_CONVERSATION_MODE
+                    and bool(_runtime_realtime_handoff)
+                )
+
+    if allow_http_probe:
+        sync_realtime_handoff_config(api_base=api_base)
+
+    with _lock:
+        return (
+            _runtime_conversation_mode == REALTIME_CONVERSATION_MODE
+            and bool(_runtime_realtime_handoff)
+        )
+
+
+def is_realtime_session_active() -> bool:
+    """True after wake handoff has handed mic + speaker + orb over to RealtimeHostSession."""
+    with _lock:
+        return bool(_realtime_session_active)
+
+
+def set_realtime_mic_uplink_factory(factory: Callable[..., Any] | None) -> None:
+    """Inject a custom Mode 3 mic uplink controller factory (e.g. for tests or custom capture)."""
+    global _realtime_mic_uplink_factory
+    with _lock:
+        _realtime_mic_uplink_factory = factory
+
+
+def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
+    """Reset Mode 3 wake-handoff state, stopping any active monitor or mic uplink (mainly for tests)."""
+    global _runtime_conversation_mode, _runtime_realtime_handoff
+    global _realtime_session_active, _realtime_session_epoch
+    global _realtime_session_started_at, _realtime_session_seen_non_idle
+    _stop_realtime_session_monitor()
+    _stop_realtime_mic_uplink(use_adb=False)
+    with _lock:
+        _realtime_session_active = False
+        _realtime_session_epoch = -1
+        _realtime_session_started_at = 0.0
+        _realtime_session_seen_non_idle = False
+        if clear_cached_mode:
+            _runtime_conversation_mode = None
+            _runtime_realtime_handoff = None
 
 
 def _set_phonebox_current_page(page: str | None) -> None:
@@ -779,7 +927,13 @@ def _assert_takeover_ops_async(min_interval_seconds: float = 30.0) -> None:
     threading.Thread(target=_run, name="lx04-takeover-ops", daemon=True).start()
 
 
-def api_json(path: str, payload: dict[str, Any] | None = None, *, api_base: str | None = None) -> dict[str, Any]:
+def api_json(
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    api_base: str | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     base = (api_base or API).rstrip("/")
     data = None
     headers: dict[str, str] = {}
@@ -792,9 +946,48 @@ def api_json(path: str, payload: dict[str, Any] | None = None, *, api_base: str 
         headers=headers,
         method="POST" if data is not None else "GET",
     )
-    http_timeout = max(95.0, float(CHAT_WAIT_TIMEOUT_SECONDS) + 15.0)
+    http_timeout = float(timeout) if timeout is not None else max(95.0, float(CHAT_WAIT_TIMEOUT_SECONDS) + 15.0)
     try:
         with urllib.request.urlopen(req, timeout=http_timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+        detail = body or str(exc) or repr(exc)
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                detail = str(parsed["error"])
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+
+
+def post_realtime_mic_pcm(
+    pcm_bytes: bytes,
+    *,
+    api_base: str | None = None,
+    sample_rate_hz: int = 16000,
+    channels: int = 1,
+    codec: str = "pcm16",
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Post raw PCM16 mic bytes to the existing host endpoint POST /api/realtime/mic."""
+    base = (api_base or API).rstrip("/")
+    qs = urlencode(
+        {
+            "rate": max(1, int(sample_rate_hz)),
+            "channels": max(1, int(channels)),
+            "codec": (codec or "pcm16").strip() or "pcm16",
+        }
+    )
+    req = urllib.request.Request(
+        f"{base}/api/realtime/mic?{qs}",
+        data=pcm_bytes,
+        headers={"Content-Type": "application/octet-stream"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace").strip()
@@ -859,6 +1052,7 @@ def set_orb(
     try:
         snap = api_json("/api/orb/state", payload, api_base=api_base)
         _sync_phonebox_pages_from_snapshot(snap)
+        _sync_runtime_mode_from_snapshot(snap)
         return snap
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
@@ -1200,6 +1394,463 @@ def _play_tts_via_service(*, tts_audio_url: str, service_origin: str = "") -> No
     adb(*args)
 
 
+def _stop_tts_via_service() -> None:
+    """Stop active STREAM_ALARM TTS playback inside KioskKeepAliveService (barge-in / cleanup)."""
+    try:
+        adb(
+            "shell",
+            "am",
+            "start-foreground-service",
+            "-a",
+            ACTION_STOP_TTS,
+            "-n",
+            "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+        )
+    except Exception as exc:
+        log(f"stop_tts_via_service failed: {exc}")
+
+
+def _start_realtime_mic_via_service(*, service_origin: str = "") -> None:
+    """Start continuous 16 kHz PCM16 AudioRecord uplink inside KioskKeepAliveService."""
+    args: list[str] = [
+        "shell",
+        "am",
+        "start-foreground-service",
+        "-a",
+        ACTION_START_REALTIME_MIC,
+        "-n",
+        "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+    ]
+    if service_origin:
+        args.extend(["--es", "start_url", service_origin])
+    adb(*args)
+
+
+def _stop_realtime_mic_via_service() -> None:
+    """Stop continuous Mode 3 AudioRecord uplink inside KioskKeepAliveService."""
+    try:
+        adb(
+            "shell",
+            "am",
+            "start-foreground-service",
+            "-a",
+            ACTION_STOP_REALTIME_MIC,
+            "-n",
+            "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+        )
+    except Exception as exc:
+        log(f"stop_realtime_mic_via_service failed: {exc}")
+
+
+class RealtimeMicUplink:
+    """Bridge-side Mode 3 mic uplink controller interface feeding host POST /api/realtime/mic."""
+
+    def __init__(self) -> None:
+        self._active = False
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def start(self, *, api_base: str | None = None, use_adb: bool = True) -> bool:
+        self._active = True
+        return True
+
+    def stop(self, *, use_adb: bool = True) -> None:
+        self._active = False
+
+
+class KioskServiceRealtimeMicUplink(RealtimeMicUplink):
+    """Default device-side mic uplink: toggles KioskKeepAliveService continuous AudioRecord -> /api/realtime/mic."""
+
+    def start(self, *, api_base: str | None = None, use_adb: bool = True) -> bool:
+        self._active = True
+        if use_adb:
+            origin = (api_base or API).rstrip("/")
+            try:
+                _start_realtime_mic_via_service(service_origin=origin)
+                log(f"realtime mic uplink started via KioskKeepAliveService (origin={origin})")
+            except Exception as exc:
+                log(f"realtime mic uplink service start failed: {exc}")
+                self._active = False
+                return False
+        return True
+
+    def stop(self, *, use_adb: bool = True) -> None:
+        was_active = self._active
+        self._active = False
+        if use_adb and was_active:
+            _stop_realtime_mic_via_service()
+            log("realtime mic uplink stop requested via KioskKeepAliveService")
+
+
+class FrameStreamRealtimeMicUplink(RealtimeMicUplink):
+    """Bridge-owned uplink helper pulling PCM16 chunks from a capture source and posting to /api/realtime/mic."""
+
+    def __init__(
+        self,
+        frame_source: Callable[[], Iterable[bytes]] | Iterable[bytes],
+        *,
+        sample_rate_hz: int = 16000,
+        channels: int = 1,
+        codec: str = "pcm16",
+        post_fn: Callable[..., dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__()
+        self._frame_source = frame_source
+        self._sample_rate_hz = int(sample_rate_hz or 16000)
+        self._channels = max(1, int(channels or 1))
+        self._codec = (codec or "pcm16").strip() or "pcm16"
+        self._post_fn = post_fn or post_realtime_mic_pcm
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.frames_posted: int = 0
+        self.bytes_posted: int = 0
+        self.last_error: str = ""
+
+    def start(self, *, api_base: str | None = None, use_adb: bool = True) -> bool:
+        self.stop(use_adb=use_adb)
+        self._stop_event.clear()
+        self._active = True
+        self.last_error = ""
+        target_api = (api_base or API).rstrip("/")
+
+        def _pump() -> None:
+            try:
+                iterable = self._frame_source() if callable(self._frame_source) else self._frame_source
+                for pcm in iterable:
+                    if self._stop_event.is_set() or not self._active:
+                        break
+                    if not pcm:
+                        continue
+                    self._post_fn(
+                        pcm,
+                        api_base=target_api,
+                        sample_rate_hz=self._sample_rate_hz,
+                        channels=self._channels,
+                        codec=self._codec,
+                    )
+                    self.frames_posted += 1
+                    self.bytes_posted += len(pcm)
+            except Exception as exc:
+                self.last_error = str(exc) or repr(exc)
+                if "HTTP 400" not in self.last_error:
+                    log(f"realtime frame uplink stopped with error: {self.last_error}")
+            finally:
+                self._active = False
+
+        self._thread = threading.Thread(target=_pump, name="lx04-realtime-mic-uplink", daemon=True)
+        self._thread.start()
+        return True
+
+    def wait(self, timeout: float = 2.0) -> None:
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+
+    def stop(self, *, use_adb: bool = True) -> None:
+        self._active = False
+        self._stop_event.set()
+        t = self._thread
+        self._thread = None
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.5)
+
+
+def _start_realtime_mic_uplink(*, api_base: str | None = None, use_adb: bool = True) -> Any:
+    global _realtime_mic_uplink
+    _stop_realtime_mic_uplink(use_adb=use_adb)
+    with _lock:
+        factory = _realtime_mic_uplink_factory
+    uplink = factory() if callable(factory) else KioskServiceRealtimeMicUplink()
+    with _lock:
+        _realtime_mic_uplink = uplink
+    try:
+        uplink.start(api_base=api_base, use_adb=use_adb)
+    except Exception as exc:
+        log(f"realtime mic uplink start error: {exc}")
+    return uplink
+
+
+def _stop_realtime_mic_uplink(*, use_adb: bool = True) -> None:
+    global _realtime_mic_uplink
+    with _lock:
+        uplink = _realtime_mic_uplink
+        _realtime_mic_uplink = None
+    if uplink is not None:
+        try:
+            uplink.stop(use_adb=use_adb)
+        except Exception as exc:
+            log(f"realtime mic uplink stop error: {exc}")
+
+
+def _stop_realtime_session_monitor() -> None:
+    global _realtime_monitor_stop, _realtime_monitor_thread
+    with _lock:
+        stop_ev = _realtime_monitor_stop
+        thread = _realtime_monitor_thread
+        _realtime_monitor_stop = None
+        _realtime_monitor_thread = None
+    if stop_ev is not None:
+        stop_ev.set()
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+        thread.join(timeout=1.0)
+
+
+def _finish_realtime_handoff_to_standby(
+    *,
+    reason: str,
+    epoch: int | None = None,
+    use_adb: bool = True,
+    api_base: str | None = None,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+) -> bool:
+    """Cleanly end bridge-side Mode 3 realtime handoff and return speaker to standby."""
+    global _realtime_session_active, _realtime_session_epoch
+    global _realtime_session_seen_non_idle, _realtime_monitor_stop
+    with _lock:
+        if not _realtime_session_active:
+            return False
+        if epoch is not None and epoch != _realtime_session_epoch:
+            return False
+        _realtime_session_active = False
+        _realtime_session_epoch = -1
+        _realtime_session_seen_non_idle = False
+        stop_ev = _realtime_monitor_stop
+        _realtime_monitor_stop = None
+    if stop_ev is not None:
+        stop_ev.set()
+    _stop_realtime_mic_uplink(use_adb=use_adb)
+    if use_adb:
+        _stop_tts_via_service()
+    log(f"realtime session ended ({reason}) -> hangup_to_standby")
+    hangup_to_standby(
+        use_adb=use_adb,
+        api_base=api_base,
+        force=True,
+        keep_mute_for_phonebox=False,
+        ui_mode=ui_mode,
+        asr_mode=asr_mode,
+        restore_mico_audio=True,
+    )
+    return True
+
+
+def poll_realtime_session_status(
+    *,
+    api_base: str | None = None,
+    use_adb: bool = True,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+) -> str:
+    """Poll host /api/realtime/session/status once and hang up to standby when session stops or goes idle."""
+    global _realtime_session_seen_non_idle
+    with _lock:
+        if not _realtime_session_active:
+            return "inactive"
+        epoch = _realtime_session_epoch
+        started_at = _realtime_session_started_at
+
+    try:
+        st = api_json("/api/realtime/session/status", api_base=api_base, timeout=5.0)
+    except Exception as exc:
+        log(f"realtime session status poll error: {exc}")
+        return "poll_error"
+
+    _sync_runtime_mode_from_snapshot(st)
+    running = bool(st.get("running", False))
+    ready = bool(st.get("ready", False))
+    orb_state = str(st.get("orb_state") or "idle").strip().lower()
+
+    with _lock:
+        if not _realtime_session_active or epoch != _realtime_session_epoch:
+            return "inactive"
+        if ready or orb_state in {"listening", "thinking", "speaking"}:
+            _realtime_session_seen_non_idle = True
+        seen_non_idle = _realtime_session_seen_non_idle
+
+    if not running:
+        _finish_realtime_handoff_to_standby(
+            reason="session_stopped",
+            epoch=epoch,
+            use_adb=use_adb,
+            api_base=api_base,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+        )
+        return "standby_stopped"
+
+    if orb_state == "idle" and (
+        seen_non_idle or (time.monotonic() - started_at) >= REALTIME_START_READY_GRACE_SECONDS
+    ):
+        try:
+            api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
+        except Exception:
+            pass
+        _finish_realtime_handoff_to_standby(
+            reason="orb_idle",
+            epoch=epoch,
+            use_adb=use_adb,
+            api_base=api_base,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+        )
+        return "standby_idle"
+
+    if orb_state == "error":
+        try:
+            api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
+        except Exception:
+            pass
+        _finish_realtime_handoff_to_standby(
+            reason="session_error",
+            epoch=epoch,
+            use_adb=use_adb,
+            api_base=api_base,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+        )
+        return "standby_error"
+
+    return "running"
+
+
+def _start_realtime_session_monitor(
+    *,
+    epoch: int,
+    api_base: str | None = None,
+    use_adb: bool = True,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+    poll_interval_seconds: float | None = None,
+) -> None:
+    global _realtime_monitor_stop, _realtime_monitor_thread
+    _stop_realtime_session_monitor()
+    stop_ev = threading.Event()
+    interval = (
+        max(0.02, float(poll_interval_seconds))
+        if poll_interval_seconds is not None
+        else max(0.02, float(REALTIME_STATUS_POLL_INTERVAL_SECONDS))
+    )
+
+    def _watch() -> None:
+        while not stop_ev.wait(interval):
+            with _lock:
+                if not _realtime_session_active or epoch != _realtime_session_epoch:
+                    break
+            outcome = poll_realtime_session_status(
+                api_base=api_base,
+                use_adb=use_adb,
+                ui_mode=ui_mode,
+                asr_mode=asr_mode,
+            )
+            if outcome != "running" and outcome != "poll_error":
+                break
+
+    thread = threading.Thread(target=_watch, name=f"lx04-realtime-watch-{epoch}", daemon=True)
+    with _lock:
+        _realtime_monitor_stop = stop_ev
+        _realtime_monitor_thread = thread
+    thread.start()
+
+
+def start_realtime_handoff_session(
+    *,
+    epoch: int,
+    api_base: str | None = None,
+    use_adb: bool = True,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+    start_monitor: bool = True,
+    poll_interval_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    """Start host RealtimeHostSession after XiaoAi wake and hand off mic + speaker + orb."""
+    global _realtime_session_active, _realtime_session_epoch
+    global _realtime_session_started_at, _realtime_session_seen_non_idle
+    _stop_realtime_session_monitor()
+    _stop_realtime_mic_uplink(use_adb=use_adb)
+
+    payload: dict[str, Any] = {
+        "device_handoff": True,
+        "close_on_idle_timeout": True,
+        "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
+    }
+    if use_adb and SERIAL:
+        payload["device_serial"] = SERIAL
+    if use_adb:
+        origin = (api_base or API).rstrip("/")
+        if origin:
+            payload["service_origin"] = origin
+
+    try:
+        res = api_json("/api/realtime/session/start", payload, api_base=api_base, timeout=20.0)
+    except Exception as exc:
+        err_msg = str(exc) or repr(exc)
+        log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
+        with _lock:
+            _realtime_session_active = False
+            _realtime_session_epoch = -1
+            _realtime_session_seen_non_idle = False
+        set_orb("error", f"实时语音启动失败：{err_msg[:80]}", api_base=api_base, keep_orb=False)
+        _schedule_hangup(
+            3.0,
+            use_adb=use_adb,
+            api_base=api_base,
+            force=True,
+            keep_mute_for_phonebox=False,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+        )
+        return None
+
+    with _lock:
+        _realtime_session_active = True
+        _realtime_session_epoch = epoch
+        _realtime_session_started_at = time.monotonic()
+        _realtime_session_seen_non_idle = bool(
+            res.get("ready") or str(res.get("orb_state") or "").lower() in {"listening", "thinking", "speaking"}
+        )
+
+    log(
+        f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
+        f"sink={res.get('playback_sink')} running={res.get('running')})"
+    )
+    _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
+    if start_monitor:
+        _start_realtime_session_monitor(
+            epoch=epoch,
+            api_base=api_base,
+            use_adb=use_adb,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+            poll_interval_seconds=poll_interval_seconds,
+        )
+    return res
+
+
+def stop_realtime_handoff_session(
+    *,
+    api_base: str | None = None,
+    use_adb: bool = True,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+    reason: str = "explicit_stop",
+) -> bool:
+    """Stop active host realtime session (best-effort) and return speaker to standby."""
+    try:
+        api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
+    except Exception as exc:
+        log(f"realtime session stop request failed: {exc}")
+    return _finish_realtime_handoff_to_standby(
+        reason=reason,
+        use_adb=use_adb,
+        api_base=api_base,
+        ui_mode=ui_mode,
+        asr_mode=asr_mode,
+    )
+
+
 def _launch_orb_activity(*, asr_mode: str = ASR_MODE_AUDIORECORD, tts_audio_url: str = "") -> None:
     args: list[str] = [
         "shell",
@@ -1250,7 +1901,7 @@ def show_orb(
     asr_mode: str | None = None,
     force_front: bool = False,
     ui_mode: str | None = None,
-) -> None:
+) -> dict[str, Any] | None:
     global _in_call, _last_ops_assert_at
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
@@ -1259,12 +1910,15 @@ def show_orb(
     # Clear stale captions on the server BEFORE switching UI so orb never flashes stale text.
     snap = set_orb("listening", "我在", api_base=api_base)
     _sync_phonebox_pages_from_snapshot(snap)
+    realtime_handoff = is_realtime_handoff_enabled(orb_snapshot=snap, api_base=api_base)
 
     # Primary direction: Orb/pet as a PhoneBox page (POST /api/goto/<orb_page_id>?countdown=0)
     # without covering PhoneBox with an overlay Activity.
     target_page = _get_phonebox_orb_page()
     used_phonebox_page = False
-    if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
+    if eff_ui == UI_MODE_PHONEBOX_PAGE or (
+        eff_ui == UI_MODE_AUTO and (eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or realtime_handoff)
+    ):
         used_phonebox_page = _try_phonebox_goto(target_page, countdown=0)
         if used_phonebox_page:
             _set_phonebox_current_page(target_page)
@@ -1279,10 +1933,12 @@ def show_orb(
             threading.Thread(target=_bring_phonebox_to_front, daemon=True).start()
         else:
             # Legacy compatibility fallback: MainActivity orb shell when PhoneBox agent is unreachable.
-            _launch_orb_activity(asr_mode=eff_mode)
+            # In Mode 3 realtime handoff, never launch Path A single-turn WakeSpeechHelper.start().
+            _launch_orb_activity(asr_mode=ASR_MODE_OFFICIAL_INTERCEPT if realtime_handoff else eff_mode)
         if force_front and (time.time() - _last_ops_assert_at >= 2.0):
             _last_ops_assert_at = 0.0
         _assert_takeover_ops_async()
+    return snap
 
 
 def _ensure_orb_visible_for_thinking(
@@ -1376,17 +2032,25 @@ def hangup_to_standby(
     keep_mute_for_phonebox: bool | None = None,
     ui_mode: str | None = None,
     asr_mode: str | None = None,
+    restore_mico_audio: bool = False,
 ) -> bool:
     global _in_call, _device_speech_active, _turn_complete, _last_hangup_at
     global _last_turn_reply_started_epoch, _last_turn_reply_text
+    global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
     with _lock:
         if not force and _device_speech_active:
             log("hangup skipped: device speech session active")
             return False
+        was_realtime = _realtime_session_active
+        _realtime_session_active = False
+        _realtime_session_epoch = -1
+        _realtime_session_seen_non_idle = False
     _cancel_hangup_timer()
     _cancel_reassert_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
+    _stop_realtime_session_monitor()
+    _stop_realtime_mic_uplink(use_adb=use_adb)
     with _lock:
         _in_call = False
         _device_speech_active = False
@@ -1396,6 +2060,7 @@ def hangup_to_standby(
         _last_turn_reply_text = ""
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
+    eff_restore_mico = bool(restore_mico_audio or was_realtime)
     hold_mute = keep_mute_for_phonebox
     if hold_mute is None:
         hold_mute = eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
@@ -1414,12 +2079,17 @@ def hangup_to_standby(
         _schedule_post_tts_unmute(POST_TTS_PHONEBOX_MUTE_COOLDOWN_SECONDS)
     else:
         _cancel_post_tts_unmute_timer()
-        if _mute_guard is not None or (use_adb and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
+        if _mute_guard is not None or (use_adb and (eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or eff_restore_mico)):
             _release_mute_guard("hangup_to_standby", force=True)
         if use_adb:
-            if _mute_guard is not None or eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_official_alarm_active():
+            if (
+                _mute_guard is not None
+                or eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+                or eff_restore_mico
+                or is_official_alarm_active()
+            ):
                 _device_local_restore("hangup_to_standby")
-            if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_official_alarm_active():
+            if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT or eff_restore_mico or is_official_alarm_active():
                 _allow_mico_play_audio("hangup_to_standby")
 
     # PhoneBox page return: jump back to PhoneBox home page (aligned with PhoneBox idle return).
@@ -1470,9 +2140,10 @@ def on_arbitration_won(
     ui_mode: str | None = None,
     wake_ack_mode: str | None = None,
 ) -> bool:
-    """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb."""
+    """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb (or hand off to Mode 3)."""
     global _last_won, _last_hangup_at, _in_call, _device_speech_active, _turn_complete, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
+    global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
     now = time.time()
     with _lock:
         if now - _last_won <= 1.2:
@@ -1492,6 +2163,9 @@ def on_arbitration_won(
         _turn_complete = True
         _last_text = ""
         _last_at = 0.0
+        _realtime_session_active = False
+        _realtime_session_epoch = -1
+        _realtime_session_seen_non_idle = False
         epoch = _wake_epoch
 
     _cancel_hangup_timer()
@@ -1500,6 +2174,8 @@ def on_arbitration_won(
     _cancel_no_asr_timer()
     _cancel_warm_timer()
     _cancel_reassert_timer()
+    _stop_realtime_session_monitor()
+    _stop_realtime_mic_uplink(use_adb=use_adb)
 
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
@@ -1509,7 +2185,9 @@ def on_arbitration_won(
         f"wake_ack={eff_wake_ack})"
     )
 
+    wake_ack_policy_applied = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
+        wake_ack_policy_applied = True
         if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
             _engage_official_mute("arb_won", use_adb=use_adb)
         else:
@@ -1530,7 +2208,7 @@ def on_arbitration_won(
     # Switch orb page FIRST (API ~tens of ms once minDwell=0). Wakeup/keyguard
     # each cost ~1s+ over adb and used to delay goto enough that users saw the
     # PhoneBox countdown banner and tapped 「立即切换」manually.
-    show_orb(
+    orb_snap = show_orb(
         use_adb=use_adb,
         api_base=api_base,
         asr_mode=eff_mode,
@@ -1538,7 +2216,20 @@ def on_arbitration_won(
         ui_mode=eff_ui,
     )
 
-    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
+    if is_realtime_handoff_enabled(orb_snapshot=orb_snap, api_base=api_base):
+        if use_adb and not wake_ack_policy_applied:
+            if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
+                _engage_official_mute("realtime_arb_won", use_adb=use_adb)
+            else:
+                _schedule_wake_ack_mute(WAKE_ACK_GRACE_SECONDS, epoch=epoch, use_adb=use_adb)
+        start_realtime_handoff_session(
+            epoch=epoch,
+            api_base=api_base,
+            use_adb=use_adb,
+            ui_mode=eff_ui,
+            asr_mode=eff_mode,
+        )
+    elif eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
         _schedule_no_asr_hangup(
             WAKE_NO_ASR_TIMEOUT_SECONDS,
             epoch=epoch,
@@ -1601,6 +2292,19 @@ def handle_wake_speech_event(
     """Mirror Lx04WakeSpeech logcat lines and manage orb hangup safely around active speech."""
     global _device_speech_active
     log(f"device speech: {ws_msg}")
+
+    if is_realtime_session_active():
+        if any(marker in ws_msg for marker in _ACTIVE_SPEECH_MARKERS):
+            with _lock:
+                _device_speech_active = True
+            return "realtime_active"
+        if any(marker in ws_msg for marker in _TTS_DONE_MARKERS) or "stopPlaybackOnly()" in ws_msg or "stop() sessionSeq=" in ws_msg:
+            with _lock:
+                _device_speech_active = False
+            return "realtime_playback_done"
+        if "realtime_mic" in ws_msg:
+            return "realtime_mic"
+        return "realtime_info"
 
     if any(marker in ws_msg for marker in _ACTIVE_SPEECH_MARKERS):
         with _lock:
@@ -1972,6 +2676,9 @@ def handle_query(
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     text = text.strip().strip('"')
     if not text:
+        return None
+    if not bypass_dedup and is_realtime_session_active():
+        log(f"handle_query skipped while Mode 3 realtime session active ({asr_source}): {text}")
         return None
 
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
@@ -2531,7 +3238,7 @@ def process_logcat_line(
         if ARB_WON.search(line):
             on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
-        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT and (
+        if (asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_realtime_session_active()) and (
             NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
         ):
             if is_official_alarm_active():
@@ -2611,6 +3318,13 @@ def process_logcat_line(
         asr_ev = extract_asr_event(line)
         if asr_ev:
             src_tag, text = asr_ev
+            if is_realtime_session_active():
+                _cancel_wake_ack_mute_timer()
+                if use_adb and not is_official_alarm_active():
+                    _ignore_mico_play_audio(f"realtime_asr_suppress:{src_tag}")
+                    _suppress_phonebox_audio()
+                log(f"ignored official ASR ({src_tag}) while Mode 3 realtime session active: {text}")
+                return "asr_ignored_realtime_active"
             in_wake_window = (time.time() - _last_won < 60.0) or _in_call
             if in_wake_window or not require_arb_won:
                 def _run_q() -> None:
@@ -2792,6 +3506,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             log(f"bridge_start_clean unmute failed: {exc}")
     prewarm_orb(asr_mode=asr_mode, ui_mode=ui_mode)
+    sync_realtime_handoff_config(api_base=API)
     try:
         adb("logcat", "-c")
         log("logcat cleared (avoid replaying buffered Speak/ScrollText/ASR)")
@@ -2829,9 +3544,21 @@ def main(argv: list[str] | None = None) -> int:
         _cancel_wake_ack_mute_timer()
         _cancel_no_asr_timer()
         _cancel_warm_timer()
+        was_rt = is_realtime_session_active()
+        _stop_realtime_session_monitor()
+        _stop_realtime_mic_uplink(use_adb=True)
+        if was_rt:
+            try:
+                api_json("/api/realtime/session/stop", {}, api_base=API, timeout=3.0)
+            except Exception:
+                pass
+            _stop_tts_via_service()
+            with _lock:
+                _realtime_session_active = False
+                _realtime_session_epoch = -1
         if _mute_guard is not None:
             _release_mute_guard("bridge_exit", force=True)
-        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or was_rt:
             _device_local_restore("bridge_exit")
             _allow_mico_play_audio("bridge_exit")
         proc.kill()

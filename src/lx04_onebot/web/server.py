@@ -624,10 +624,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 idle_sec = body.get("idle_timeout_seconds")
                 think_sec = body.get("thinking_delay_seconds")
                 play_host = body.get("play_on_host_speaker")
+                device_handoff = bool(body.get("device_handoff", False))
+                playback_sink_mode = body.get("playback_sink")
+                device_serial = body.get("device_serial")
+                service_origin = body.get("service_origin")
+                close_on_idle = body.get("close_on_idle_timeout")
                 res = rt.start_realtime_host_session(
                     idle_timeout_seconds=float(idle_sec) if isinstance(idle_sec, (int, float)) else None,
                     thinking_delay_seconds=float(think_sec) if isinstance(think_sec, (int, float)) else None,
                     play_on_host_speaker=play_host if isinstance(play_host, bool) else None,
+                    device_handoff=device_handoff,
+                    playback_sink_mode=playback_sink_mode if isinstance(playback_sink_mode, str) else None,
+                    device_serial=device_serial if isinstance(device_serial, str) else None,
+                    service_origin=service_origin if isinstance(service_origin, str) else None,
+                    close_on_idle_timeout=close_on_idle if isinstance(close_on_idle, bool) else None,
+                    request_host=self.headers.get("Host"),
                 )
                 self._send_json(HTTPStatus.OK, res)
                 return

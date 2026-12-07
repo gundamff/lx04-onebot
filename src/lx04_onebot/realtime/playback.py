@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -10,8 +13,65 @@ import wave
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from lx04_onebot.realtime.base import RealtimeAudioChunk
+
+logger = logging.getLogger(__name__)
+
+KIOSK_KEEPALIVE_COMPONENT = "io.github.gundamff.lx04onebot/.KioskKeepAliveService"
+ACTION_PLAY_TTS = "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS"
+ACTION_STOP_TTS = "io.github.gundamff.lx04onebot.ACTION_STOP_TTS"
+_SAFE_AUDIO_URL_RE = re.compile(r"^[A-Za-z0-9_./:?&=%-]+$")
+_SAFE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
+
+
+def build_speaker_alarm_play_adb_args(
+    audio_url: str,
+    *,
+    service_origin: str = "",
+) -> list[str]:
+    """Build ADB args to play a host WAV URL on LX04 STREAM_ALARM via KioskKeepAliveService."""
+    cleaned = (audio_url or "").strip()
+    if not cleaned or not _SAFE_AUDIO_URL_RE.match(cleaned):
+        raise ValueError(f"Unsafe or empty speaker audio_url: {audio_url!r}")
+    args: list[str] = [
+        "shell",
+        "am",
+        "start-foreground-service",
+        "-a",
+        ACTION_PLAY_TTS,
+        "-n",
+        KIOSK_KEEPALIVE_COMPONENT,
+        "--es",
+        "tts_audio_url",
+        cleaned,
+        "--es",
+        "asr_mode",
+        "official_intercept",
+        "--ez",
+        "skip_wake_speech",
+        "true",
+    ]
+    origin = (service_origin or "").strip().rstrip("/")
+    if origin:
+        if not _SAFE_ORIGIN_RE.match(origin):
+            raise ValueError(f"Unsafe speaker service_origin: {service_origin!r}")
+        args.extend(["--es", "start_url", origin])
+    return args
+
+
+def build_speaker_alarm_stop_adb_args() -> list[str]:
+    """Build ADB args to synchronously halt LX04 STREAM_ALARM playback via KioskKeepAliveService."""
+    return [
+        "shell",
+        "am",
+        "start-foreground-service",
+        "-a",
+        ACTION_STOP_TTS,
+        "-n",
+        KIOSK_KEEPALIVE_COMPONENT,
+    ]
 
 
 class RealtimePlaybackSink(ABC):
@@ -243,3 +303,195 @@ class WavOrbRealtimePlaybackSink(RealtimePlaybackSink):
             self._playing = False
             self.stop_count += 1
         self._purge_local_sound()
+
+
+class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
+    """Mode 3 downlink playback sink targeting the LX04 speaker via Android STREAM_ALARM.
+
+    Packages PCM16 audio bursts into WAV files under ``audio_cache`` (exposed via ``/api/audio/``)
+    and triggers on-device playback via the same ``KioskKeepAliveService`` ``ACTION_PLAY_TTS``
+    (``STREAM_ALARM``) service path used by turn-based Path B TTS. ``stop()`` synchronously clears
+    any buffered PCM and triggers ``ACTION_STOP_TTS`` (or an injected ``stop_hook``) for barge-in.
+    """
+
+    def __init__(
+        self,
+        *,
+        output_dir: str | Path = "audio_cache",
+        on_audio_ready: Callable[[str, int], None] | None = None,
+        play_hook: Callable[[str, int], None] | None = None,
+        stop_hook: Callable[[], None] | None = None,
+        service_origin: str = "",
+        adb_path: str = "adb",
+        device_serial: str | None = None,
+        adb_runner: Callable[..., Any] | None = None,
+        adb_timeout_seconds: float = 5.0,
+        auto_flush_ms: int = 0,
+    ) -> None:
+        self._output_dir = Path(output_dir)
+        self._on_audio_ready = on_audio_ready
+        self._play_hook = play_hook
+        self._stop_hook = stop_hook
+        self._service_origin = (service_origin or "").strip().rstrip("/")
+        self._adb_path = (adb_path or "adb").strip() or "adb"
+        self._device_serial = (device_serial or "").strip() or None
+        self._adb_runner = adb_runner
+        self._adb_timeout_seconds = max(0.5, float(adb_timeout_seconds))
+        self._auto_flush_ms = max(0, int(auto_flush_ms))
+
+        self._lock = threading.RLock()
+        self._buffer = bytearray()
+        self._sample_rate_hz: int = 24000
+        self._channels: int = 1
+        self._playing: bool = False
+        self._device_playing_until: float = 0.0
+        self._generation: int = 0
+
+        self.last_wav_path: Path | None = None
+        self.last_audio_url: str | None = None
+        self.written_files: list[Path] = []
+        self.played_urls: list[tuple[str, int]] = []
+        self.flush_count: int = 0
+        self.stop_count: int = 0
+        self.total_bytes: int = 0
+
+    @property
+    def is_playing(self) -> bool:
+        with self._lock:
+            return bool(self._playing or time.monotonic() < self._device_playing_until)
+
+    def _buffer_duration_ms_locked(self) -> int:
+        bps = max(1, self._sample_rate_hz * max(1, self._channels) * 2)
+        return int(len(self._buffer) * 1000 / bps)
+
+    def _run_adb(self, args: list[str]) -> Any:
+        if self._adb_runner is not None:
+            return self._adb_runner(*args)
+        cmd = [self._adb_path]
+        if self._device_serial:
+            cmd.extend(["-s", self._device_serial])
+        cmd.extend(args)
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self._adb_timeout_seconds,
+        )
+
+    def _dispatch_play(self, audio_url: str, duration_ms: int) -> None:
+        try:
+            if self._play_hook is not None:
+                self._play_hook(audio_url, duration_ms)
+                return
+            adb_args = build_speaker_alarm_play_adb_args(
+                audio_url,
+                service_origin=self._service_origin,
+            )
+            self._run_adb(adb_args)
+        except Exception as exc:
+            logger.warning("SpeakerAlarmRealtimePlaybackSink play failed (%s): %s", audio_url, exc)
+
+    def _dispatch_stop(self) -> None:
+        try:
+            if self._stop_hook is not None:
+                self._stop_hook()
+                return
+            adb_args = build_speaker_alarm_stop_adb_args()
+            self._run_adb(adb_args)
+        except Exception as exc:
+            logger.warning("SpeakerAlarmRealtimePlaybackSink stop failed: %s", exc)
+
+    def play_pcm(self, chunk: RealtimeAudioChunk) -> None:
+        if not chunk.data:
+            return
+        should_flush = False
+        pending_format_flush: tuple[Path, str, int, int] | None = None
+        with self._lock:
+            rate = int(chunk.sample_rate_hz or 24000)
+            channels = max(1, int(chunk.channels or 1))
+            if self._buffer and (rate != self._sample_rate_hz or channels != self._channels):
+                pending_format_flush = self._write_buffer_to_wav_locked(keep_playing=True)
+            self._sample_rate_hz = rate
+            self._channels = channels
+            self._buffer.extend(chunk.data)
+            self.total_bytes += len(chunk.data)
+            self._playing = True
+            if self._auto_flush_ms > 0 and self._buffer_duration_ms_locked() >= self._auto_flush_ms:
+                should_flush = True
+        if pending_format_flush is not None:
+            self._emit_flushed(pending_format_flush)
+        if should_flush:
+            self.flush(keep_playing=True)
+
+    def _write_buffer_to_wav_locked(
+        self,
+        *,
+        keep_playing: bool = False,
+    ) -> tuple[Path, str, int, int] | None:
+        if not self._buffer:
+            if not keep_playing:
+                self._playing = False
+            return None
+        pcm = bytes(self._buffer)
+        rate = self._sample_rate_hz
+        channels = self._channels
+        gen = self._generation
+        self._buffer.clear()
+        if not keep_playing:
+            self._playing = False
+
+        bps = max(1, rate * max(1, channels) * 2)
+        duration_ms = max(1, int(len(pcm) * 1000 / bps))
+        self._output_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"realtime_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.wav"
+        wav_path = self._output_dir / fname
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(rate)
+            wf.writeframes(pcm)
+
+        audio_url = f"/api/audio/{fname}"
+        self.last_wav_path = wav_path
+        self.last_audio_url = audio_url
+        self.written_files.append(wav_path)
+        self.flush_count += 1
+        return wav_path, audio_url, duration_ms, gen
+
+    def _emit_flushed(self, flushed: tuple[Path, str, int, int]) -> None:
+        _wav_path, audio_url, duration_ms, gen = flushed
+        with self._lock:
+            if gen != self._generation:
+                return
+            self._device_playing_until = max(
+                self._device_playing_until,
+                time.monotonic() + (duration_ms / 1000.0),
+            )
+            self.played_urls.append((audio_url, duration_ms))
+        if self._on_audio_ready is not None:
+            try:
+                self._on_audio_ready(audio_url, duration_ms)
+            except Exception:
+                pass
+        with self._lock:
+            if gen != self._generation:
+                return
+        self._dispatch_play(audio_url, duration_ms)
+
+    def flush(self, *, keep_playing: bool = False) -> None:
+        with self._lock:
+            flushed = self._write_buffer_to_wav_locked(keep_playing=keep_playing)
+        if flushed is None:
+            return
+        self._emit_flushed(flushed)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._buffer.clear()
+            self._playing = False
+            self._device_playing_until = 0.0
+            self.stop_count += 1
+        self._dispatch_stop()

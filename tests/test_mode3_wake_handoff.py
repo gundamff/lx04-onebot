@@ -1,0 +1,705 @@
+"""Offline unit & local-HTTP tests for Mode 3 XiaoAi wake -> realtime mic/speaker handoff.
+
+No real LX04 hardware and no live cloud API keys are used:
+- Host realtime sessions run against ``local_loopback``.
+- ADB, PhoneBox, and audio mute guard calls are mocked cleanly.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lx04_onebot.config import load_config
+from lx04_onebot.phonebox import DEFAULT_ORB_PAGE_ID
+from lx04_onebot.realtime import (
+    ACTION_PLAY_TTS,
+    ACTION_STOP_TTS,
+    KIOSK_KEEPALIVE_COMPONENT,
+    RealtimeAudioChunk,
+    SpeakerAlarmRealtimePlaybackSink,
+    build_speaker_alarm_play_adb_args,
+    build_speaker_alarm_stop_adb_args,
+)
+from lx04_onebot.web import PreviewRuntime, create_web_server
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+APK_JAVA_DIR = (
+    REPO_ROOT
+    / "device"
+    / "android-webview-kiosk"
+    / "app"
+    / "src"
+    / "main"
+    / "java"
+    / "io"
+    / "github"
+    / "gundamff"
+    / "lx04onebot"
+)
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import device_wake_bridge  # noqa: E402
+import lx04_audio_mute  # noqa: E402
+
+
+def _cp(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args=["adb"], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _http_json(
+    url: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    method: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json; charset=utf-8"} if data is not None else {}
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers=headers,
+        method=method or ("POST" if data is not None else "GET"),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def _make_runtime(
+    tmp_path: Path,
+    *,
+    mode: str = "realtime_voice",
+    provider: str = "local_loopback",
+    handoff_after_xiaoai_wake: bool = True,
+) -> PreviewRuntime:
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=tmp_path / "config.local.toml",
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+        asr_debug_dir=tmp_path / "asr_debug",
+    )
+    cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
+    runtime.config = replace(
+        cfg,
+        conversation=replace(cfg.conversation, mode=mode),
+        realtime=replace(
+            cfg.realtime,
+            provider=provider,
+            endpoint_url="loopback://local",
+            handoff_after_xiaoai_wake=handoff_after_xiaoai_wake,
+        ),
+        onebot=replace(cfg.onebot, mode="mock"),
+        tts=replace(
+            cfg.tts,
+            output_dir=str(tmp_path / "audio_cache"),
+            play_audio=False,
+            provider="wav_fallback",
+        ),
+    )
+    return runtime
+
+
+class _StubMuteGuard:
+    def __init__(self) -> None:
+        self._active = False
+        self.events: list[str] = []
+
+    def acquire(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+        return self.acquire_fast(reason=reason)
+
+    def acquire_fast(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+        self._active = True
+        self.events.append(f"acquire_fast:{reason}")
+        return lx04_audio_mute.MuteAcquireResult(
+            ok=True,
+            backend_used="master_mute",
+            muted_by_us=True,
+            was_already_muted=False,
+            snapshot=lx04_audio_mute.AudioMuteSnapshot(master_mute=False, raw_ok=True),
+        )
+
+    def bump_watchdog(self, *, reason: str = "") -> None:
+        self.events.append(f"bump:{reason}")
+
+    def release(self, *, reason: str = "", force: bool = False) -> bool:
+        self._active = False
+        self.events.append(f"release:{reason}:force={force}")
+        return True
+
+    def ensure_unmuted(self, *, reason: str = "", settle_seconds: float = 0.0) -> bool:
+        self._active = False
+        self.events.append(f"ensure_unmuted:{reason}")
+        return True
+
+
+def _reset_bridge() -> None:
+    device_wake_bridge._cancel_hangup_timer()
+    device_wake_bridge._cancel_reassert_timer()
+    device_wake_bridge._cancel_post_tts_unmute_timer()
+    device_wake_bridge._cancel_wake_ack_mute_timer()
+    device_wake_bridge._cancel_no_asr_timer()
+    device_wake_bridge._cancel_warm_timer()
+    device_wake_bridge.reset_realtime_handoff_state(clear_cached_mode=True)
+    device_wake_bridge.set_realtime_mic_uplink_factory(None)
+    device_wake_bridge.clear_official_alarm_state()
+    device_wake_bridge._last_won = 0.0
+    device_wake_bridge._last_hangup_at = 0.0
+    device_wake_bridge._in_call = False
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._turn_complete = True
+    device_wake_bridge._last_text = ""
+    device_wake_bridge._last_at = 0.0
+    device_wake_bridge._last_text_epoch = -1
+    device_wake_bridge._asr_received_epoch = -1
+    device_wake_bridge._query_in_flight_text = ""
+    device_wake_bridge._last_scroll_suppress_at = 0.0
+    device_wake_bridge._set_phonebox_current_page(None)
+
+
+def _wait_until(predicate: Any, *, timeout: float = 3.0, step: float = 0.02) -> None:
+    deadline = time.time() + timeout
+    while not predicate():
+        if time.time() >= deadline:
+            raise AssertionError("Timed out waiting for condition in Mode 3 handoff test")
+        time.sleep(step)
+
+
+# ---------------------------------------------------------------------------
+# 1. Mode 3 realtime_voice + handoff enabled -> starts session, blocks OneBot ASR
+# ---------------------------------------------------------------------------
+
+
+def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wake in realtime_voice + handoff_after_xiaoai_wake starts RealtimeHostSession and skips handle_query/OneBot."""
+    _reset_bridge()
+    runtime = _make_runtime(
+        tmp_path,
+        mode="realtime_voice",
+        provider="local_loopback",
+        handoff_after_xiaoai_wake=True,
+    )
+    host_adb_calls: list[tuple[str, ...]] = []
+    runtime.set_realtime_speaker_hooks(
+        adb_runner=lambda *args: host_adb_calls.append(args) or _cp()
+    )
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    _, port = server.server_address
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    bridge_adb_calls: list[str] = []
+    pb_gotos: list[str] = []
+    pb_pushes: list[dict[str, Any]] = []
+    handle_query_calls: list[str] = []
+    mute_guard = _StubMuteGuard()
+
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-01")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: bridge_adb_calls.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: mute_guard)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda page, countdown=0: pb_gotos.append(page) or True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: pb_pushes.append({"args": a, **kw}))
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda snap, **kw: pb_pushes.append(dict(snap or {})))
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_ACK_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(device_wake_bridge, "REALTIME_STATUS_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(device_wake_bridge, "_active_wake_ack_mode", device_wake_bridge.WAKE_ACK_MODE_ALLOW_SHORT)
+
+    orig_handle_query = device_wake_bridge.handle_query
+
+    def _spy_handle_query(text: str, **kwargs: Any) -> dict[str, Any] | None:
+        handle_query_calls.append(text)
+        return orig_handle_query(text, **kwargs)
+
+    monkeypatch.setattr(device_wake_bridge, "handle_query", _spy_handle_query)
+
+    try:
+        # 1. XiaoAi arbitration WON triggers PhoneBox goto + realtime session start + mic uplink start
+        device_wake_bridge.process_logcat_line(
+            "12-07 20:00:00.100  1000  1001 I MICO.wake: from(1) = MDSPPECH WAKEUP_NORMAL",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+
+        assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
+        assert device_wake_bridge.is_realtime_session_active() is True
+        assert device_wake_bridge._no_asr_timer is None  # Path B 16s no-ASR timer must NOT run in Mode 3
+        assert any(device_wake_bridge.ACTION_START_REALTIME_MIC in cmd for cmd in bridge_adb_calls)
+
+        code, status = _http_json(f"{base}/api/realtime/session/status")
+        assert code == 200
+        assert status["running"] is True
+        assert status["mode_active"] is True
+        assert status["handoff_after_xiaoai_wake"] is True
+        assert status["handoff_enabled"] is True
+        assert status["device_handoff"] is True
+        assert status["playback_sink"] == "speaker_alarm"
+        assert status["provider"] == "local_loopback"
+
+        _wait_until(lambda: _http_json(f"{base}/api/orb")[1]["orb_state"] == "listening")
+
+        # 2. Subsequent official ASR final MUST NOT call handle_query / OneBot while realtime session is active
+        res_asr = device_wake_bridge.process_logcat_line(
+            "12-07 20:00:01.200  1000  1003 I MICO.speech: MSG_ASR_FINAL_RESULT: 今天北京天气怎么样",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+        assert res_asr == "asr_ignored_realtime_active"
+        assert handle_query_calls == []
+        assert any("PLAY_AUDIO ignore" in cmd for cmd in bridge_adb_calls)
+
+        # Direct non-bypass handle_query is also guarded while Mode 3 session is active
+        assert orig_handle_query("直接调用测试", use_adb=False, api_base=base) is None
+
+        # 3. Single chunk tts_play completed + /api/orb/tts-done MUST NOT force orb idle or hang up Mode 3
+        ws_done = device_wake_bridge.process_logcat_line(
+            "12-07 20:00:02.000  1000  1004 I Lx04WakeSpeech: tts_play completed url=http://127.0.0.1/api/audio/realtime_1.wav",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+        assert ws_done == "realtime_playback_done"
+        assert device_wake_bridge._hangup_timer is None
+        assert device_wake_bridge.is_realtime_session_active() is True
+
+        code_td, orb_td = _http_json(f"{base}/api/orb/tts-done", {"reason": "tts_completed"})
+        assert code_td == 200
+        assert orb_td["orb_state"] != "idle"
+
+        # 4. Realtime downlink turn through local_loopback triggers SpeakerAlarmRealtimePlaybackSink via ADB!
+        code_txt, _ = _http_json(
+            f"{base}/api/realtime/session/text",
+            {"text": "实时语音测试", "emit_audio": True},
+        )
+        assert code_txt == 200
+        _wait_until(lambda: any(ACTION_PLAY_TTS in " ".join(c) for c in host_adb_calls))
+        play_cmd = next(" ".join(c) for c in host_adb_calls if ACTION_PLAY_TTS in " ".join(c))
+        assert KIOSK_KEEPALIVE_COMPONENT in play_cmd
+        assert "/api/audio/realtime_" in play_cmd
+
+        # 5. Barge-in interrupt synchronously calls ACTION_STOP_TTS on KioskKeepAliveService
+        code_int, _ = _http_json(f"{base}/api/realtime/session/interrupt", {})
+        assert code_int == 200
+        assert any(ACTION_STOP_TTS in " ".join(c) for c in host_adb_calls)
+    finally:
+        _reset_bridge()
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=3)
+        runtime.close()
+
+
+def test_bridge_frame_stream_mic_uplink_feeds_host_realtime_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bridge-owned FrameStreamRealtimeMicUplink pulls PCM16 frames and posts them to POST /api/realtime/mic."""
+    _reset_bridge()
+    runtime = _make_runtime(
+        tmp_path,
+        mode="realtime_voice",
+        provider="local_loopback",
+        handoff_after_xiaoai_wake=True,
+    )
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    _, port = server.server_address
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    created_uplinks: list[device_wake_bridge.FrameStreamRealtimeMicUplink] = []
+    chunks = [b"\x01\x02" * 640, b"\x03\x04" * 640]  # 2 x 1280B = 4 x 640B (20ms) frames
+
+    def _factory() -> device_wake_bridge.FrameStreamRealtimeMicUplink:
+        u = device_wake_bridge.FrameStreamRealtimeMicUplink(lambda: iter(chunks), sample_rate_hz=16000)
+        created_uplinks.append(u)
+        return u
+
+    device_wake_bridge.set_realtime_mic_uplink_factory(_factory)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda *a, **kw: True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "REALTIME_STATUS_POLL_INTERVAL_SECONDS", 0.05)
+
+    try:
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base=base,
+            use_adb=False,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        assert len(created_uplinks) == 1
+        created_uplinks[0].wait(timeout=2.0)
+
+        assert created_uplinks[0].frames_posted == 2
+        assert created_uplinks[0].bytes_posted == 2560
+        _, st = _http_json(f"{base}/api/realtime/session/status")
+        assert st["mic_frames_sent"] == 4
+        assert st["mic_bytes_sent"] == 2560
+    finally:
+        _reset_bridge()
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=3)
+        runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# 2. Regression: mode=onebot or handoff_after_xiaoai_wake=False keeps turn path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mode", "handoff_flag"),
+    [
+        ("onebot", True),
+        ("realtime_voice", False),
+    ],
+)
+def test_turn_path_regression_when_onebot_or_handoff_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    handoff_flag: bool,
+) -> None:
+    """When mode is onebot OR handoff_after_xiaoai_wake is False, wake does NOT start realtime handoff."""
+    _reset_bridge()
+    runtime = _make_runtime(
+        tmp_path,
+        mode=mode,
+        provider="local_loopback",
+        handoff_after_xiaoai_wake=handoff_flag,
+    )
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    _, port = server.server_address
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    adb_cmds: list[str] = []
+    pb_gotos: list[str] = []
+    dispatched_texts: list[str] = []
+    mute_guard = _StubMuteGuard()
+
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: mute_guard)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda page, countdown=0: pb_gotos.append(page) or True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_NO_ASR_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_ACK_GRACE_SECONDS", 5.0)
+
+    orig_handle_query = device_wake_bridge.handle_query
+
+    def _spy_query(text: str, **kwargs: Any) -> dict[str, Any] | None:
+        dispatched_texts.append(text)
+        if mode == "onebot":
+            kwargs["schedule_hangup"] = False
+            return orig_handle_query(text, **kwargs)
+        return {"handled": True, "user_text": text, "reply_text": "stub"}
+
+    monkeypatch.setattr(device_wake_bridge, "handle_query", _spy_query)
+
+    try:
+        device_wake_bridge.process_logcat_line(
+            "12-07 20:05:00.100  1000  1001 I MICO.wake: from(1) = MDSPPECH WAKEUP_NORMAL",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+
+        assert device_wake_bridge.is_realtime_session_active() is False
+        assert not any(device_wake_bridge.ACTION_START_REALTIME_MIC in c for c in adb_cmds)
+
+        _, st = _http_json(f"{base}/api/realtime/session/status")
+        assert st["running"] is False
+        assert st["handoff_enabled"] is False
+
+        # Subsequent ASR final still flows to handle_query (turn path untouched!)
+        res_asr = device_wake_bridge.process_logcat_line(
+            "12-07 20:05:01.200  1000  1003 I MICO.speech: MSG_ASR_FINAL_RESULT: 现在几点了",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+        assert res_asr == "asr_dispatched"
+        assert dispatched_texts == ["现在几点了"]
+        if mode == "onebot":
+            assert any(ACTION_PLAY_TTS in c for c in adb_cmds)
+    finally:
+        _reset_bridge()
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=3)
+        runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# 3. SpeakerAlarmRealtimePlaybackSink: WAV packaging, play hook, synchronous stop
+# ---------------------------------------------------------------------------
+
+
+def test_speaker_alarm_playback_sink_wav_play_and_sync_stop(tmp_path: Path) -> None:
+    """SpeakerAlarmRealtimePlaybackSink writes WAV, triggers STREAM_ALARM service play, and stops synchronously."""
+    adb_invocations: list[tuple[str, ...]] = []
+    ready_callbacks: list[tuple[str, int]] = []
+
+    sink = SpeakerAlarmRealtimePlaybackSink(
+        output_dir=tmp_path / "audio_cache",
+        on_audio_ready=lambda url, dur: ready_callbacks.append((url, dur)),
+        service_origin="http://192.168.31.10:8875",
+        adb_runner=lambda *args: adb_invocations.append(args) or _cp(),
+    )
+
+    assert sink.is_playing is False
+    pcm_100ms = b"\x00\x12" * 2400  # 100ms @ 24kHz mono PCM16
+    sink.play_pcm(RealtimeAudioChunk(data=pcm_100ms, sample_rate_hz=24000, channels=1, codec="pcm16"))
+    assert sink.is_playing is True
+    assert sink.written_files == []
+
+    sink.flush()
+    assert len(sink.written_files) == 1
+    assert sink.last_wav_path is not None and sink.last_wav_path.is_file()
+    assert sink.last_wav_path.read_bytes()[:4] == b"RIFF"
+    assert len(ready_callbacks) == 1
+    audio_url, dur_ms = ready_callbacks[0]
+    assert audio_url.startswith("/api/audio/realtime_") and audio_url.endswith(".wav")
+    assert dur_ms == 100
+
+    assert len(adb_invocations) == 1
+    play_args = list(adb_invocations[0])
+    assert play_args == build_speaker_alarm_play_adb_args(
+        audio_url,
+        service_origin="http://192.168.31.10:8875",
+    )
+    assert ACTION_PLAY_TTS in play_args
+    assert KIOSK_KEEPALIVE_COMPONENT in play_args
+
+    # Barge-in stop() must synchronously cancel playback and emit ACTION_STOP_TTS
+    sink.stop()
+    assert sink.is_playing is False
+    assert sink.stop_count == 1
+    assert len(adb_invocations) == 2
+    assert list(adb_invocations[1]) == build_speaker_alarm_stop_adb_args()
+    assert ACTION_STOP_TTS in adb_invocations[1]
+
+    # Buffered PCM discarded on stop(): subsequent flush() produces no WAV and no play call
+    sink.play_pcm(RealtimeAudioChunk(data=pcm_100ms, sample_rate_hz=24000, channels=1, codec="pcm16"))
+    assert sink.is_playing is True
+    sink.stop()
+    assert sink.is_playing is False
+    sink.flush()
+    assert len(sink.written_files) == 1
+    assert len(ready_callbacks) == 1
+    assert len(adb_invocations) == 3  # only the second stop()
+
+
+def test_runtime_start_realtime_prefers_speaker_sink_for_device_handoff_and_falls_back_to_wav_orb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """start_realtime_host_session uses SpeakerAlarm sink for device handoff and WavOrb for headless/PC."""
+    monkeypatch.delenv("LX04_SERIAL", raising=False)
+    runtime = _make_runtime(tmp_path, mode="realtime_voice", provider="local_loopback")
+    try:
+        # 1. Headless/PC default -> WavOrbRealtimePlaybackSink
+        st_pc = runtime.start_realtime_host_session()
+        assert st_pc["running"] is True
+        assert st_pc["device_handoff"] is False
+        assert st_pc["playback_sink"] == "wav_orb"
+        runtime.stop_realtime_host_session()
+
+        # 2. Device handoff without serial/hooks in auto mode -> safe fallback to wav_orb
+        st_headless_handoff = runtime.start_realtime_host_session(device_handoff=True)
+        assert st_headless_handoff["device_handoff"] is True
+        assert st_headless_handoff["playback_sink"] == "wav_orb"
+        runtime.stop_realtime_host_session()
+
+        # 3. Device handoff with speaker play/stop hooks -> prefers speaker_alarm sink
+        played: list[tuple[str, int]] = []
+        stopped: list[str] = []
+        runtime.set_realtime_speaker_hooks(
+            play_hook=lambda url, dur: played.append((url, dur)),
+            stop_hook=lambda: stopped.append("stop"),
+        )
+        st_dev = runtime.start_realtime_host_session(device_handoff=True)
+        assert st_dev["device_handoff"] is True
+        assert st_dev["playback_sink"] == "speaker_alarm"
+
+        runtime.submit_realtime_host_text("音箱喇叭下行测试", emit_audio=True)
+        _wait_until(lambda: len(played) == 1)
+        assert played[0][0].startswith("/api/audio/realtime_")
+        assert played[0][1] > 0
+
+        runtime.interrupt_realtime_host_session()
+        assert len(stopped) >= 1
+    finally:
+        runtime.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. Session stop & idle timeout -> standby cleanup hook + clean next wake
+# ---------------------------------------------------------------------------
+
+
+def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow_next_wake(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both explicit session stop and idle timeout restore standby (unmute, PLAY_AUDIO allow, PhoneBox home) and clear active flag."""
+    _reset_bridge()
+    runtime = _make_runtime(
+        tmp_path,
+        mode="realtime_voice",
+        provider="local_loopback",
+        handoff_after_xiaoai_wake=True,
+    )
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    _, port = server.server_address
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+
+    adb_cmds: list[str] = []
+    pb_gotos: list[str] = []
+    mute_guard = _StubMuteGuard()
+    standby_calls: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-02")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: mute_guard)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda page, countdown=0: pb_gotos.append(page) or True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_schedule_ensure_process_warm", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "REALTIME_STATUS_POLL_INTERVAL_SECONDS", 0.03)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_ACK_GRACE_SECONDS", 5.0)
+    runtime.set_realtime_speaker_hooks(adb_runner=lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+
+    orig_hangup = device_wake_bridge.hangup_to_standby
+
+    def _spy_hangup(**kwargs: Any) -> bool:
+        standby_calls.append(dict(kwargs))
+        return orig_hangup(**kwargs)
+
+    monkeypatch.setattr(device_wake_bridge, "hangup_to_standby", _spy_hangup)
+
+    try:
+        # Part A: Explicit session stop -> bridge monitor triggers standby cleanup
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base=base,
+            use_adb=True,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        assert device_wake_bridge.is_realtime_session_active() is True
+        _wait_until(lambda: _http_json(f"{base}/api/realtime/session/status")[1]["ready"] is True)
+
+        code_stop, st_stop = _http_json(f"{base}/api/realtime/session/stop", {})
+        assert code_stop == 200
+        assert st_stop["running"] is False
+
+        _wait_until(lambda: len(standby_calls) == 1)
+        assert device_wake_bridge.is_realtime_session_active() is False
+        assert pb_gotos[-1] == "home"
+        assert any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in c for c in adb_cmds)
+        assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
+        assert any("ACTION_AUDIO_RESTORE" in c for c in adb_cmds)
+        assert any(ev.startswith("release:hangup_to_standby") for ev in mute_guard.events)
+
+        # Part B: Next wake after standby starts fresh, then host idle timeout triggers standby cleanup too!
+        device_wake_bridge._last_won = 0.0
+        pb_gotos.clear()
+        adb_cmds.clear()
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base=base,
+            use_adb=True,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        assert device_wake_bridge.is_realtime_session_active() is True
+        assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
+
+        # Restart host session with a short idle timeout (simulating idle expiry with close_on_idle_timeout=True)
+        code_re, _ = _http_json(
+            f"{base}/api/realtime/session/start",
+            {
+                "device_handoff": True,
+                "close_on_idle_timeout": True,
+                "idle_timeout_seconds": 0.12,
+                "playback_sink": "wav_orb",
+            },
+        )
+        assert code_re == 200
+
+        _wait_until(lambda: len(standby_calls) == 2, timeout=3.0)
+        assert device_wake_bridge.is_realtime_session_active() is False
+        assert pb_gotos[-1] == "home"
+        assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
+    finally:
+        _reset_bridge()
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=3)
+        runtime.close()
+
+
+def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
+    """Verify Android kiosk service wires ACTION_STOP_TTS and continuous /api/realtime/mic without changing DEFAULT_ORB_PAGE_ID."""
+    assert DEFAULT_ORB_PAGE_ID == "laoai-orb"
+
+    keepalive_src = (APK_JAVA_DIR / "KioskKeepAliveService.java").read_text(encoding="utf-8")
+    helper_src = (APK_JAVA_DIR / "WakeSpeechHelper.java").read_text(encoding="utf-8")
+
+    assert 'ACTION_STOP_TTS = "io.github.gundamff.lx04onebot.ACTION_STOP_TTS"' in keepalive_src
+    assert 'ACTION_START_REALTIME_MIC' in keepalive_src
+    assert 'ACTION_STOP_REALTIME_MIC' in keepalive_src
+    assert "WakeSpeechHelper.stopPlaybackOnly(this);" in keepalive_src
+    assert "WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);" in keepalive_src
+    assert "WakeSpeechHelper.stopRealtimeMicUplink();" in keepalive_src
+
+    assert "stopPlaybackOnly(Context ctx)" in helper_src
+    assert "startRealtimeMicUplink(" in helper_src
+    assert "stopRealtimeMicUplink()" in helper_src
+    assert "/api/realtime/mic?rate=" in helper_src

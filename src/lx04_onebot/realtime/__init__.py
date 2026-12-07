@@ -37,10 +37,16 @@ from lx04_onebot.realtime.host_session import (
 )
 from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend, build_loopback_pcm16
 from lx04_onebot.realtime.playback import (
+    ACTION_PLAY_TTS,
+    ACTION_STOP_TTS,
+    KIOSK_KEEPALIVE_COMPONENT,
     NullRealtimePlaybackSink,
     RealtimePlaybackSink,
     RecordingRealtimePlaybackSink,
+    SpeakerAlarmRealtimePlaybackSink,
     WavOrbRealtimePlaybackSink,
+    build_speaker_alarm_play_adb_args,
+    build_speaker_alarm_stop_adb_args,
 )
 from lx04_onebot.realtime.uplink import (
     DEFAULT_FRAME_DURATION_MS,
@@ -55,12 +61,15 @@ from lx04_onebot.realtime.uplink import (
 )
 
 __all__ = [
+    "ACTION_PLAY_TTS",
+    "ACTION_STOP_TTS",
     "AsyncIterableMicSource",
     "DEFAULT_FRAME_DURATION_MS",
     "DEFAULT_INPUT_SAMPLE_RATE_HZ",
     "DEFAULT_PCM16_FRAME_BYTES",
     "DoubaoSeeduplexRealtimeBackend",
     "GeminiLiveRealtimeBackend",
+    "KIOSK_KEEPALIVE_COMPONENT",
     "LocalLoopbackRealtimeBackend",
     "NullRealtimePlaybackSink",
     "QueueRealtimeMicSource",
@@ -77,8 +86,11 @@ __all__ = [
     "RealtimeVoiceBackend",
     "RealtimeVoiceBackendStub",
     "RecordingRealtimePlaybackSink",
+    "SpeakerAlarmRealtimePlaybackSink",
     "WavOrbRealtimePlaybackSink",
     "build_loopback_pcm16",
+    "build_speaker_alarm_play_adb_args",
+    "build_speaker_alarm_stop_adb_args",
     "create_realtime_backend",
     "pcm_chunks_from_wav_bytes",
     "pcm_frame_byte_size",
