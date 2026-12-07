@@ -26,9 +26,13 @@ from lx04_onebot.realtime.base import (
     RealtimeVoiceBackendStub,
     create_realtime_backend,
 )
+from lx04_onebot.realtime.doubao_seeduplex import DoubaoSeeduplexRealtimeBackend
+from lx04_onebot.realtime.gemini_live import GeminiLiveRealtimeBackend
 from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend
 
 __all__ = [
+    "DoubaoSeeduplexRealtimeBackend",
+    "GeminiLiveRealtimeBackend",
     "LocalLoopbackRealtimeBackend",
     "RealtimeAudioChunk",
     "RealtimeEvent",

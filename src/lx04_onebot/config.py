@@ -74,6 +74,14 @@ SUPPORTED_REALTIME_PROVIDERS = (
     "local_loopback",
     "custom",
 )
+REALTIME_PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "gemini_live": ("LX04_GEMINI_LIVE_API_KEY", "GEMINI_API_KEY"),
+    "doubao_seeduplex": ("LX04_DOUBAO_SEEDUPLEX_API_KEY", "VOLCENGINE_API_KEY"),
+}
+REALTIME_PROVIDER_LOCAL_SECRET_KEYS: dict[str, tuple[str, ...]] = {
+    "gemini_live": ("gemini_live_api_key",),
+    "doubao_seeduplex": ("doubao_seeduplex_api_key", "volcengine_api_key"),
+}
 SUPPORTED_ONEBOT_MODES = ("mock", "local_echo_ws", "reverse_ws", "forward_ws")
 SUPPORTED_TTS_AUDIO_SOURCES = ("device_local", "host_push")
 SUPPORTED_TTS_PROVIDERS = (
@@ -118,6 +126,39 @@ def resolve_secret(env_var: str, local_key: str, secrets_file: Path | None = Non
         if env_val:
             return env_val
     return _read_local_secret(local_key, secrets_file=secrets_file)
+
+
+def resolve_provider_api_key(
+    provider: str,
+    *,
+    api_key_env: str = "",
+    secrets_file: Path | None = None,
+) -> str | None:
+    """Resolve a Mode 3 realtime provider API key without requiring a single shared key.
+
+    Precedence:
+    1. Explicit ``api_key_env`` environment variable if set and non-empty.
+    2. Provider-specific environment variables.
+    3. Provider-specific local secret keys in ``config/secrets.local.json``.
+    4. Legacy fallback ``realtime_api_key`` in ``config/secrets.local.json``.
+    """
+    if api_key_env:
+        env_val = os.environ.get(api_key_env, "").strip()
+        if env_val:
+            return env_val
+
+    normalized = (provider or "").strip().lower()
+    for env_name in REALTIME_PROVIDER_ENV_VARS.get(normalized, ()):
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            return env_val
+
+    for local_key in REALTIME_PROVIDER_LOCAL_SECRET_KEYS.get(normalized, ()):
+        val = _read_local_secret(local_key, secrets_file=secrets_file)
+        if val:
+            return val
+
+    return _read_local_secret("realtime_api_key", secrets_file=secrets_file)
 
 
 def save_local_secrets(updates: dict[str, str | None], secrets_file: Path | None = None) -> Path:
@@ -188,12 +229,17 @@ class RealtimeVoiceConfig:
     provider: str = "openai_realtime"
     endpoint_url: str = "wss://<REALTIME_BACKEND_HOST>/v1/realtime"
     api_key_env: str = "LX04_REALTIME_API_KEY"
+    model: str = ""
     voice: str = "default"
     handoff_after_xiaoai_wake: bool = True
     auto_reconnect: bool = True
 
     def resolve_api_key(self, secrets_file: Path | None = None) -> str | None:
-        return resolve_secret(self.api_key_env, "realtime_api_key", secrets_file=secrets_file)
+        return resolve_provider_api_key(
+            self.provider,
+            api_key_env=self.api_key_env,
+            secrets_file=secrets_file,
+        )
 
 
 @dataclass(frozen=True)
@@ -538,6 +584,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         provider=str(rt_raw.get("provider", RealtimeVoiceConfig.provider)),
         endpoint_url=str(rt_raw.get("endpoint_url", RealtimeVoiceConfig.endpoint_url)),
         api_key_env=str(rt_raw.get("api_key_env", RealtimeVoiceConfig.api_key_env)),
+        model=str(rt_raw.get("model", RealtimeVoiceConfig.model)),
         voice=str(rt_raw.get("voice", RealtimeVoiceConfig.voice)),
         handoff_after_xiaoai_wake=bool(
             rt_raw.get("handoff_after_xiaoai_wake", RealtimeVoiceConfig.handoff_after_xiaoai_wake)
@@ -791,6 +838,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"provider = {_toml_val(cfg.realtime.provider)}",
         f"endpoint_url = {_toml_val(cfg.realtime.endpoint_url)}",
         f"api_key_env = {_toml_val(cfg.realtime.api_key_env)}",
+        f"model = {_toml_val(cfg.realtime.model)}",
         f"voice = {_toml_val(cfg.realtime.voice)}",
         f"handoff_after_xiaoai_wake = {_toml_val(cfg.realtime.handoff_after_xiaoai_wake)}",
         f"auto_reconnect = {_toml_val(cfg.realtime.auto_reconnect)}",
@@ -948,6 +996,7 @@ def config_to_basic_settings_dict(
             "endpoint_url": cfg.realtime.endpoint_url,
             "api_key_env": cfg.realtime.api_key_env,
             "has_api_key": bool(cfg.realtime.resolve_api_key(secrets_file=secrets_file)),
+            "model": cfg.realtime.model,
             "voice": cfg.realtime.voice,
             "handoff_after_xiaoai_wake": cfg.realtime.handoff_after_xiaoai_wake,
             "auto_reconnect": cfg.realtime.auto_reconnect,

@@ -638,6 +638,7 @@ class PreviewRuntime:
                     cfg.realtime,
                     provider=str(rt.get("provider", cfg.realtime.provider)),
                     endpoint_url=str(rt.get("endpoint_url", cfg.realtime.endpoint_url)).strip(),
+                    model=str(rt.get("model", cfg.realtime.model)).strip(),
                     voice=str(rt.get("voice", cfg.realtime.voice)).strip() or "default",
                     handoff_after_xiaoai_wake=bool(
                         rt.get("handoff_after_xiaoai_wake", cfg.realtime.handoff_after_xiaoai_wake)

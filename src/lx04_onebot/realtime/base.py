@@ -141,4 +141,12 @@ def create_realtime_backend(config: RealtimeVoiceConfig) -> RealtimeVoiceBackend
         from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend
 
         return LocalLoopbackRealtimeBackend(config)
+    if provider == "gemini_live":
+        from lx04_onebot.realtime.gemini_live import GeminiLiveRealtimeBackend
+
+        return GeminiLiveRealtimeBackend(config)
+    if provider == "doubao_seeduplex":
+        from lx04_onebot.realtime.doubao_seeduplex import DoubaoSeeduplexRealtimeBackend
+
+        return DoubaoSeeduplexRealtimeBackend(config)
     return RealtimeVoiceBackendStub(config)
