@@ -238,10 +238,15 @@ def test_ensure_phonebox_instant_switch_bumps_short_idle_sec_and_preserves_custo
 def test_build_orb_page_config_defaults_to_custom_html_only_and_safe_idle_sec() -> None:
     page = build_orb_page_config("http://192.168.31.161:8875")
     assert page["idleSec"] >= 300
-    opts = page["widgets"][0]["options"]
+    widget = page["widgets"][0]
+    assert (widget["x"], widget["y"], widget["w"], widget["h"]) == (0, 0, 12, 6)
+    opts = widget["options"]
     assert opts["url"] == ""
+    assert opts["transparent"] is False
     assert "thinkUi" in opts["html"]
     assert "wingL" in opts["html"] and "wingR" in opts["html"]
+    assert "max-height: 64px" in opts["html"]
+    assert "position: absolute" in opts["html"]
 
 
 # ---------------------------------------------------------------------------
