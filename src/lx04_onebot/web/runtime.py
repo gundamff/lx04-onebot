@@ -306,6 +306,8 @@ class PreviewRuntime:
         self._thinking_stage: str = ""
         self._thinking_detail: str = ""
         self._thinking_started_at_ms: int = 0
+        self._turn_complete: bool = True
+        self._turn_complete_reason: str = ""
         self._state_seq: int = 0
         self._spectrum_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._last_connection_check: dict[str, Any] = {
@@ -981,6 +983,15 @@ class PreviewRuntime:
                 self._subtitle = "思考中…"
         return self.get_orb_snapshot()
 
+    def mark_turn_complete(self, *, reason: str = "agent_done") -> dict[str, Any]:
+        """Record an explicit backend agent turn-complete signal."""
+        with self._lock:
+            self._turn_complete = True
+            self._turn_complete_reason = (reason or "agent_done").strip() or "agent_done"
+            self._state_seq += 1
+        self._log("INFO", f"Agent 本轮结束信号（reason={self._turn_complete_reason}）")
+        return self.get_orb_snapshot()
+
     def mark_tts_done(
         self,
         *,
@@ -1081,6 +1092,8 @@ class PreviewRuntime:
                 "thinking_stage": self._thinking_stage,
                 "thinking_detail": self._thinking_detail,
                 "thinking_started_at_ms": self._thinking_started_at_ms,
+                "turn_complete": self._turn_complete,
+                "turn_complete_reason": self._turn_complete_reason,
                 "state_seq": self._state_seq,
                 "conversation_mode": self.config.conversation.mode,
                 "wake_source": self.config.pipeline.wake_source,
@@ -1188,9 +1201,14 @@ class PreviewRuntime:
         def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
             self.push_thinking_update(chunk, append=True, stage=stage, detail="思考中…")
 
+        def _on_turn_complete(info: dict[str, Any]) -> None:
+            self.mark_turn_complete(reason=str(info.get("reason") or "agent_done"))
+
         with self._lock:
             self._caption_user = cleaned
             self._last_turn_source = ""
+            self._turn_complete = False
+            self._turn_complete_reason = ""
             if not host_will_speak:
                 self._orb_state = OrbDisplayState.THINKING
                 self._caption_ai = ""
@@ -1207,6 +1225,7 @@ class PreviewRuntime:
                 async def _execute_persistent() -> TurnRecord | None:
                     gateway = await self._get_persistent_reverse_ws_async(cfg)
                     gateway.set_thinking_callback(_on_thinking)
+                    gateway.set_turn_complete_callback(_on_turn_complete)
                     try:
                         prev_connects = gateway.connect_count
                         await gateway.ensure_connected()
@@ -1235,6 +1254,7 @@ class PreviewRuntime:
                         return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
                     finally:
                         gateway.set_thinking_callback(None)
+                        gateway.set_turn_complete_callback(None)
 
                 record = self._run_on_ws_loop(_execute_persistent())
             else:
@@ -1242,6 +1262,8 @@ class PreviewRuntime:
                     gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
                     if hasattr(gateway, "set_thinking_callback"):
                         gateway.set_thinking_callback(_on_thinking)  # type: ignore[attr-defined]
+                    if hasattr(gateway, "set_turn_complete_callback"):
+                        gateway.set_turn_complete_callback(_on_turn_complete)  # type: ignore[attr-defined]
                     tts = create_tts_provider(tts_cfg)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
@@ -1267,6 +1289,8 @@ class PreviewRuntime:
                     finally:
                         if hasattr(gateway, "set_thinking_callback"):
                             gateway.set_thinking_callback(None)  # type: ignore[attr-defined]
+                        if hasattr(gateway, "set_turn_complete_callback"):
+                            gateway.set_turn_complete_callback(None)  # type: ignore[attr-defined]
                         await gateway.stop()
 
                 record = asyncio.run(_execute())
@@ -1314,6 +1338,7 @@ class PreviewRuntime:
             audio_duration_ms = sum(int(s.get("duration_ms") or 0) for s in audio_segments)
 
         plain_reply = markdown_to_speaker_plain(record.reply_text)
+        turn_complete = bool(getattr(record, "turn_complete", True))
         item = {
             "time": _now_iso(),
             "handled": True,
@@ -1322,6 +1347,7 @@ class PreviewRuntime:
             "reply_text": plain_reply,
             "reply_source": record.reply_source,
             "spoken": record.spoken,
+            "turn_complete": turn_complete,
             "audio_path": record.audio_path,
             "audio_url": audio_url,
             "audio_spectrum_url": f"{audio_url}/spectrum" if audio_url else None,
@@ -1333,7 +1359,7 @@ class PreviewRuntime:
             "tts_first_seg_ms": int(getattr(record, "tts_first_segment_ms", 0) or 0),
             "tts_total_synth_ms": int(getattr(record, "tts_total_synth_ms", 0) or 0),
             "tts_concat_used": bool(getattr(record, "tts_concat_used", False)),
-            "orb_state": OrbDisplayState.IDLE.value,
+            "orb_state": OrbDisplayState.IDLE.value if turn_complete else OrbDisplayState.THINKING.value,
         }
         with self._lock:
             self._last_audio_url = audio_url
@@ -1342,6 +1368,9 @@ class PreviewRuntime:
             self._caption_user = record.user_text
             self._caption_ai = plain_reply
             self._last_turn_source = record.reply_source
+            self._turn_complete = turn_complete
+            if turn_complete and not self._turn_complete_reason:
+                self._turn_complete_reason = "reply_complete"
             self._history.appendleft(item)
         self._log(
             "INFO",

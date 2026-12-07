@@ -794,6 +794,7 @@ def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_
     orb_states: list[tuple[str, dict[str, Any]]] = []
     pb_pushes: list[dict[str, Any]] = []
     pb_gotos: list[str] = []
+    idle_ensures: list[float] = []
     scheduled_hangups: list[tuple[float, dict[str, Any]]] = []
 
     class StubGuard:
@@ -828,7 +829,11 @@ def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_
     monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
     monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
     monkeypatch.setattr(device_wake_bridge, "_suppress_competing_playback", lambda: None)
-    monkeypatch.setattr(device_wake_bridge, "_ensure_phonebox_idle_for_duration", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_ensure_phonebox_idle_for_duration",
+        lambda dur, **kw: idle_ensures.append(float(dur)),
+    )
     monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda page, **kw: pb_gotos.append(page) or True)
     monkeypatch.setattr(
         device_wake_bridge,
@@ -875,6 +880,7 @@ def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_
     monkeypatch.setattr(device_wake_bridge, "api_json", _slow_timeout_chat)
 
     device_wake_bridge.clear_official_alarm_state()
+    device_wake_bridge._set_phonebox_current_page(None)
     device_wake_bridge._in_call = True
     device_wake_bridge._device_speech_active = False
     device_wake_bridge._last_text = ""
@@ -895,10 +901,12 @@ def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_
     assert res["handled"] is False
     assert res.get("soft_wait") is True
 
-    # 1. During wait: heartbeat pushed thinking + PhoneBox keepalive goto + mute watchdog bump
+    # 1. During wait: heartbeat pushed thinking + PhoneBox idle renewal + mute watchdog bump,
+    #    WITHOUT redundant keepalive goto while already on laoai-orb (no ~24s reload flash!)
     assert any(ev == "bump:chat_wait_keepalive" for ev in mute_events)
     assert any(r == "chat_wait_keepalive" for r in local_mutes)
-    assert len(pb_gotos) >= 2  # initial thinking + at least one keepalive goto
+    assert len(idle_ensures) >= 1
+    assert pb_gotos == [device_wake_bridge.PHONEBOX_ORB_PAGE]  # initial entry only; zero keepalive gotos
     assert any(p.get("keep_orb") is True for p in pb_pushes)
 
     # 2. On timeout under mute_hold: MUST NOT mid-unmute or flash error!
@@ -917,3 +925,147 @@ def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_
     assert len(scheduled_hangups) == 1
     assert scheduled_hangups[0][0] == pytest.approx(25.0)
     assert scheduled_hangups[0][1].get("keep_mute_for_phonebox") is True
+
+
+def test_wake_enters_orb_immediately_and_wait_keepalive_never_reloads_orb_unless_confirmed_off_orb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wake immediately goes to laoai-orb locally; wait keepalive never re-gotos on orb/unknown, only if confirmed off orb."""
+    from concurrent.futures import Future
+
+    pb_gotos: list[str] = []
+    idle_ensures: list[float] = []
+    pb_pushes: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_suppress_competing_playback", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_device_local_mute", lambda reason="": None)
+    monkeypatch.setattr(device_wake_bridge, "_device_local_restore", lambda reason="": None)
+    monkeypatch.setattr(device_wake_bridge, "_ignore_mico_play_audio", lambda reason="": True)
+    monkeypatch.setattr(device_wake_bridge, "_allow_mico_play_audio", lambda reason="": True)
+    monkeypatch.setattr(device_wake_bridge, "_schedule_hangup", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda state, subtitle="", **kw: {"orb_state": state, "subtitle": subtitle})
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_ensure_phonebox_idle_for_duration",
+        lambda dur, **kw: idle_ensures.append(float(dur)),
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_try_phonebox_goto",
+        lambda page, **kw: pb_gotos.append(page) or True,
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_try_phonebox_push_orb",
+        lambda state, subtitle, user_text="", **kw: pb_pushes.append({"state": state, **kw}),
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_try_phonebox_push_orb_snapshot",
+        lambda snap, **kw: pb_pushes.append({"snap": snap, **kw}),
+    )
+    monkeypatch.setattr(device_wake_bridge, "WAKE_ACK_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_NO_ASR_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_THINKING_HEARTBEAT_SECONDS", 0.03)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS", 0.03)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_DEVICE_MUTE_BUMP_INTERVAL_SECONDS", 0.03)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_WAIT_TIMEOUT_SECONDS", 0.5)
+
+    device_wake_bridge.clear_official_alarm_state()
+    device_wake_bridge._set_phonebox_current_page(None)
+    device_wake_bridge._last_won = 0.0
+    device_wake_bridge._in_call = False
+    device_wake_bridge._device_speech_active = False
+
+    try:
+        # 1. Wake immediately enters laoai-orb locally without waiting for agent
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base="http://127.0.0.1:8875",
+            use_adb=False,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        assert pb_gotos == [device_wake_bridge.PHONEBOX_ORB_PAGE]
+        assert device_wake_bridge._get_phonebox_current_page() == device_wake_bridge.PHONEBOX_ORB_PAGE
+
+        # 2. Wait keepalive while ALREADY on laoai-orb: renews idleSec & pushes heartbeat, NEVER calls goto again
+        fut_on_orb: Future[dict[str, Any]] = Future()
+
+        def _finish_soon(target_fut: Future[dict[str, Any]]) -> None:
+            time.sleep(0.11)
+            target_fut.set_result({"handled": True, "reply_text": "完成", "audio_url": ""})
+
+        t1 = threading.Thread(target=_finish_soon, args=(fut_on_orb,), daemon=True)
+        t1.start()
+        res1 = device_wake_bridge._wait_for_chat_result(
+            fut_on_orb,
+            text="查天气",
+            turn_epoch=device_wake_bridge._wake_epoch,
+            wait_started_ms=int(time.time() * 1000),
+            t_final=time.perf_counter(),
+            eff_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            eff_ui=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            use_adb=False,
+            mute_active=False,
+            think_snap={"orb_state": "thinking"},
+        )
+        t1.join(timeout=1.0)
+        assert res1["handled"] is True
+        assert len(idle_ensures) >= 2
+        assert len(pb_pushes) >= 2
+        assert pb_gotos == [device_wake_bridge.PHONEBOX_ORB_PAGE]  # ZERO keepalive gotos!
+
+        # 3. Unknown current page -> conservative default: NEVER calls goto (idleSec renewal only)
+        pb_gotos.clear()
+        idle_ensures.clear()
+        device_wake_bridge._set_phonebox_current_page(None)
+        fut_unknown: Future[dict[str, Any]] = Future()
+        t2 = threading.Thread(target=_finish_soon, args=(fut_unknown,), daemon=True)
+        t2.start()
+        device_wake_bridge._wait_for_chat_result(
+            fut_unknown,
+            text="未知页面测试",
+            turn_epoch=device_wake_bridge._wake_epoch,
+            wait_started_ms=int(time.time() * 1000),
+            t_final=time.perf_counter(),
+            eff_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            eff_ui=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            use_adb=False,
+            mute_active=False,
+            think_snap={"orb_state": "thinking"},
+        )
+        t2.join(timeout=1.0)
+        assert len(idle_ensures) >= 2
+        assert pb_gotos == []
+
+        # 4. Confirmed off orb (e.g. returned to 'home') -> recovers back to laoai-orb ONCE, then stops re-gotoing
+        pb_gotos.clear()
+        idle_ensures.clear()
+        device_wake_bridge._set_phonebox_current_page(device_wake_bridge.PHONEBOX_HOME_PAGE)
+        fut_off_orb: Future[dict[str, Any]] = Future()
+        t3 = threading.Thread(target=_finish_soon, args=(fut_off_orb,), daemon=True)
+        t3.start()
+        device_wake_bridge._wait_for_chat_result(
+            fut_off_orb,
+            text="离开恢复测试",
+            turn_epoch=device_wake_bridge._wake_epoch,
+            wait_started_ms=int(time.time() * 1000),
+            t_final=time.perf_counter(),
+            eff_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            eff_ui=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            use_adb=False,
+            mute_active=False,
+            think_snap={"orb_state": "thinking"},
+        )
+        t3.join(timeout=1.0)
+        assert len(idle_ensures) >= 2
+        assert pb_gotos == [device_wake_bridge.PHONEBOX_ORB_PAGE]  # Recovered once, never flashed again
+        assert device_wake_bridge._get_phonebox_current_page() == device_wake_bridge.PHONEBOX_ORB_PAGE
+    finally:
+        device_wake_bridge._cancel_wake_ack_mute_timer()
+        device_wake_bridge._cancel_no_asr_timer()
+        device_wake_bridge._cancel_hangup_timer()
+        device_wake_bridge._set_phonebox_current_page(None)

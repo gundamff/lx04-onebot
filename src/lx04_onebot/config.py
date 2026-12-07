@@ -202,7 +202,7 @@ class PipelineConfig:
     wake_word: str = "小爱同学"
     takeover_on_arbitration_won: bool = True
     asr_timeout_seconds: float = 10.0
-    agent_reply_timeout_seconds: float = 25.0
+    agent_reply_timeout_seconds: float = 90.0
     asr_dedup_window_seconds: float = 3.0
     allow_barge_in_on_new_wake: bool = True
 

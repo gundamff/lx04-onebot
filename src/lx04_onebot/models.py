@@ -156,6 +156,7 @@ class AgentReply:
     message_id: str | None = None
     timestamp: datetime = field(default_factory=utc_now)
     metadata: dict[str, Any] = field(default_factory=dict)
+    turn_complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -202,3 +203,4 @@ class TurnRecord:
     tts_first_segment_ms: int = 0
     tts_total_synth_ms: int = 0
     tts_concat_used: bool = False
+    turn_complete: bool = True

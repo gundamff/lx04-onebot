@@ -12,6 +12,106 @@ from lx04_onebot.config import OneBotConfig
 _CQ_TAG_RE = re.compile(r"\[CQ:[^\]]+\]")
 _THINK_BLOCK_RE = re.compile(r"<(?:think|thinking)\b[^>]*>(.*?)</(?:think|thinking)>", re.I | re.S)
 
+LX04_TURN_COMPLETE_MARKER = "[[LX04_TURN_COMPLETE]]"
+LX04_TURN_INTERMEDIATE_MARKER = "[[LX04_INTERMEDIATE]]"
+_LX04_COMPLETE_TAG_RE = re.compile(
+    r"(?:\[\[\s*LX04_TURN_COMPLETE\s*\]\]|\[\s*LX04:TURN_COMPLETE\s*\]|\[CQ:lx04[^\]]*turn_complete=(?:1|true)[^\]]*\])",
+    re.I,
+)
+_LX04_INTERMEDIATE_TAG_RE = re.compile(
+    r"(?:\[\[\s*LX04_(?:INTERMEDIATE|TURN_CONTINUE)\s*\]\]|\[\s*LX04:(?:INTERMEDIATE|TURN_CONTINUE)\s*\]|\[CQ:lx04[^\]]*turn_complete=(?:0|false)[^\]]*\])",
+    re.I,
+)
+_LX04_THINKING_CQ_RE = re.compile(r"\[CQ:lx04[^\]]*(?:thinking|is_thinking)=(?:1|true)[^\]]*\]", re.I)
+_LX04_ANY_CONTROL_TAG_RE = re.compile(
+    r"(?:\[\[\s*LX04_(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]\]"
+    r"|\[\s*LX04:(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]"
+    r"|\[CQ:lx04[^\]]*\])",
+    re.I,
+)
+
+
+def strip_lx04_control_markers(text: str) -> str:
+    """Strip inline LX04 turn-control tags before TTS synthesis or caption display."""
+    if not text:
+        return ""
+    return _LX04_ANY_CONTROL_TAG_RE.sub("", text).strip()
+
+
+def _flatten_raw_message_for_markers(raw_message: Any) -> str:
+    if isinstance(raw_message, str):
+        return raw_message
+    if isinstance(raw_message, dict):
+        if raw_message.get("type") == "text":
+            data = raw_message.get("data", {})
+            if isinstance(data, dict):
+                return str(data.get("text", ""))
+        return ""
+    if isinstance(raw_message, list):
+        parts: list[str] = []
+        for seg in raw_message:
+            if isinstance(seg, str):
+                parts.append(seg)
+            elif isinstance(seg, dict) and seg.get("type") == "text":
+                data = seg.get("data", {})
+                if isinstance(data, dict):
+                    parts.append(str(data.get("text", "")))
+        return "".join(parts)
+    return ""
+
+
+def parse_turn_control(
+    raw_text: str,
+    params: dict[str, Any] | None = None,
+    *,
+    raw_message: Any = None,
+) -> tuple[str, bool | None, bool]:
+    """Parse explicit LX04 turn-control signals from OneBot params and inline markers.
+
+    Returns ``(cleaned_text, turn_complete_flag, is_thinking_only)``:
+    - ``turn_complete_flag is True``: agent explicitly ended this turn.
+    - ``turn_complete_flag is False``: agent explicitly marked this frame as non-final / intermediate.
+    - ``turn_complete_flag is None``: unmarked legacy OneBot message.
+    - ``cleaned_text`` always has all LX04 control markers stripped so they never leak to TTS.
+    """
+    p = params if isinstance(params, dict) else {}
+    raw_scan = "\n".join(
+        part
+        for part in (_flatten_raw_message_for_markers(raw_message), raw_text or "")
+        if part
+    )
+    is_thinking = bool(p.get("lx04_thinking") or p.get("is_thinking")) or bool(
+        _LX04_THINKING_CQ_RE.search(raw_scan)
+    )
+
+    turn_complete_flag: bool | None = None
+    for key in ("lx04_turn_complete", "turn_complete"):
+        if key in p and p[key] is not None:
+            val = p[key]
+            if isinstance(val, bool):
+                turn_complete_flag = val
+            elif isinstance(val, (int, float)):
+                turn_complete_flag = bool(val)
+            elif isinstance(val, str):
+                low = val.strip().lower()
+                if low in {"1", "true", "yes"}:
+                    turn_complete_flag = True
+                elif low in {"0", "false", "no"}:
+                    turn_complete_flag = False
+            break
+
+    if turn_complete_flag is None and (p.get("lx04_intermediate") or p.get("is_intermediate")):
+        turn_complete_flag = False
+
+    if turn_complete_flag is None:
+        if _LX04_COMPLETE_TAG_RE.search(raw_scan):
+            turn_complete_flag = True
+        elif _LX04_INTERMEDIATE_TAG_RE.search(raw_scan):
+            turn_complete_flag = False
+
+    cleaned = strip_lx04_control_markers(raw_text or "")
+    return cleaned, turn_complete_flag, is_thinking
+
 
 def split_thinking_and_reply(raw_text: str) -> tuple[str, str]:
     """Extract optional <think>/<thinking> blocks from a model/OneBot message.

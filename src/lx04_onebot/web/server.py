@@ -337,6 +337,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, snap)
                 return
 
+            if path == "/api/orb/turn-complete":
+                reason = str(body.get("reason", "agent_done") or "agent_done")
+                snap = rt.mark_turn_complete(reason=reason)
+                self._send_json(HTTPStatus.OK, snap)
+                return
+
             # Internal host-assist callbacks invoked ONLY by the Speaker APK (:8876/v1/*).
             # External backends (AstrBot, DSH Tavern, etc.) must call the Speaker APK directly,
             # NOT these internal host-assist endpoints.

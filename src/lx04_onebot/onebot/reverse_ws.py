@@ -29,7 +29,9 @@ from lx04_onebot.onebot.protocol import (
     build_reverse_ws_headers,
     extract_plain_text,
     parse_api_request,
+    parse_turn_control,
     split_thinking_and_reply,
+    strip_lx04_control_markers,
 )
 from lx04_onebot.onebot.stdlib_ws import connect_stdlib_ws
 
@@ -72,11 +74,15 @@ class OneBotReverseWSClient(AgentGateway):
         transport_factory: TransportFactory | None = None,
         on_unsolicited_reply: Callable[[AgentReply], Awaitable[None]] | None = None,
         on_thinking: Callable[[str, str], Awaitable[None] | None] | None = None,
+        on_turn_complete: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
+        require_turn_complete: bool = False,
     ) -> None:
         self._config = config
         self._transport_factory = transport_factory or _default_websockets_connect
         self._on_unsolicited_reply = on_unsolicited_reply
         self._on_thinking = on_thinking
+        self._on_turn_complete = on_turn_complete
+        self._require_turn_complete = bool(require_turn_complete)
 
         self._ws: WebSocketTransport | None = None
         self._recv_task: asyncio.Task[None] | None = None
@@ -84,6 +90,8 @@ class OneBotReverseWSClient(AgentGateway):
         self._connect_lock = asyncio.Lock()
         self._ask_lock = asyncio.Lock()
         self._pending_reply: asyncio.Future[AgentReply] | None = None
+        self._turn_protocol_active: bool = False
+        self._pending_buffered_reply: str = ""
         self._message_seq = int(time.time() * 1000) & 0x3FFFFFFF
         self._reply_seq = 100000
         self._running = False
@@ -138,6 +146,8 @@ class OneBotReverseWSClient(AgentGateway):
         if self._pending_reply and not self._pending_reply.done():
             self._pending_reply.cancel()
         self._pending_reply = None
+        self._turn_protocol_active = False
+        self._pending_buffered_reply = ""
 
         ws = self._ws
         self._ws = None
@@ -221,6 +231,8 @@ class OneBotReverseWSClient(AgentGateway):
             )
 
             # Send with one transparent reconnect retry if the idle TCP socket went stale.
+            self._turn_protocol_active = False
+            self._pending_buffered_reply = ""
             for attempt in range(2):
                 self._pending_reply = loop.create_future()
                 try:
@@ -270,6 +282,8 @@ class OneBotReverseWSClient(AgentGateway):
                 ) from exc
             finally:
                 self._pending_reply = None
+                self._turn_protocol_active = False
+                self._pending_buffered_reply = ""
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
         ws = self._ws
@@ -343,6 +357,13 @@ class OneBotReverseWSClient(AgentGateway):
         """Attach or clear a live thinking-stream callback (text, stage)."""
         self._on_thinking = callback
 
+    def set_turn_complete_callback(
+        self,
+        callback: Callable[[dict[str, Any]], Awaitable[None] | None] | None,
+    ) -> None:
+        """Attach or clear an explicit backend turn-complete signal callback."""
+        self._on_turn_complete = callback
+
     async def _emit_thinking(self, text: str, stage: str = "thinking_stream") -> None:
         cleaned = (text or "").strip()
         if not cleaned or self._on_thinking is None:
@@ -354,13 +375,67 @@ class OneBotReverseWSClient(AgentGateway):
         except Exception as exc:
             logger.debug("OneBot thinking callback error: %s", exc)
 
+    async def _emit_turn_complete(self, info: dict[str, Any]) -> None:
+        if self._on_turn_complete is None:
+            return
+        try:
+            res = self._on_turn_complete(dict(info))
+            if res is not None and hasattr(res, "__await__"):
+                await res
+        except Exception as exc:
+            logger.debug("OneBot turn_complete callback error: %s", exc)
+
     async def _handle_api_request(self, req: OneBotApiRequest) -> None:
+        if req.action in {"lx04_turn_begin", "turn_begin"}:
+            self._turn_protocol_active = True
+            self._pending_buffered_reply = ""
+            await self._send_json(build_api_response({"ok": True}, echo=req.echo))
+            note = str(req.params.get("text") or req.params.get("detail") or "").strip()
+            if note:
+                await self._emit_thinking(note, "waiting_agent")
+            return
+
+        if req.action in {"lx04_turn_complete", "turn_complete", "lx04_turn_end"}:
+            await self._send_json(build_api_response({"ok": True}, echo=req.echo))
+            raw_text = (
+                str(req.params.get("text") or "")
+                or extract_plain_text(req.params.get("message", ""))
+            )
+            cleaned_text = strip_lx04_control_markers(raw_text)
+            final_text = cleaned_text or self._pending_buffered_reply
+            reason = str(req.params.get("reason") or "completed").strip() or "completed"
+            turn_id = str(req.params.get("turn_id") or "").strip()
+            self._turn_protocol_active = False
+            self._pending_buffered_reply = ""
+            info = {"action": req.action, "reason": reason, "turn_id": turn_id, "text": final_text}
+            if self._pending_reply and not self._pending_reply.done():
+                msg_id = self._next_reply_id()
+                self._pending_reply.set_result(
+                    AgentReply(
+                        text=final_text,
+                        source="onebot",
+                        message_id=str(msg_id),
+                        turn_complete=True,
+                        metadata={
+                            "action": req.action,
+                            "turn_complete": True,
+                            "turn_complete_explicit": True,
+                            "reason": reason,
+                            **({"turn_id": turn_id} if turn_id else {}),
+                        },
+                    )
+                )
+            await self._emit_turn_complete(info)
+            return
+
         if req.action in {"lx04_thinking", "send_thinking", "set_thinking"}:
-            thought = (
+            if req.params.get("turn_active") is True or req.params.get("lx04_turn_complete") is False:
+                self._turn_protocol_active = True
+            thought = strip_lx04_control_markers(
                 str(req.params.get("text") or "")
                 or str(req.params.get("delta") or "")
                 or extract_plain_text(req.params.get("message", ""))
-            ).strip()
+            )
             stage = str(req.params.get("stage") or "thinking_stream").strip() or "thinking_stream"
             await self._send_json(build_api_response({"ok": True}, echo=req.echo))
             if thought:
@@ -368,19 +443,45 @@ class OneBotReverseWSClient(AgentGateway):
             return
 
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:
-            raw_text = extract_plain_text(req.params.get("message", ""))
+            raw_message = req.params.get("message", "")
+            raw_text = extract_plain_text(raw_message)
             msg_id = self._next_reply_id()
             await self._send_json(
                 build_api_response({"message_id": msg_id}, echo=req.echo)
             )
-            is_thinking_only = bool(req.params.get("lx04_thinking") or req.params.get("is_thinking"))
-            thought_text, reply_text = split_thinking_and_reply(raw_text)
+            cleaned_raw, turn_complete_flag, is_thinking_only = parse_turn_control(
+                raw_text,
+                req.params,
+                raw_message=raw_message,
+            )
+            thought_text, reply_text = split_thinking_and_reply(cleaned_raw)
             if is_thinking_only or (thought_text and not reply_text):
-                await self._emit_thinking(thought_text or raw_text, "thinking_stream")
+                await self._emit_thinking(thought_text or cleaned_raw, "thinking_stream")
                 return
             if thought_text:
                 await self._emit_thinking(thought_text, "thinking_stream")
-            meta: dict[str, Any] = {"action": req.action}
+
+            # Explicit intermediate / non-final frame: NEVER finish ask() or schedule hangup.
+            if turn_complete_flag is False:
+                self._turn_protocol_active = True
+                if reply_text:
+                    await self._emit_thinking(reply_text, "tool_progress")
+                return
+
+            # Active explicit turn-control session (e.g. after lx04_turn_begin or require_turn_complete):
+            # hold unmarked frames as non-final until explicit turn_complete=True / lx04_turn_complete.
+            if turn_complete_flag is None and (self._turn_protocol_active or self._require_turn_complete):
+                if reply_text:
+                    # Overwrite rather than concatenate so intermediate chatter never merges into final TTS.
+                    self._pending_buffered_reply = reply_text
+                    await self._emit_thinking(reply_text, "tool_progress")
+                return
+
+            meta: dict[str, Any] = {
+                "action": req.action,
+                "turn_complete": True,
+                "turn_complete_explicit": bool(turn_complete_flag is True),
+            }
             if thought_text:
                 meta["thinking"] = thought_text
             reply = AgentReply(
@@ -388,11 +489,18 @@ class OneBotReverseWSClient(AgentGateway):
                 source="onebot",
                 message_id=str(msg_id),
                 metadata=meta,
+                turn_complete=True,
             )
+            self._turn_protocol_active = False
+            self._pending_buffered_reply = ""
             if self._pending_reply and not self._pending_reply.done():
                 self._pending_reply.set_result(reply)
             elif self._on_unsolicited_reply and reply_text:
                 await self._on_unsolicited_reply(reply)
+            if turn_complete_flag is True:
+                await self._emit_turn_complete(
+                    {"action": req.action, "reason": "message_turn_complete", "text": reply_text}
+                )
             return
 
         if req.action == "get_login_info":

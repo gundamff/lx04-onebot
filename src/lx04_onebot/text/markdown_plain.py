@@ -13,6 +13,14 @@ from __future__ import annotations
 
 import re
 
+# Inline LX04 turn-control markers (stripped before display/TTS as belt-and-suspenders)
+_RE_LX04_CONTROL_MARKER = re.compile(
+    r"(?:\[\[\s*LX04_(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]\]"
+    r"|\[\s*LX04:(?:TURN_COMPLETE|INTERMEDIATE|TURN_CONTINUE)\s*\]"
+    r"|\[CQ:lx04[^\]]*\])",
+    re.I,
+)
+
 # Fenced code block delimiter lines (```lang / ~~~lang) that do not close on the same line.
 _RE_FENCE_LINE = re.compile(r"(?m)^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?")
 
@@ -74,6 +82,7 @@ def markdown_to_speaker_plain(text: str | None) -> str:
     if not text:
         return ""
     s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    s = _RE_LX04_CONTROL_MARKER.sub("", s)
 
     # 1. Strip fenced code block markers (keep inner code lines intact)
     s = _RE_FENCE_LINE.sub("", s)

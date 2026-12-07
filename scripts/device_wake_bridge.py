@@ -86,6 +86,7 @@ CHAT_THINKING_HEARTBEAT_SECONDS = float(os.environ.get("LX04_THINKING_HEARTBEAT_
 CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS = float(os.environ.get("LX04_PHONEBOX_KEEPALIVE_SEC", "24.0"))
 CHAT_DEVICE_MUTE_BUMP_INTERVAL_SECONDS = float(os.environ.get("LX04_DEVICE_MUTE_BUMP_SEC", "24.0"))
 CHAT_FAILURE_SOFT_WAIT_SECONDS = float(os.environ.get("LX04_CHAT_FAIL_SOFT_WAIT_SEC", "25.0"))
+TURN_INCOMPLETE_MAX_WAIT_SECONDS = float(os.environ.get("LX04_TURN_INCOMPLETE_MAX_WAIT_SEC", "120.0"))
 FORCE_STOP_RE = re.compile(
     r"Force (?:stopping|stop package).*io\.github\.gundamff\.lx04onebot",
     re.I,
@@ -166,12 +167,13 @@ SCROLL_TEXT_RE = re.compile(r"ScrollTextActivity", re.I)
 # Deliberately excludes generic Android AlarmManager ticks, Alerts.SetAlert/DeleteAlert,
 # non-ringing MICO.alarm storeAlerts/refreshToken traffic, and our own STREAM_ALARM TTS lines.
 OFFICIAL_ALARM_DENY_RE = re.compile(
-    r"\b(?:"
+    r"(?:\b(?:"
     r"storeAlerts?|saveAlerts?|loadAlerts?|getAlerts?|syncAlerts?|queryAlerts?|fetchAlerts?"
     r"|updateAlerts?|deleteAlerts?|removeAlerts?|clearAlerts?|parseAlerts?|cacheAlerts?"
     r"|refreshToken|accessToken|authToken|tokenRefresh"
     r"|SetAlert|DeleteAlert|StopAlert"
-    r")\b",
+    r")(?:\b|(?=com\.xiaomi\.|Alerts\$))"
+    r"|Alerts\$StoreAlerts\b)",
     re.I,
 )
 OFFICIAL_ALARM_RE = re.compile(
@@ -230,6 +232,7 @@ _active_wake_ack_mode: str | None = None
 _phonebox_client: PhoneBoxClient | None = None
 _query_in_flight_text = ""
 _device_speech_active = False
+_turn_complete = True
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
 _post_tts_unmute_timer: threading.Timer | None = None
@@ -341,6 +344,7 @@ def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
     try:
         _ensure_phonebox_instant_switch()
         get_phonebox_client().goto_page(page, countdown=countdown)
+        _set_phonebox_current_page(page)
         log(f"phonebox goto ok page={page} countdown={countdown}")
         return True
     except Exception as exc:
@@ -352,6 +356,51 @@ def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
 
 _phonebox_instant_switch_ready = False
 _phonebox_orb_idle_sec_ensured = 0
+_phonebox_current_page: str | None = None
+_phonebox_page_updated_at: float = 0.0
+
+
+def _set_phonebox_current_page(page: str | None) -> None:
+    """Record the last known PhoneBox page locally (used to avoid redundant orb goto reloads)."""
+    global _phonebox_current_page, _phonebox_page_updated_at
+    cleaned = (page or "").strip() or None
+    with _lock:
+        _phonebox_current_page = cleaned
+        _phonebox_page_updated_at = time.time() if cleaned is not None else 0.0
+
+
+def _get_phonebox_current_page() -> str | None:
+    """Return current PhoneBox page from client API if available, otherwise local cached state."""
+    try:
+        client = get_phonebox_client()
+        getter = getattr(client, "get_current_page", None)
+        if callable(getter):
+            live_page = getter()
+            if isinstance(live_page, str) and live_page.strip():
+                _set_phonebox_current_page(live_page.strip())
+                return live_page.strip()
+    except Exception as exc:
+        log(f"phonebox current page probe failed: {exc}")
+    with _lock:
+        return _phonebox_current_page
+
+
+def _is_on_phonebox_orb_page() -> bool:
+    """True when PhoneBox is known to be currently showing the orb page."""
+    cur = _get_phonebox_current_page()
+    return bool(cur) and cur == PHONEBOX_ORB_PAGE
+
+
+def _is_confirmed_off_orb_page() -> bool:
+    """True ONLY when PhoneBox is confirmed on a non-orb page (e.g. returned to home).
+
+    Conservative by design: when already on laoai-orb OR current page is unknown, returns False
+    so wait keepalive relies on idleSec renewal + thinking push and never causes a page-reload flash.
+    """
+    cur = _get_phonebox_current_page()
+    if not cur:
+        return False
+    return cur != PHONEBOX_ORB_PAGE
 
 
 def _compute_tts_hangup_fallback_seconds(audio_duration_ms: int) -> float:
@@ -693,8 +742,9 @@ def api_json(path: str, payload: dict[str, Any] | None = None, *, api_base: str 
         headers=headers,
         method="POST" if data is not None else "GET",
     )
+    http_timeout = max(95.0, float(CHAT_WAIT_TIMEOUT_SECONDS) + 15.0)
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
+        with urllib.request.urlopen(req, timeout=http_timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace").strip()
@@ -986,12 +1036,15 @@ def _device_local_restore(reason: str = "host") -> None:
 def _dismiss_official_speech_ui(*, ui_mode: str | None = None) -> None:
     """Bring our orb UI (PhoneBox orb page or legacy orb activity) over ScrollTextActivity without backing out of ourselves."""
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
-    if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0):
-        try:
-            _bring_phonebox_to_front()
-        except Exception as exc:
-            log(f"dismiss speech ui PhoneBox front failed: {exc}")
-        return
+    if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+        on_orb = _is_on_phonebox_orb_page() or _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+        if on_orb:
+            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
+            try:
+                _bring_phonebox_to_front()
+            except Exception as exc:
+                log(f"dismiss speech ui PhoneBox front failed: {exc}")
+            return
     try:
         _launch_orb_activity(asr_mode=ASR_MODE_OFFICIAL_INTERCEPT)
     except Exception as exc:
@@ -1159,6 +1212,7 @@ def show_orb(
     if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
         used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
         if used_phonebox_page:
+            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
             if isinstance(snap, dict):
                 _try_phonebox_push_orb_snapshot(snap)
             else:
@@ -1196,7 +1250,12 @@ def _ensure_orb_visible_for_thinking(
 
     used_phonebox_page = False
     if eff_ui == UI_MODE_PHONEBOX_PAGE or (eff_ui == UI_MODE_AUTO and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT):
-        used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+        if _is_on_phonebox_orb_page():
+            used_phonebox_page = True
+        else:
+            used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+            if used_phonebox_page:
+                _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
         if used_phonebox_page:
             if isinstance(snap, dict):
                 _try_phonebox_push_orb_snapshot(snap, keep_orb=True)
@@ -1243,7 +1302,8 @@ def play_tts_on_device(
     if eff_ui == UI_MODE_PHONEBOX_PAGE:
         _play_tts_via_service(tts_audio_url=cleaned, service_origin=(api_base or API).rstrip("/"))
         return True
-    if eff_ui == UI_MODE_AUTO and _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0):
+    if eff_ui == UI_MODE_AUTO and (_is_on_phonebox_orb_page() or _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)):
+        _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
         _play_tts_via_service(tts_audio_url=cleaned, service_origin=(api_base or API).rstrip("/"))
         return True
     _launch_orb_activity(asr_mode=asr_mode, tts_audio_url=cleaned)
@@ -1259,7 +1319,7 @@ def hangup_to_standby(
     ui_mode: str | None = None,
     asr_mode: str | None = None,
 ) -> bool:
-    global _in_call, _device_speech_active, _last_hangup_at
+    global _in_call, _device_speech_active, _turn_complete, _last_hangup_at
     global _last_turn_reply_started_epoch, _last_turn_reply_text
     with _lock:
         if not force and _device_speech_active:
@@ -1272,6 +1332,7 @@ def hangup_to_standby(
     with _lock:
         _in_call = False
         _device_speech_active = False
+        _turn_complete = True
         _last_hangup_at = time.time()
         _last_turn_reply_started_epoch = -1
         _last_turn_reply_text = ""
@@ -1307,6 +1368,8 @@ def hangup_to_standby(
     phonebox_returned = False
     if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
         phonebox_returned = _try_phonebox_goto(PHONEBOX_HOME_PAGE, countdown=0)
+        if phonebox_returned:
+            _set_phonebox_current_page(PHONEBOX_HOME_PAGE)
 
     if use_adb:
         adb(
@@ -1349,7 +1412,7 @@ def on_arbitration_won(
     wake_ack_mode: str | None = None,
 ) -> bool:
     """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb."""
-    global _last_won, _last_hangup_at, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch, _asr_received_epoch
+    global _last_won, _last_hangup_at, _in_call, _device_speech_active, _turn_complete, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     now = time.time()
     with _lock:
@@ -1367,6 +1430,7 @@ def on_arbitration_won(
         # Critical fix (Issue #3 #9): waking again from a stuck/orb state MUST clear stale
         # speech/dedup latches so the new round's ASR final is NEVER dropped or silenced!
         _device_speech_active = False
+        _turn_complete = True
         _last_text = ""
         _last_at = 0.0
         epoch = _wake_epoch
@@ -1434,6 +1498,41 @@ def on_arbitration_won(
     return True
 
 
+def on_agent_turn_complete(
+    *,
+    use_adb: bool = True,
+    api_base: str | None = None,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+    reason: str = "agent_done",
+) -> str:
+    """Handle an explicit backend agent turn-complete signal.
+
+    - If TTS audio is still playing, do NOT interrupt it; normal hangup runs on `tts_play completed`.
+    - If TTS already finished (or no audio was played) while still in call, schedule hangup now.
+    """
+    global _turn_complete
+    with _lock:
+        _turn_complete = True
+        in_call = _in_call
+        speech_active = _device_speech_active
+    if not in_call:
+        return "idle"
+    if speech_active:
+        log(f"agent turn_complete ({reason}) received during TTS playback -> deferring hangup until tts_play completed")
+        return "awaiting_tts_done"
+    log(f"agent turn_complete ({reason}) received after speech/wait -> scheduling hangup")
+    _schedule_hangup(
+        POST_TTS_HANGUP_DELAY_SECONDS,
+        use_adb=use_adb,
+        api_base=api_base,
+        force=True,
+        ui_mode=ui_mode,
+        asr_mode=asr_mode,
+    )
+    return "hangup_scheduled"
+
+
 def handle_wake_speech_event(
     ws_msg: str,
     *,
@@ -1466,6 +1565,9 @@ def handle_wake_speech_event(
             return "active"
         with _lock:
             _device_speech_active = False
+            turn_done = _turn_complete
+        if not turn_done:
+            return "awaiting_turn_complete"
         _schedule_hangup(8.0, use_adb=use_adb, api_base=api_base)
         return "completed_hangup"
 
@@ -1473,6 +1575,43 @@ def handle_wake_speech_event(
         with _lock:
             _device_speech_active = False
             was_in_call = _in_call
+            turn_done = _turn_complete
+        if get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT and was_in_call and not turn_done:
+            # Backend agent has NOT signaled turn_complete yet: stay in thinking orb,
+            # do NOT hang up after the first segment, and rely on total timeout fallback.
+            log("tts_play completed before agent turn_complete -> staying in thinking orb (awaiting end signal)")
+            if use_adb and not is_official_alarm_active():
+                _engage_official_mute("awaiting_turn_complete", use_adb=use_adb)
+            wait_snap = set_orb(
+                "thinking",
+                "继续处理中…",
+                api_base=api_base,
+                thinking_stage="waiting_agent",
+                thinking_detail="继续处理中…",
+                keep_orb=True,
+            )
+            eff_ui = get_ui_mode()
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                _ensure_phonebox_idle_for_duration(TURN_INCOMPLETE_MAX_WAIT_SECONDS + 30.0)
+                if isinstance(wait_snap, dict):
+                    _try_phonebox_push_orb_snapshot(wait_snap, keep_orb=True)
+                else:
+                    _try_phonebox_push_orb(
+                        "thinking",
+                        "继续处理中…",
+                        thinking_stage="waiting_agent",
+                        thinking_detail="继续处理中…",
+                        keep_orb=True,
+                    )
+            _schedule_hangup(
+                max(5.0, float(TURN_INCOMPLETE_MAX_WAIT_SECONDS)),
+                use_adb=use_adb,
+                api_base=api_base,
+                force=True,
+                keep_mute_for_phonebox=True,
+            )
+            return "awaiting_turn_complete"
+
         _notify_server_tts_done(api_base=api_base, reason="tts_done_logcat")
         if get_asr_mode() == ASR_MODE_OFFICIAL_INTERCEPT:
             if not was_in_call:
@@ -1732,7 +1871,12 @@ def _wait_for_chat_result(
                 last_pb = now_m
                 if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
                     _ensure_phonebox_idle_for_duration(elapsed_s + max(60.0, float(CHAT_WAIT_TIMEOUT_SECONDS)))
-                    _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+                    # Never re-goto while already on laoai-orb (or when page is unknown): re-calling
+                    # /api/goto/laoai-orb reloads the entire Custom HTML page and causes a visible flash.
+                    # Only goto back to orb when confirmed to have left orb (e.g. returned to home).
+                    if _is_confirmed_off_orb_page():
+                        if _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0):
+                            _set_phonebox_current_page(PHONEBOX_ORB_PAGE)
 
             if now_m - last_mute >= mute_interval:
                 last_mute = now_m
@@ -1764,7 +1908,7 @@ def handle_query(
     asr_source: str = "official_asr",
     ui_mode: str | None = None,
 ) -> dict[str, Any] | None:
-    global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _query_in_flight_text
+    global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _turn_complete, _query_in_flight_text
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     text = text.strip().strip('"')
     if not text:
@@ -1802,11 +1946,18 @@ def handle_query(
                 and bool(dedup_key)
                 and (dedup_key == last_key or dedup_key == reply_key)
             )
-            if same_recent or same_in_flight or same_active_speech or same_unhung_reply:
+            same_epoch_in_call = (
+                same_epoch
+                and _in_call
+                and bool(dedup_key)
+                and dedup_key == last_key
+            )
+            if same_recent or same_in_flight or same_active_speech or same_unhung_reply or same_epoch_in_call:
                 log(
                     f"ASR final deduped ({asr_source}): {text} "
                     f"(recent={same_recent} in_flight={same_in_flight} "
                     f"active_speech={same_active_speech} unhung_reply={same_unhung_reply} "
+                    f"same_epoch_in_call={same_epoch_in_call} "
                     f"epoch={_wake_epoch} window={ASR_FINAL_DEDUP_SECONDS:.0f}s)"
                 )
                 return None
@@ -1814,6 +1965,7 @@ def handle_query(
         _asr_received_epoch = _wake_epoch
         _last_asr_source = asr_source
         _query_in_flight_text = text
+        _turn_complete = False
         turn_epoch = _wake_epoch
 
     _cancel_wake_ack_mute_timer()
@@ -1881,6 +2033,7 @@ def handle_query(
     res: dict[str, Any] | None = None
     audio_url = ""
     soft_wait_active = False
+    turn_complete = True
     try:
         res = _wait_for_chat_result(
             chat_fut,
@@ -1897,8 +2050,11 @@ def handle_query(
         reply_text = str(res.get("reply_text") or "")
         audio_url = str(res.get("audio_url") or "").strip()
         audio_duration_ms = int(res.get("audio_duration_ms") or 0)
+        turn_complete = bool(res.get("turn_complete", True))
         if res.get("handled") is False and res.get("error") and not audio_url:
             raise RuntimeError(str(res.get("error")))
+        with _lock:
+            _turn_complete = turn_complete
         chat_s = time.perf_counter() - t_final
         seg_count = int(res.get("tts_seg_count") or len(res.get("audio_segments") or []) or 0)
         first_seg_ms = int(res.get("tts_first_seg_ms") or 0)
@@ -1906,6 +2062,7 @@ def handle_query(
         log(
             f"OneBot ok src={res.get('reply_source')} reply={reply_text[:100]} "
             f"audio={audio_url or 'none'} dur_ms={audio_duration_ms} chat_wait_s={chat_s:.2f} "
+            f"turn_complete={turn_complete} "
             f"tts={res.get('tts_provider','')} seg_count={seg_count} "
             f"tts_first_seg_ms={first_seg_ms} tts_total_synth_ms={total_synth_ms} "
             f"tts_concat={res.get('tts_concat_used')}"
@@ -1913,8 +2070,13 @@ def handle_query(
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
             fallback_sec = _compute_tts_hangup_fallback_seconds(audio_duration_ms)
+            wait_ceiling = (
+                fallback_sec
+                if turn_complete
+                else max(fallback_sec, float(TURN_INCOMPLETE_MAX_WAIT_SECONDS))
+            )
             if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
-                _ensure_phonebox_idle_for_duration(chat_s + fallback_sec)
+                _ensure_phonebox_idle_for_duration(chat_s + wait_ceiling)
 
             # LX04 master_mute also silences STREAM_ALARM. Unmute + verify/settle before our reply;
             # stock Speak stays held by micolauncher PLAY_AUDIO=ignore + ScrollText suppress.
@@ -1973,32 +2135,83 @@ def handle_query(
                 api_base=api_base,
             )
             if schedule_hangup:
-                # Force safety fallback following real audio duration + buffer (ceiling 600s) so
-                # long replies (e.g. 170s+) never truncate at 75s even if tts_play completed is missed.
-                _schedule_hangup(
-                    fallback_sec,
-                    use_adb=use_adb,
-                    api_base=api_base,
-                    force=True,
-                    ui_mode=eff_ui,
-                    asr_mode=eff_mode,
-                )
+                if turn_complete:
+                    # Force safety fallback following real audio duration + buffer (ceiling 600s) so
+                    # long replies (e.g. 170s+) never truncate at 75s even if tts_play completed is missed.
+                    _schedule_hangup(
+                        fallback_sec,
+                        use_adb=use_adb,
+                        api_base=api_base,
+                        force=True,
+                        ui_mode=eff_ui,
+                        asr_mode=eff_mode,
+                    )
+                else:
+                    # Turn NOT complete yet: do NOT hang up right after this audio ends;
+                    # only arm the total safety ceiling to avoid wedging forever.
+                    _schedule_hangup(
+                        wait_ceiling,
+                        use_adb=use_adb,
+                        api_base=api_base,
+                        force=True,
+                        keep_mute_for_phonebox=True,
+                        ui_mode=eff_ui,
+                        asr_mode=eff_mode,
+                    )
             return res
 
-        with _lock:
-            _last_turn_reply_started_epoch = turn_epoch
-            _last_turn_reply_text = text
-        speak_snap = set_orb(
-            "speaking",
-            reply_text,
-            api_base=api_base,
-            user_text=payload,
-            turn_source=asr_source,
-            audio_url=audio_url or None,
-            tts_duration_ms=audio_duration_ms,
-        )
-        if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(speak_snap, dict):
-            _try_phonebox_push_orb_snapshot(speak_snap)
+        if not turn_complete:
+            # Agent returned a non-final update without audio: keep thinking orb & mute alive.
+            detail_msg = reply_text[:80] if reply_text else "继续处理中…"
+            if use_adb and mute_active and not is_official_alarm_active():
+                try:
+                    guard = get_mute_guard()
+                    bump_fn = getattr(guard, "bump_watchdog", None)
+                    if callable(bump_fn):
+                        bump_fn(reason="awaiting_turn_complete")
+                except Exception as bump_exc:
+                    log(f"awaiting_turn_complete mute watchdog bump failed: {bump_exc}")
+                _device_local_mute("awaiting_turn_complete")
+            cont_snap = set_orb(
+                "thinking",
+                detail_msg,
+                api_base=api_base,
+                user_text=text,
+                turn_source=asr_source,
+                thinking_stage="waiting_agent",
+                thinking_detail=detail_msg,
+                thinking_started_at_ms=wait_started_ms,
+                keep_orb=True,
+            )
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                _ensure_phonebox_idle_for_duration(float(TURN_INCOMPLETE_MAX_WAIT_SECONDS) + 30.0)
+                if isinstance(cont_snap, dict):
+                    _try_phonebox_push_orb_snapshot(cont_snap, keep_orb=True)
+                else:
+                    _try_phonebox_push_orb(
+                        "thinking",
+                        detail_msg,
+                        text,
+                        thinking_stage="waiting_agent",
+                        thinking_detail=detail_msg,
+                        thinking_started_at_ms=wait_started_ms,
+                        keep_orb=True,
+                    )
+        else:
+            with _lock:
+                _last_turn_reply_started_epoch = turn_epoch
+                _last_turn_reply_text = text
+            speak_snap = set_orb(
+                "speaking",
+                reply_text,
+                api_base=api_base,
+                user_text=payload,
+                turn_source=asr_source,
+                audio_url=audio_url or None,
+                tts_duration_ms=audio_duration_ms,
+            )
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(speak_snap, dict):
+                _try_phonebox_push_orb_snapshot(speak_snap)
     except Exception as exc:
         err_msg = str(exc) or repr(exc)
         use_soft_wait = (
@@ -2056,12 +2269,12 @@ def handle_query(
         with _lock:
             if _query_in_flight_text == text:
                 _query_in_flight_text = ""
-        # Path B: keep mute held for active TTS (already unmuted via ensure_unmuted) or soft-wait
-        # so timeout/failure never causes a mid-retry unmute flash under mute_hold.
+        # Path B: keep mute held for active TTS (already unmuted via ensure_unmuted),
+        # incomplete agent turns, or soft-wait so timeout/waits never cause a mid-turn unmute flash.
         keep_mute_after_query = (
             eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
             and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
-            and (bool(audio_url) or soft_wait_active)
+            and (bool(audio_url) or soft_wait_active or (not turn_complete))
             and not is_official_alarm_active()
         )
         if mute_active and not keep_mute_after_query:
@@ -2071,7 +2284,20 @@ def handle_query(
                 _allow_mico_play_audio("handle_query_done")
 
     if schedule_hangup:
-        if soft_wait_active:
+        if not turn_complete and not soft_wait_active:
+            max_wait_sec = max(5.0, float(TURN_INCOMPLETE_MAX_WAIT_SECONDS))
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                _ensure_phonebox_idle_for_duration(max_wait_sec + 30.0)
+            _schedule_hangup(
+                max_wait_sec,
+                use_adb=use_adb,
+                api_base=api_base,
+                force=True,
+                keep_mute_for_phonebox=True,
+                ui_mode=eff_ui,
+                asr_mode=eff_mode,
+            )
+        elif soft_wait_active:
             soft_wait_sec = max(0.05, float(CHAT_FAILURE_SOFT_WAIT_SECONDS))
             if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
                 _ensure_phonebox_idle_for_duration(soft_wait_sec + 30.0)

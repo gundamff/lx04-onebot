@@ -15,6 +15,8 @@ from lx04_onebot.onebot.local_echo_server import (
 )
 from lx04_onebot.onebot.mock_client import MockOneBotClient
 from lx04_onebot.onebot.protocol import (
+    LX04_TURN_COMPLETE_MARKER,
+    LX04_TURN_INTERMEDIATE_MARKER,
     OneBotApiRequest,
     build_api_response,
     build_heartbeat_event,
@@ -23,6 +25,8 @@ from lx04_onebot.onebot.protocol import (
     build_reverse_ws_headers,
     extract_plain_text,
     parse_api_request,
+    parse_turn_control,
+    strip_lx04_control_markers,
 )
 from lx04_onebot.onebot.reverse_ws import OneBotReverseWSClient, WebSocketTransport
 from lx04_onebot.onebot.stdlib_ws import (
@@ -107,6 +111,8 @@ async def test_onebot_connectivity(config: OneBotConfig, *, timeout: float = 4.0
 
 __all__ = [
     "AgentGateway",
+    "LX04_TURN_COMPLETE_MARKER",
+    "LX04_TURN_INTERMEDIATE_MARKER",
     "LocalEchoOneBotGateway",
     "LocalOneBotEchoServer",
     "MockOneBotClient",
@@ -126,5 +132,7 @@ __all__ = [
     "default_echo_responder",
     "extract_plain_text",
     "parse_api_request",
+    "parse_turn_control",
+    "strip_lx04_control_markers",
     "test_onebot_connectivity",
 ]

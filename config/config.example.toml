@@ -64,8 +64,8 @@ wake_word = "小爱同学"
 takeover_on_arbitration_won = true
 # 获选后等待原厂 ASR 最终识别文本的超时时间（秒）
 asr_timeout_seconds = 10.0
-# 等待 OneBot 后端回复的超时时间（秒）
-agent_reply_timeout_seconds = 25.0
+# 等待 OneBot 后端回复的超时时间（秒；需覆盖多步工具调用耗时）
+agent_reply_timeout_seconds = 90.0
 # 短时间内相同 ASR 文本去重窗口（秒）
 asr_dedup_window_seconds = 3.0
 # 播报期间收到新的本机获选事件时是否允许尝试插话打断

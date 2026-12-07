@@ -284,6 +284,7 @@ class TurnBasedPipeline:
             tts_first_segment_ms=tts_first_segment_ms,
             tts_total_synth_ms=tts_total_synth_ms,
             tts_concat_used=tts_concat_used,
+            turn_complete=bool(getattr(reply, "turn_complete", True)),
         )
 
     def _is_duplicate_asr(self, text: str, timestamp: datetime) -> bool:
