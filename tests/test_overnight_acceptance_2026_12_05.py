@@ -364,7 +364,7 @@ def test_web_server_phonebox_pages_install_goto_cors_spectrum_and_two_dropdowns(
         assert 'data-step="phonebox"' in set_html
 
         # 3) GET /api/phonebox/page-json returns valid official PhoneBox export bundle
-        #    Default is custom-html-only (options.url == "", options.html populated) with safe idleSec >= 120.
+        #    Default is custom-html-only (options.url == "", options.html populated) with safe idleSec >= 300.
         st, _, payload = _http_json(f"{base}/api/phonebox/page-json")
         assert st == 200
         bundle = payload["bundle"]
@@ -374,7 +374,7 @@ def test_web_server_phonebox_pages_install_goto_cors_spectrum_and_two_dropdowns(
         orb_page = bundle["pages"][0]
         assert orb_page["id"] == DEFAULT_ORB_PAGE_ID
         assert orb_page["enabled"] is True
-        assert orb_page["idleSec"] >= 120
+        assert orb_page["idleSec"] >= 300
         assert orb_page["widgets"][0]["type"] == "html"
         assert orb_page["widgets"][0]["w"] == 12 and orb_page["widgets"][0]["h"] == 6
         assert orb_page["widgets"][0]["options"]["url"] == ""

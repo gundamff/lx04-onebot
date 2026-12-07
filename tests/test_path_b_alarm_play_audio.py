@@ -449,3 +449,74 @@ def test_mute_guard_watchdog_restores_micolauncher_play_audio_allow(
     finally:
         guard.release(reason="cleanup")
         _reset_bridge_state()
+
+
+def test_store_alerts_and_refresh_token_do_not_trigger_official_alarm_unmute_while_real_alarm_still_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MICO.alarm storeAlerts/refreshToken traffic must NOT unmute/allow PLAY_AUDIO; AlarmBoom/USAGE_ALARM still do."""
+    adb_cmds: list[str] = []
+    stub_guard = _StubMuteGuard()
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: stub_guard)
+    monkeypatch.setattr(device_wake_bridge, "_active_asr_mode", device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT)
+    _reset_bridge_state()
+
+    try:
+        non_alarm_lines = [
+            "12-07 09:20:01.100  1234  5678 I MICO.alarm: storeAlerts fire sync count=3",
+            "12-07 09:20:02.200  1234  5678 I MICO.alarm: refreshToken trigger auth ok",
+            "12-07 09:20:03.300  1234  5678 I MICO.alarm: syncAlerts bell=false",
+            '12-07 09:20:04.400  1234  5678 I MICO.cap: {"namespace":"Alerts","name":"SetAlert"}',
+        ]
+        for ln in non_alarm_lines:
+            assert device_wake_bridge.is_official_alarm_line(ln) is False
+
+        # Engage active dialogue mute first
+        stub_guard.acquire_fast(reason="asr_final:mico_cap")
+        adb_cmds.clear()
+        stub_guard.events.clear()
+
+        for ln in non_alarm_lines:
+            res = device_wake_bridge.process_logcat_line(
+                ln,
+                asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+                mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+                ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+                api_base="http://127.0.0.1:8875",
+                use_adb=True,
+                dispatch_async=False,
+            )
+            assert res != "official_alarm_allowed"
+
+        assert device_wake_bridge.is_official_alarm_active() is False
+        assert stub_guard._active is True
+        assert stub_guard.events == []
+        assert not any("com.xiaomi.micolauncher PLAY_AUDIO allow" in c for c in adb_cmds)
+        assert not any("ACTION_AUDIO_RESTORE" in c for c in adb_cmds)
+
+        # Genuine AlarmBoom / USAGE_ALARM lines STILL match and force PLAY_AUDIO allow + unmute
+        real_alarm_lines = [
+            "12-07 09:30:00.100  1234  5678 I ActivityManager: START u0 {cmp=com.xiaomi.micolauncher/.skills.alarm.view.AlarmBoomActivity}",
+            "12-07 09:30:01.200  1234  5678 I AudioPolicy: AudioTrack USAGE_ALARM pkg=com.xiaomi.micolauncher",
+        ]
+        for ln in real_alarm_lines:
+            assert device_wake_bridge.is_official_alarm_line(ln) is True
+
+        res_alarm = device_wake_bridge.process_logcat_line(
+            real_alarm_lines[0],
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base="http://127.0.0.1:8875",
+            use_adb=True,
+            dispatch_async=False,
+        )
+        assert res_alarm == "official_alarm_allowed"
+        assert device_wake_bridge.is_official_alarm_active() is True
+        assert stub_guard._active is False
+        assert any("cmd appops set com.xiaomi.micolauncher PLAY_AUDIO allow" in c for c in adb_cmds)
+        assert any("ACTION_AUDIO_RESTORE" in c and "official_alarm" in c for c in adb_cmds)
+        assert any(ev.startswith("release:official_alarm") for ev in stub_guard.events)
+    finally:
+        _reset_bridge_state()

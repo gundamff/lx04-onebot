@@ -2,7 +2,7 @@
 
 Covers:
 1. Host internal assist endpoints (/api/internal/apk/tts, /api/internal/apk/orb, /api/orb/tts-done)
-   preserving default MiMo voice ('茉莉'), custom-html-only PhoneBox page, idleSec>=120,
+   preserving default MiMo voice ('茉莉'), custom-html-only PhoneBox page, idleSec>=300,
    minDwellSec=0, switchCountdownSec=0, and keep_orb returnTimer guard.
 2. Live JVM integration test compiling and running the ACTUAL APK pure-Java SpeakerHttpServer,
    ProactiveSpeakCoordinator, HostAssistClient, SpeakerApiContract, and MiniJson over real TCP
@@ -249,7 +249,7 @@ def test_host_internal_apk_assist_tts_and_orb_preserve_custom_html_and_default_v
         assert runtime.config.tts.mimo_voice == "茉莉"
         assert runtime.config.tts.mimo_model == "mimo-v2.5-tts"
 
-        # 1. POST /api/internal/apk/orb enforces minDwell=0, switchCountdown=0, idleSec>=120, custom-html-only
+        # 1. POST /api/internal/apk/orb enforces minDwell=0, switchCountdown=0, idleSec>=300, custom-html-only
         code, _, raw = _http_raw(
             f"{host_base}/api/internal/apk/orb",
             method="POST",
@@ -280,7 +280,7 @@ def test_host_internal_apk_assist_tts_and_orb_preserve_custom_html_and_default_v
         assert pb.settings["display"]["minDwellSec"] == 0
         assert pb.settings["display"]["switchCountdownSec"] == 0
         orb_page = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
-        assert orb_page["idleSec"] >= 120
+        assert orb_page["idleSec"] >= 300
         assert orb_page["widgets"][0]["options"]["url"] == ""
         assert orb_page["widgets"][0]["options"]["html"] == "<div>custom-html-only</div>"
         assert pb.goto_calls[-1] == {"page": DEFAULT_ORB_PAGE_ID, "countdown": 0}
@@ -664,7 +664,7 @@ def test_compiled_java_apk_http_server_end_to_end(tmp_path: Path) -> None:
         assert pb.settings["display"]["minDwellSec"] == 0
         assert pb.settings["display"]["switchCountdownSec"] == 0
         orb_pg = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
-        assert orb_pg["idleSec"] >= 120
+        assert orb_pg["idleSec"] >= 300
         assert orb_pg["widgets"][0]["options"]["url"] == ""
         assert pb.goto_calls[-1] == {"page": DEFAULT_ORB_PAGE_ID, "countdown": 0}
         ev = _events()

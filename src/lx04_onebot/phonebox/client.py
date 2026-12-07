@@ -27,6 +27,7 @@ DEFAULT_PHONEBOX_AGENT_URL = "http://127.0.0.1:8765"
 DEFAULT_ORB_PAGE_ID = "laoai-orb"
 DEFAULT_ADMIN_SETTINGS_PAGE_ID = "laoai-settings"
 DEFAULT_ADMIN_SHORTCUT_ID = "laoai-settings"
+DEFAULT_ORB_IDLE_RETURN_SECONDS = 300
 
 _MD_TO_PLAIN_JS = r"""  function mdToPlain(raw) {
     var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
@@ -75,7 +76,7 @@ def build_custom_html_orb_snippet(
     lx04_base_url: str,
     *,
     home_page: str = "home",
-    idle_return_seconds: int = 120,
+    idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
 ) -> str:
     """Build a compact 4-inch landscape Custom HTML orb snippet for PhoneBox's `html` widget.
 
@@ -92,7 +93,7 @@ def build_custom_html_orb_snippet(
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
     home_js = json.dumps((home_page or "home").strip() or "home")
-    idle_ms = max(3000, int(idle_return_seconds) * 1000) if idle_return_seconds > 0 else 120000
+    idle_ms = max(3000, int(idle_return_seconds) * 1000) if idle_return_seconds > 0 else DEFAULT_ORB_IDLE_RETURN_SECONDS * 1000
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
@@ -300,10 +301,13 @@ def build_custom_html_orb_snippet(
     var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
     if (telapsed) telapsed.textContent = sec > 0 ? (sec + "s") : "";
     var isSynth = thinkStage === "synthesizing";
+    var isSoftWait = thinkStage === "soft_wait";
     if (tbar) tbar.className = "tbar" + (isSynth ? " stage-synth" : "");
     var lbl = thinkDetail || "思考中…";
     if (isSynth) {{
       lbl = thinkDetail || "已收到回复，正在合成语音…";
+    }} else if (isSoftWait) {{
+      lbl = thinkDetail || "回复稍慢，正在等待重试…";
     }} else if (!lastThink) {{
       if (sec >= 12) lbl = "回复较长，请稍候…";
       else if (sec >= 5) lbl = "模型深度思考中…";
@@ -314,7 +318,9 @@ def build_custom_html_orb_snippet(
       tscroll.classList.remove("has-stream");
       ttext.textContent = isSynth
         ? "文本已就绪，正在生成自然语音播报…"
-        : (sec >= 10 ? "对话耗时稍长，正在整理完整回答…" : "已收到问题，正在等待助手思考回复…");
+        : (isSoftWait
+            ? "当前等待超时，仍在保持连接，请稍候或再问一次…"
+            : (sec >= 10 ? "对话耗时稍长，正在整理完整回答…" : "已收到问题，正在等待助手思考回复…"));
     }}
   }}
 
@@ -477,7 +483,7 @@ def build_orb_page_config(
     title: str = "老爱表情球",
     icon: str = "⚪",
     home_page: str = "home",
-    idle_return_seconds: int = 120,
+    idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page object hosting the LaoAi orb (custom-html-only default)."""
@@ -573,7 +579,7 @@ def build_exportable_pages_bundle(
     title: str = "老爱表情球",
     icon: str = "⚪",
     home_page: str = "home",
-    idle_return_seconds: int = 120,
+    idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
 ) -> dict[str, Any]:
     """Build an official PhoneBox export/import bundle (`{"phonebox": "pages", "version": 1, "pages": [...]}`)."""
@@ -686,7 +692,7 @@ class PhoneBoxClient:
         self,
         *,
         orb_page_id: str = DEFAULT_ORB_PAGE_ID,
-        min_idle_sec: int = 120,
+        min_idle_sec: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     ) -> bool:
         """Enforce minDwellSec=0, switchCountdownSec=0, and laoai-orb idleSec>=min_idle_sec.
 
@@ -757,7 +763,7 @@ class PhoneBoxClient:
         title: str = "老爱表情球",
         icon: str = "⚪",
         home_page: str = "home",
-        idle_return_seconds: int = 120,
+        idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
         use_url_widget: bool = False,
         include_admin_page: bool = True,
     ) -> PhoneBoxInstallResult:

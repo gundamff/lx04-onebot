@@ -46,8 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--idle-sec",
         type=int,
-        default=120,
-        help="PhoneBox idle return safety timeout seconds (default: 120; must exceed chat wait + TTS)",
+        default=300,
+        help="PhoneBox idle return safety timeout seconds (default: 300; must exceed chat wait + long TTS)",
     )
     parser.add_argument(
         "--custom-html-only",

@@ -1848,7 +1848,8 @@ class PreviewRuntime:
             eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
             client = PhoneBoxClient(eff_agent, timeout=2.0)
             target_page = pb.orb_page_id or "laoai-orb"
-            min_idle = max(120, int(pb.idle_return_seconds or 120))
+            tts_sec = int((tts_duration_ms or 0) / 1000)
+            min_idle = max(300, int(pb.idle_return_seconds or 300), min(900, tts_sec + 60))
             if goto_orb:
                 try:
                     client.ensure_instant_switch(orb_page_id=target_page, min_idle_sec=min_idle)
@@ -1861,7 +1862,7 @@ class PreviewRuntime:
                 except Exception as exc:
                     phonebox_error = str(exc)
             try:
-                client.push_value("laoai", build_orb_push_payload(snap), ttl=120)
+                client.push_value("laoai", build_orb_push_payload(snap), ttl=min_idle)
                 phonebox_push_ok = True
             except Exception as exc:
                 if not phonebox_error:

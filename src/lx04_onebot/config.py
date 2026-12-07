@@ -336,7 +336,7 @@ class PhoneBoxConfig:
     orb_page_title: str = "老爱表情球"
     orb_page_icon: str = "⚪"
     home_page: str = "home"
-    idle_return_seconds: int = 120
+    idle_return_seconds: int = 300
     public_base_url: str = ""
 
 

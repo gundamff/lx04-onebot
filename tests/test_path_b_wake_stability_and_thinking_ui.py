@@ -94,6 +94,9 @@ def test_allow_short_wake_ack_mutes_deterministically_after_grace_and_not_during
         def __init__(self) -> None:
             self._active = False
 
+        def acquire(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            return self.acquire_fast(reason=reason)
+
         def acquire_fast(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
             self._active = True
             mute_calls.append(f"acquire_fast:{reason}")
@@ -186,7 +189,7 @@ def test_allow_short_wake_ack_mutes_deterministically_after_grace_and_not_during
 def test_ensure_phonebox_instant_switch_bumps_short_idle_sec_and_preserves_custom_html(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A.2/A.3/A.4: Force minDwell=0, switchCountdown=0, bump laoai-orb idleSec 15->120, keep options.url=''."""
+    """A.2/A.3/A.4: Force minDwell=0, switchCountdown=0, bump laoai-orb idleSec 15->300, keep options.url=''."""
     stored: dict[str, Any] = {
         "display": {"minDwellSec": 15, "switchCountdownSec": 3},
         "pages": [
@@ -217,6 +220,7 @@ def test_ensure_phonebox_instant_switch_bumps_short_idle_sec_and_preserves_custo
 
     monkeypatch.setattr(device_wake_bridge, "get_phonebox_client", lambda: FakePB())
     monkeypatch.setattr(device_wake_bridge, "_phonebox_instant_switch_ready", False)
+    monkeypatch.setattr(device_wake_bridge, "_phonebox_orb_idle_sec_ensured", 0)
     monkeypatch.setattr(device_wake_bridge, "PHONEBOX_ORB_PAGE", DEFAULT_ORB_PAGE_ID)
 
     device_wake_bridge._ensure_phonebox_instant_switch()
@@ -225,7 +229,7 @@ def test_ensure_phonebox_instant_switch_bumps_short_idle_sec_and_preserves_custo
     assert out["display"]["minDwellSec"] == 0
     assert out["display"]["switchCountdownSec"] == 0
     orb_pg = next(p for p in out["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
-    assert orb_pg["idleSec"] >= 120
+    assert orb_pg["idleSec"] >= 300
     # Custom-html-only preserved untouched
     assert orb_pg["widgets"][0]["options"]["url"] == ""
     assert orb_pg["widgets"][0]["options"]["html"] == "<div>custom</div>"
@@ -233,7 +237,7 @@ def test_ensure_phonebox_instant_switch_bumps_short_idle_sec_and_preserves_custo
 
 def test_build_orb_page_config_defaults_to_custom_html_only_and_safe_idle_sec() -> None:
     page = build_orb_page_config("http://192.168.31.161:8875")
-    assert page["idleSec"] >= 120
+    assert page["idleSec"] >= 300
     opts = page["widgets"][0]["options"]
     assert opts["url"] == ""
     assert "thinkUi" in opts["html"]
@@ -543,3 +547,373 @@ def test_custom_html_orb_js_thinking_spectrum_and_safe_gohome_in_node() -> None:
     )
     proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True, timeout=10)
     assert "CUSTOM_ORB_JS_OK" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# Path B long-TTS UX: hangup fallback, dynamic idle bump, unmute settle,
+# thinking heartbeat, and soft-wait without mid-retry unmute flash
+# ---------------------------------------------------------------------------
+
+
+def test_tts_hangup_fallback_follows_long_duration_with_ceiling_and_bumps_phonebox_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """169920ms reply schedules ~177.92s hangup (NOT 75s), ceiling applies, and PhoneBox idleSec covers long durations."""
+    assert device_wake_bridge._compute_tts_hangup_fallback_seconds(169920) == pytest.approx(177.92, abs=0.05)
+    assert device_wake_bridge._compute_tts_hangup_fallback_seconds(2000) == pytest.approx(
+        device_wake_bridge.TTS_HANGUP_FALLBACK_MIN_SECONDS
+    )
+    assert device_wake_bridge._compute_tts_hangup_fallback_seconds(900_000) == pytest.approx(
+        device_wake_bridge.TTS_HANGUP_FALLBACK_MAX_SECONDS
+    )
+
+    stored: dict[str, Any] = {
+        "display": {"minDwellSec": 0, "switchCountdownSec": 0},
+        "pages": [
+            {"id": "home", "title": "首页", "idleSec": 0, "widgets": []},
+            {"id": DEFAULT_ORB_PAGE_ID, "title": "老爱表情球", "idleSec": 120, "widgets": []},
+        ],
+    }
+    put_payloads: list[dict[str, Any]] = []
+    scheduled_hangups: list[tuple[float, dict[str, Any]]] = []
+
+    class FakePB:
+        def get_settings(self) -> dict[str, Any]:
+            return json.loads(json.dumps(stored))
+
+        def put_settings(self, cfg: dict[str, Any]) -> dict[str, Any]:
+            stored["pages"] = json.loads(json.dumps(cfg["pages"]))
+            stored["display"] = json.loads(json.dumps(cfg["display"]))
+            put_payloads.append(cfg)
+            return {"ok": True}
+
+        def goto_page(self, page: str, *, countdown: int = 0) -> dict[str, Any]:
+            return {"ok": True}
+
+        def push_value(self, key: str, value: Any, *, ttl: int = 300) -> dict[str, Any]:
+            return {"ok": True}
+
+    monkeypatch.setattr(device_wake_bridge, "get_phonebox_client", lambda: FakePB())
+    monkeypatch.setattr(device_wake_bridge, "_phonebox_instant_switch_ready", False)
+    monkeypatch.setattr(device_wake_bridge, "_phonebox_orb_idle_sec_ensured", 0)
+    monkeypatch.setattr(device_wake_bridge, "PHONEBOX_ORB_PAGE", DEFAULT_ORB_PAGE_ID)
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda *a, **kw: {"orb_state": a[0] if a else "idle"})
+    monkeypatch.setattr(device_wake_bridge, "play_tts_on_device", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_schedule_hangup",
+        lambda delay, **kw: scheduled_hangups.append((delay, kw)),
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "api_json",
+        lambda path, payload=None, **kw: {
+            "handled": True,
+            "reply_text": "这是一段很长的回答",
+            "audio_url": "/api/audio/long_169s.wav",
+            "audio_duration_ms": 169920,
+        },
+    )
+
+    device_wake_bridge._last_text = ""
+    device_wake_bridge._last_at = 0.0
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._last_turn_reply_started_epoch = -1
+    device_wake_bridge._last_turn_reply_text = ""
+    device_wake_bridge._query_in_flight_text = ""
+
+    res = device_wake_bridge.handle_query(
+        "讲一个很长的故事",
+        use_adb=False,
+        schedule_hangup=True,
+        api_base="http://127.0.0.1:8875",
+        bypass_dedup=True,
+        asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+    )
+    assert res is not None and res["audio_duration_ms"] == 169920
+    assert len(scheduled_hangups) == 1
+    delay, _ = scheduled_hangups[0]
+    assert delay == pytest.approx(177.92, abs=0.05)
+    assert delay > 170.0 and delay != 75.0
+    orb_pg = next(p for p in stored["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
+    assert orb_pg["idleSec"] >= 300
+
+    # Even longer duration (e.g. 420s) dynamically bumps PhoneBox idleSec beyond 300
+    device_wake_bridge._ensure_phonebox_idle_for_duration(420.0)
+    orb_pg_long = next(p for p in stored["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
+    assert orb_pg_long["idleSec"] >= 450
+
+
+def test_unmute_settle_invoked_before_play_tts_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Path B official_intercept verifies/settles unmute with UNMUTE_SETTLE_SECONDS strictly BEFORE play_tts_on_device."""
+    events: list[tuple[str, Any]] = []
+
+    class TrackingMuteGuard:
+        def __init__(self) -> None:
+            self._active = False
+
+        def acquire(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            return self.acquire_fast(reason=reason)
+
+        def acquire_fast(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            self._active = True
+            events.append(("acquire_fast", reason))
+            return lx04_audio_mute.MuteAcquireResult(
+                ok=True,
+                backend_used="master_mute",
+                muted_by_us=True,
+                was_already_muted=False,
+                snapshot=lx04_audio_mute.AudioMuteSnapshot(master_mute=False, raw_ok=True),
+            )
+
+        def ensure_unmuted(
+            self,
+            *,
+            reason: str = "before_our_tts_audible",
+            settle_seconds: float = 0.18,
+            **kw: Any,
+        ) -> bool:
+            self._active = False
+            events.append(("ensure_unmuted", (reason, settle_seconds)))
+            return True
+
+        def release(self, *, reason: str = "", force: bool = False) -> bool:
+            self._active = False
+            events.append(("release", reason))
+            return True
+
+    guard = TrackingMuteGuard()
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: guard)
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda *a, **kw: True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_ensure_phonebox_idle_for_duration", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_suppress_competing_playback", lambda: events.append(("suppress", "")))
+    monkeypatch.setattr(device_wake_bridge, "_device_local_mute", lambda reason="": events.append(("local_mute", reason)))
+    monkeypatch.setattr(device_wake_bridge, "_device_local_restore", lambda reason="": events.append(("local_restore", reason)))
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda *a, **kw: {"orb_state": a[0] if a else "idle"})
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "play_tts_on_device",
+        lambda audio_url, **kw: events.append(("play_tts_on_device", audio_url)) or True,
+    )
+    monkeypatch.setattr(device_wake_bridge, "UNMUTE_SETTLE_SECONDS", 0.21)
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "api_json",
+        lambda path, payload=None, **kw: {
+            "handled": True,
+            "reply_text": "你好",
+            "audio_url": "/api/audio/reply.wav",
+            "audio_duration_ms": 5000,
+        },
+    )
+
+    device_wake_bridge.clear_official_alarm_state()
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._last_text = ""
+    device_wake_bridge._last_at = 0.0
+    device_wake_bridge._query_in_flight_text = ""
+
+    res = device_wake_bridge.handle_query(
+        "测试播报前解除静音",
+        use_adb=True,
+        schedule_hangup=False,
+        api_base="http://127.0.0.1:8875",
+        bypass_dedup=True,
+        asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+        ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+    )
+    assert res is not None and res["handled"] is True
+    assert guard._active is False  # Must NOT keep mute active through TTS
+
+    names = [e[0] for e in events]
+    assert "local_restore" in names
+    assert "ensure_unmuted" in names
+    assert "play_tts_on_device" in names
+    idx_restore = names.index("local_restore")
+    idx_ensure = names.index("ensure_unmuted")
+    idx_play = names.index("play_tts_on_device")
+    assert idx_restore < idx_ensure < idx_play
+    assert events[idx_ensure][1] == ("before_our_tts_audible", pytest.approx(0.21))
+
+
+def test_audio_mute_guard_ensure_unmuted_retries_until_verified_and_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AudioServiceMuteGuard.ensure_unmuted releases, retries if isMasterMute stays True, and sleeps settle_seconds."""
+    master_checks = [True, False]
+    set_calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fake_adb(*args: str) -> subprocess.CompletedProcess[str]:
+        cmd = " ".join(args)
+        if "service call audio 6" in cmd:
+            muted = master_checks.pop(0) if master_checks else False
+            val = "00000001" if muted else "00000000"
+            return _cp(stdout=f"Result: Parcel(00000000 {val} '........')")
+        if "service call audio 7 i32 0" in cmd:
+            set_calls.append(0)
+            return _cp(stdout="Result: Parcel(00000000 '....')")
+        return _cp(stdout="Result: Parcel(00000000 '....')")
+
+    monkeypatch.setattr(lx04_audio_mute.time, "sleep", lambda sec: sleeps.append(sec))
+    guard = lx04_audio_mute.AudioServiceMuteGuard(
+        adb_runner=fake_adb,
+        backend="master_mute",
+        verify_with_dumpsys=False,
+        log_fn=lambda _: None,
+    )
+    guard._active = True
+    guard._active_backend = "master_mute"
+
+    verified = guard.ensure_unmuted(
+        reason="before_our_tts_audible",
+        max_attempts=3,
+        retry_delay_seconds=0.05,
+        settle_seconds=0.18,
+    )
+    assert verified is True
+    assert len(set_calls) >= 2  # initial release + retry after first isMasterMute==True
+    assert sleeps == [pytest.approx(0.05), pytest.approx(0.18)]
+
+
+def test_long_wait_thinking_heartbeat_and_timeout_soft_wait_no_mid_unmute_under_mute_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Long /api/chat fires thinking/PhoneBox/mute heartbeats; timeout under mute_hold enters soft_wait without mid-unmute."""
+    mute_events: list[str] = []
+    local_mutes: list[str] = []
+    local_restores: list[str] = []
+    allow_mico: list[str] = []
+    orb_states: list[tuple[str, dict[str, Any]]] = []
+    pb_pushes: list[dict[str, Any]] = []
+    pb_gotos: list[str] = []
+    scheduled_hangups: list[tuple[float, dict[str, Any]]] = []
+
+    class StubGuard:
+        def __init__(self) -> None:
+            self._active = False
+
+        def acquire(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            return self.acquire_fast(reason=reason)
+
+        def acquire_fast(self, *, reason: str = "") -> lx04_audio_mute.MuteAcquireResult:
+            self._active = True
+            mute_events.append(f"acquire_fast:{reason}")
+            return lx04_audio_mute.MuteAcquireResult(
+                ok=True,
+                backend_used="master_mute",
+                muted_by_us=True,
+                was_already_muted=False,
+                snapshot=lx04_audio_mute.AudioMuteSnapshot(master_mute=False, raw_ok=True),
+            )
+
+        def bump_watchdog(self, *, reason: str = "") -> None:
+            mute_events.append(f"bump:{reason}")
+
+        def release(self, *, reason: str = "", force: bool = False) -> bool:
+            self._active = False
+            mute_events.append(f"release:{reason}")
+            return True
+
+    guard = StubGuard()
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: guard)
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_suppress_competing_playback", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_ensure_phonebox_idle_for_duration", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda page, **kw: pb_gotos.append(page) or True)
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_try_phonebox_push_orb",
+        lambda state, subtitle, user_text="", **kw: pb_pushes.append({"state": state, **kw}),
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_try_phonebox_push_orb_snapshot",
+        lambda snap, **kw: pb_pushes.append({"snap": snap, **kw}),
+    )
+    monkeypatch.setattr(device_wake_bridge, "_device_local_mute", lambda reason="": local_mutes.append(reason))
+    monkeypatch.setattr(device_wake_bridge, "_device_local_restore", lambda reason="": local_restores.append(reason))
+    monkeypatch.setattr(device_wake_bridge, "_allow_mico_play_audio", lambda reason="": allow_mico.append(reason) or True)
+    monkeypatch.setattr(device_wake_bridge, "_ignore_mico_play_audio", lambda reason="": True)
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "set_orb",
+        lambda state, subtitle, **kw: (
+            orb_states.append((state, kw))
+            or {
+                "orb_state": state,
+                "subtitle": subtitle,
+                "thinking_stage": kw.get("thinking_stage", ""),
+                "keep_orb": kw.get("keep_orb", False),
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_schedule_hangup",
+        lambda delay, **kw: scheduled_hangups.append((delay, kw)),
+    )
+    monkeypatch.setattr(device_wake_bridge, "CHAT_THINKING_HEARTBEAT_SECONDS", 0.04)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_DEVICE_MUTE_BUMP_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_WAIT_TIMEOUT_SECONDS", 0.16)
+    monkeypatch.setattr(device_wake_bridge, "CHAT_FAILURE_SOFT_WAIT_SECONDS", 25.0)
+
+    def _slow_timeout_chat(path: str, payload: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        time.sleep(0.35)
+        return {"handled": True, "reply_text": "late", "audio_url": ""}
+
+    monkeypatch.setattr(device_wake_bridge, "api_json", _slow_timeout_chat)
+
+    device_wake_bridge.clear_official_alarm_state()
+    device_wake_bridge._in_call = True
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._last_text = ""
+    device_wake_bridge._last_at = 0.0
+    device_wake_bridge._query_in_flight_text = ""
+
+    res = device_wake_bridge.handle_query(
+        "写一篇长文章",
+        use_adb=True,
+        schedule_hangup=True,
+        api_base="http://127.0.0.1:8875",
+        bypass_dedup=True,
+        asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+        ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+    )
+    assert res is not None
+    assert res["handled"] is False
+    assert res.get("soft_wait") is True
+
+    # 1. During wait: heartbeat pushed thinking + PhoneBox keepalive goto + mute watchdog bump
+    assert any(ev == "bump:chat_wait_keepalive" for ev in mute_events)
+    assert any(r == "chat_wait_keepalive" for r in local_mutes)
+    assert len(pb_gotos) >= 2  # initial thinking + at least one keepalive goto
+    assert any(p.get("keep_orb") is True for p in pb_pushes)
+
+    # 2. On timeout under mute_hold: MUST NOT mid-unmute or flash error!
+    assert guard._active is True
+    assert not any(ev.startswith("release:") for ev in mute_events)
+    assert local_restores == []
+    assert allow_mico == []
+    assert any(ev == "bump:chat_soft_wait" for ev in mute_events)
+    assert any(r == "chat_soft_wait" for r in local_mutes)
+    assert orb_states[-1][0] == "thinking"
+    assert orb_states[-1][1].get("thinking_stage") == "soft_wait"
+    assert orb_states[-1][1].get("keep_orb") is True
+    assert not any(st == "error" for st, _ in orb_states)
+
+    # 3. Deliberate soft-wait hangup scheduled for CHAT_FAILURE_SOFT_WAIT_SECONDS (25s), not 12s
+    assert len(scheduled_hangups) == 1
+    assert scheduled_hangups[0][0] == pytest.approx(25.0)
+    assert scheduled_hangups[0][1].get("keep_mute_for_phonebox") is True

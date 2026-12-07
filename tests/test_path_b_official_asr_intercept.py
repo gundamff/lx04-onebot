@@ -424,3 +424,141 @@ def test_path_b_scripts_and_android_shell_contract() -> None:
     assert "WakeSpeechHelper.playExternalTts(" in main_java
     assert "public static synchronized void playExternalTts(" in helper_java
     assert "public static void clearCaptionsOnly(" in helper_java
+
+
+def test_asr_dedup_persists_while_device_speech_active_even_after_in_flight_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Late mico_speech after long chat wait (>45s) + cleared _query_in_flight_text must be deduped during active TTS."""
+    chat_calls: list[str] = []
+    play_calls: list[str] = []
+
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda *a, **kw: True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_ensure_phonebox_idle_for_duration", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_schedule_hangup", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_schedule_ensure_process_warm", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda *a, **kw: {"orb_state": a[0] if a else "idle"})
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "play_tts_on_device",
+        lambda audio_url, **kw: play_calls.append(audio_url) or True,
+    )
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "api_json",
+        lambda path, payload=None, **kw: (
+            chat_calls.append(str((payload or {}).get("text") or ""))
+            or {
+                "handled": True,
+                "reply_text": "一段很长的回答",
+                "audio_url": "/api/audio/long_reply.wav",
+                "audio_duration_ms": 169920,
+            }
+        ),
+    )
+
+    device_wake_bridge._cancel_hangup_timer()
+    device_wake_bridge._cancel_wake_ack_mute_timer()
+    device_wake_bridge._cancel_no_asr_timer()
+    device_wake_bridge._last_won = 0.0
+    device_wake_bridge._in_call = False
+    device_wake_bridge._device_speech_active = False
+    device_wake_bridge._last_text = ""
+    device_wake_bridge._last_at = 0.0
+    device_wake_bridge._last_turn_reply_started_epoch = -1
+    device_wake_bridge._last_turn_reply_text = ""
+    device_wake_bridge._query_in_flight_text = ""
+
+    try:
+        # 1. Fresh wake + first mico_cap ASR final starts TTS
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base="http://127.0.0.1:8875",
+            use_adb=False,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        first = device_wake_bridge.handle_query(
+            "帮我介绍一下量子计算",
+            use_adb=False,
+            schedule_hangup=True,
+            api_base="http://127.0.0.1:8875",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            asr_source="mico_cap",
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert first is not None and first["handled"] is True
+        assert device_wake_bridge._device_speech_active is True
+        assert device_wake_bridge._query_in_flight_text == ""
+        assert len(chat_calls) == 1
+        assert len(play_calls) == 1
+
+        # 2. Simulate >45s elapsed (past ASR_FINAL_DEDUP_SECONDS) while TTS is STILL playing
+        device_wake_bridge._last_at = time.time() - (device_wake_bridge.ASR_FINAL_DEDUP_SECONDS + 30.0)
+        late_dup = device_wake_bridge.handle_query(
+            "帮我介绍一下量子计算。",
+            use_adb=False,
+            schedule_hangup=True,
+            api_base="http://127.0.0.1:8875",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            asr_source="mico_speech",
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert late_dup is None
+        assert len(chat_calls) == 1
+        assert len(play_calls) == 1
+
+        # 3. Even if _device_speech_active flips False right before hangup (same wake, not yet hung up), still deduped
+        device_wake_bridge._device_speech_active = False
+        pre_hangup_dup = device_wake_bridge.handle_query(
+            "帮我介绍一下量子计算！",
+            use_adb=False,
+            schedule_hangup=True,
+            api_base="http://127.0.0.1:8875",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            asr_source="mico_speech",
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert pre_hangup_dup is None
+        assert len(chat_calls) == 1
+
+        # 4. After hangup_to_standby + fresh ARB_WON, same utterance is accepted cleanly in the new turn
+        device_wake_bridge.hangup_to_standby(
+            use_adb=False,
+            api_base="http://127.0.0.1:8875",
+            force=True,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        )
+        device_wake_bridge._last_won = 0.0
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base="http://127.0.0.1:8875",
+            use_adb=False,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        ) is True
+        second_turn = device_wake_bridge.handle_query(
+            "帮我介绍一下量子计算",
+            use_adb=False,
+            schedule_hangup=True,
+            api_base="http://127.0.0.1:8875",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            asr_source="mico_cap",
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert second_turn is not None and second_turn["handled"] is True
+        assert len(chat_calls) == 2
+        assert len(play_calls) == 2
+    finally:
+        device_wake_bridge._cancel_hangup_timer()
+        device_wake_bridge._cancel_wake_ack_mute_timer()
+        device_wake_bridge._cancel_no_asr_timer()
+        device_wake_bridge._device_speech_active = False
+        device_wake_bridge._in_call = False
+        device_wake_bridge._last_turn_reply_started_epoch = -1
+        device_wake_bridge._last_turn_reply_text = ""
+        device_wake_bridge._query_in_flight_text = ""

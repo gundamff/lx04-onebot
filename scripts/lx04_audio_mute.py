@@ -592,6 +592,67 @@ class AudioServiceMuteGuard:
                 self._arm_watchdog_locked()
                 self._log(f"watchdog re-armed ({reason}) for {self.watchdog_seconds:.0f}s")
 
+    def ensure_unmuted(
+        self,
+        *,
+        reason: str = "before_our_tts_audible",
+        max_attempts: int = 4,
+        retry_delay_seconds: float = 0.08,
+        settle_seconds: float = 0.18,
+    ) -> bool:
+        """Release mute, verify device mute state actually cleared, and settle before STREAM_ALARM play.
+
+        LX04 master_mute silences STREAM_ALARM too; verifying isMasterMute==False (retrying if a
+        queued device-side mute or Binder lag left it True) plus a brief settle prevents leading
+        TTS syllables from being clipped.
+        """
+        if self.backend == "disabled":
+            return True
+
+        self.release(reason=reason, force=True)
+        attempts = max(1, int(max_attempts))
+        verified = False
+
+        if self.backend in {"auto", "master_mute"}:
+            for attempt in range(attempts):
+                ok_q, val_q, detail_q = self._service_call([str(self.tx_is_master_mute)])
+                if ok_q and val_q is False:
+                    verified = True
+                    break
+                if ok_q and val_q is True:
+                    ok_u, detail_u = self._call_set_master_mute(False)
+                    self._log(
+                        f"unmute verify retry {attempt + 1}/{attempts} ({reason}): "
+                        f"master_mute still True -> setMasterMute(0) ok={ok_u} detail={detail_u[:100]}"
+                    )
+                    if attempt + 1 < attempts and retry_delay_seconds > 0:
+                        time.sleep(retry_delay_seconds)
+                    continue
+                self._log(f"unmute verify probe unavailable ({reason}): {detail_q[:100]}")
+                break
+        elif self.backend == "stream_music_mute":
+            for attempt in range(attempts):
+                snap = self.snapshot()
+                if snap.stream_music_muted is False:
+                    verified = True
+                    break
+                if snap.stream_music_muted is True:
+                    ok_u, detail_u = self._call_adjust_stream_music_mute(False)
+                    self._log(
+                        f"unmute verify retry {attempt + 1}/{attempts} ({reason}): "
+                        f"STREAM_MUSIC still muted -> unmute ok={ok_u} detail={detail_u[:100]}"
+                    )
+                    if attempt + 1 < attempts and retry_delay_seconds > 0:
+                        time.sleep(retry_delay_seconds)
+                    continue
+                break
+
+        if not verified:
+            self._log(f"unmute verify incomplete after {attempts} attempt(s) ({reason})")
+        if settle_seconds > 0:
+            time.sleep(settle_seconds)
+        return verified
+
     def release(self, *, reason: str = "tts_done", force: bool = False) -> bool:
         """Restore main playback mute to its pre-acquire snapshot (idempotent).
 

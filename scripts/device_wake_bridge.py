@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import time
 import urllib.error
 import urllib.request
@@ -76,7 +76,16 @@ WAKE_ACK_MODE_SUPPRESS = "suppress"
 VALID_WAKE_ACK_MODES = (WAKE_ACK_MODE_ALLOW_SHORT, WAKE_ACK_MODE_SUPPRESS)
 WAKE_ACK_GRACE_SECONDS = float(os.environ.get("LX04_WAKE_ACK_GRACE_SEC", "1.5"))
 WAKE_NO_ASR_TIMEOUT_SECONDS = float(os.environ.get("LX04_WAKE_NO_ASR_TIMEOUT_SEC", "16.0"))
-PHONEBOX_ORB_MIN_IDLE_SEC = 120
+PHONEBOX_ORB_MIN_IDLE_SEC = 300
+TTS_HANGUP_FALLBACK_MIN_SECONDS = 18.0
+TTS_HANGUP_FALLBACK_BUFFER_SECONDS = 8.0
+TTS_HANGUP_FALLBACK_MAX_SECONDS = 600.0
+UNMUTE_SETTLE_SECONDS = float(os.environ.get("LX04_UNMUTE_SETTLE_SEC", "0.18"))
+CHAT_WAIT_TIMEOUT_SECONDS = 95.0
+CHAT_THINKING_HEARTBEAT_SECONDS = float(os.environ.get("LX04_THINKING_HEARTBEAT_SEC", "8.0"))
+CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS = float(os.environ.get("LX04_PHONEBOX_KEEPALIVE_SEC", "24.0"))
+CHAT_DEVICE_MUTE_BUMP_INTERVAL_SECONDS = float(os.environ.get("LX04_DEVICE_MUTE_BUMP_SEC", "24.0"))
+CHAT_FAILURE_SOFT_WAIT_SECONDS = float(os.environ.get("LX04_CHAT_FAIL_SOFT_WAIT_SEC", "25.0"))
 FORCE_STOP_RE = re.compile(
     r"Force (?:stopping|stop package).*io\.github\.gundamff\.lx04onebot",
     re.I,
@@ -155,13 +164,22 @@ NATIVE_SPEAK_RE = re.compile(
 SCROLL_TEXT_RE = re.compile(r"ScrollTextActivity", re.I)
 # Official Xiaomi MicoLauncher alarm / reminder / timer firing patterns.
 # Deliberately excludes generic Android AlarmManager ticks, Alerts.SetAlert/DeleteAlert,
-# and our own io.github.gundamff.lx04onebot STREAM_ALARM TTS lines.
+# non-ringing MICO.alarm storeAlerts/refreshToken traffic, and our own STREAM_ALARM TTS lines.
+OFFICIAL_ALARM_DENY_RE = re.compile(
+    r"\b(?:"
+    r"storeAlerts?|saveAlerts?|loadAlerts?|getAlerts?|syncAlerts?|queryAlerts?|fetchAlerts?"
+    r"|updateAlerts?|deleteAlerts?|removeAlerts?|clearAlerts?|parseAlerts?|cacheAlerts?"
+    r"|refreshToken|accessToken|authToken|tokenRefresh"
+    r"|SetAlert|DeleteAlert|StopAlert"
+    r")\b",
+    re.I,
+)
 OFFICIAL_ALARM_RE = re.compile(
     r"(?:"
     r"(?:Alarm|Timer|Reminder|CountDown)Boom(?:Activity)?"
     r"|\bAlarmRingActivity\b"
     r"|com\.xiaomi\.micolauncher/[^\s}]*(?:Alarm|Timer|Reminder|Alert)[^\s}]*Activity"
-    r"|\bMICO\.(?:alarm|reminder|alert)\b.*?(?:boom|ring|start|play|fire|trigger|alert|bell|sound)"
+    r"|\bMICO\.(?:alarm|reminder|alert)\b.*?\b(?:boom|alarmboom|ring|ringing|startalert|start_alert|play_?alarm|play_?ring|play_?bell|play\s+(?:alarm|ring|bell|sound)|fire|firing|trigger|triggered|bell)\b"
     r"|\"namespace\"\s*:\s*\"Alerts\".*?\"name\"\s*:\s*\"(?:StartAlert|Ring|AlertRing)\""
     r"|\bAlerts\.(?:StartAlert|Ring|AlertRing)\b"
     r"|com\.xiaomi\.micolauncher.*?USAGE_ALARM"
@@ -169,6 +187,13 @@ OFFICIAL_ALARM_RE = re.compile(
     r")",
     re.I,
 )
+
+
+def is_official_alarm_line(line: str) -> bool:
+    """True only for genuine official MicoLauncher alarm/reminder firing logcat lines."""
+    if not line or OFFICIAL_ALARM_DENY_RE.search(line):
+        return False
+    return bool(OFFICIAL_ALARM_RE.search(line))
 
 # Official MICO logcat patterns (Goldloli-verified on LX04 2.42.118; probe on SP5.5 via probe_sp55_official_asr.py)
 _MICO_SPEECH_FINAL_RE = re.compile(r"MSG_ASR_FINAL_RESULT\s*[:=]\s*(?P<payload>.+)$")
@@ -195,6 +220,9 @@ _last_alarm_unmute_at: float = 0.0
 _wake_epoch: int = 0
 _last_text_epoch: int = -1
 _asr_received_epoch: int = -1
+_last_turn_reply_started_epoch: int = -1
+_last_turn_reply_text: str = ""
+_last_asr_source: str = ""
 _last_scroll_suppress_at: float = 0.0
 _active_asr_mode: str | None = None
 _active_ui_mode: str | None = None
@@ -323,18 +351,35 @@ def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
 
 
 _phonebox_instant_switch_ready = False
+_phonebox_orb_idle_sec_ensured = 0
 
 
-def _ensure_phonebox_instant_switch() -> None:
+def _compute_tts_hangup_fallback_seconds(audio_duration_ms: int) -> float:
+    """Compute miss-report safety hangup timeout following real audio_duration_ms.
+
+    Normal hangup is driven by `tts_play completed`; this timer only fires if that
+    logcat marker is missed, so it must cover long replies (e.g. 170s+) with a wide
+    safety ceiling (~10 minutes) instead of truncating at 75s.
+    """
+    dur_sec = max(0.0, float(audio_duration_ms or 0) / 1000.0)
+    return max(
+        TTS_HANGUP_FALLBACK_MIN_SECONDS,
+        min(TTS_HANGUP_FALLBACK_MAX_SECONDS, dur_sec + TTS_HANGUP_FALLBACK_BUFFER_SECONDS),
+    )
+
+
+def _ensure_phonebox_instant_switch(*, min_idle_sec: int | None = None) -> None:
     """Force PhoneBox minDwell/switchCountdown to 0 and safe orb idleSec.
 
     - minDwellSec=0 / switchCountdownSec=0 (8f5e6eb): immediate wake goto without countdown banner.
-    - laoai-orb idleSec >= PHONEBOX_ORB_MIN_IDLE_SEC (unless explicitly 0): prevents PhoneBox from
-      kicking the orb back to home mid-wait (16-25s chat_wait) or mid-TTS (20-35s playback).
+    - laoai-orb idleSec >= target_idle (unless explicitly 0): prevents PhoneBox from
+      kicking the orb back to home during long chat waits or long TTS playback (e.g. 170s+).
+    - Supports dynamically bumping idleSec higher when a reply requires more time than the base floor.
     - Preserves custom-html-only widget config untouched (never rewrites options.url).
     """
-    global _phonebox_instant_switch_ready
-    if _phonebox_instant_switch_ready:
+    global _phonebox_instant_switch_ready, _phonebox_orb_idle_sec_ensured
+    target_idle = max(PHONEBOX_ORB_MIN_IDLE_SEC, int(min_idle_sec or PHONEBOX_ORB_MIN_IDLE_SEC))
+    if _phonebox_instant_switch_ready and _phonebox_orb_idle_sec_ensured >= target_idle:
         return
     try:
         client = get_phonebox_client()
@@ -354,16 +399,17 @@ def _ensure_phonebox_instant_switch() -> None:
                 if isinstance(page, dict) and str(page.get("id") or "") == PHONEBOX_ORB_PAGE:
                     raw_idle = page.get("idleSec")
                     cur_idle = int(raw_idle) if isinstance(raw_idle, (int, float)) else 0
-                    if 0 < cur_idle < PHONEBOX_ORB_MIN_IDLE_SEC:
+                    if 0 < cur_idle < target_idle:
                         new_page = dict(page)
-                        new_page["idleSec"] = PHONEBOX_ORB_MIN_IDLE_SEC
+                        new_page["idleSec"] = target_idle
                         pages_out[idx] = new_page
-                        idle_bumped = PHONEBOX_ORB_MIN_IDLE_SEC
+                        idle_bumped = target_idle
                         need_put = True
                     break
 
         if not need_put:
             _phonebox_instant_switch_ready = True
+            _phonebox_orb_idle_sec_ensured = max(_phonebox_orb_idle_sec_ensured, target_idle)
             return
 
         updated = dict(cfg)
@@ -372,10 +418,20 @@ def _ensure_phonebox_instant_switch() -> None:
             updated["pages"] = pages_out
         client.put_settings(updated)
         _phonebox_instant_switch_ready = True
+        _phonebox_orb_idle_sec_ensured = max(_phonebox_orb_idle_sec_ensured, target_idle)
         extra = f" {PHONEBOX_ORB_PAGE}.idleSec={idle_bumped}" if idle_bumped is not None else ""
         log(f"phonebox instant-switch: minDwellSec=0 switchCountdownSec=0{extra}")
     except Exception as exc:
         log(f"phonebox instant-switch ensure failed: {exc}")
+
+
+def _ensure_phonebox_idle_for_duration(duration_seconds: float) -> None:
+    """Dynamically bump PhoneBox orb page idleSec when wait + TTS exceeds the base floor."""
+    needed = max(
+        PHONEBOX_ORB_MIN_IDLE_SEC,
+        min(int(TTS_HANGUP_FALLBACK_MAX_SECONDS) + 60, int(max(0.0, duration_seconds) + 30.0)),
+    )
+    _ensure_phonebox_instant_switch(min_idle_sec=needed)
 
 
 def _try_phonebox_push_orb(
@@ -392,6 +448,7 @@ def _try_phonebox_push_orb(
     tts_started_at_ms: int = 0,
     tts_duration_ms: int = 0,
     state_seq: int = 0,
+    keep_orb: bool = False,
 ) -> None:
     payload: dict[str, Any] = {
         "orb_state": state,
@@ -406,22 +463,25 @@ def _try_phonebox_push_orb(
         "tts_active": bool(tts_active),
         "tts_started_at_ms": int(tts_started_at_ms or 0),
         "tts_duration_ms": int(tts_duration_ms or 0),
+        "keep_orb": bool(keep_orb),
     }
     if audio_spectrum_url:
         payload["audio_spectrum_url"] = audio_spectrum_url
     if state_seq > 0:
         payload["state_seq"] = int(state_seq)
+    push_ttl = max(PHONEBOX_ORB_MIN_IDLE_SEC, min(900, int((tts_duration_ms or 0) / 1000) + 60))
     try:
-        get_phonebox_client().push_value("laoai", payload, ttl=120)
+        get_phonebox_client().push_value("laoai", payload, ttl=push_ttl)
     except Exception:
         pass
 
 
-def _try_phonebox_push_orb_snapshot(snap: dict[str, Any] | None) -> None:
+def _try_phonebox_push_orb_snapshot(snap: dict[str, Any] | None, *, keep_orb: bool | None = None) -> None:
     """Push an authoritative /api/orb snapshot to PhoneBox Custom HTML via /api/push/laoai."""
     if not isinstance(snap, dict):
         return
     try:
+        eff_keep_orb = bool(snap.get("keep_orb", False)) if keep_orb is None else bool(keep_orb)
         _try_phonebox_push_orb(
             str(snap.get("orb_state") or "idle"),
             str(snap.get("caption_ai") if snap.get("orb_state") != "thinking" else (snap.get("subtitle") or "")),
@@ -435,6 +495,7 @@ def _try_phonebox_push_orb_snapshot(snap: dict[str, Any] | None) -> None:
             tts_started_at_ms=int(snap.get("tts_started_at_ms") or 0),
             tts_duration_ms=int(snap.get("tts_duration_ms") or 0),
             state_seq=int(snap.get("state_seq") or 0),
+            keep_orb=eff_keep_orb,
         )
     except Exception:
         pass
@@ -663,6 +724,7 @@ def set_orb(
     thinking_stage: str | None = None,
     thinking_detail: str | None = None,
     thinking_started_at_ms: int | None = None,
+    keep_orb: bool | None = None,
 ) -> dict[str, Any] | None:
     payload: dict[str, Any] = {"state": state, "subtitle": subtitle}
     if clear_captions or state == "listening" or (state == "idle" and not subtitle):
@@ -692,6 +754,8 @@ def set_orb(
         payload["thinking_detail"] = thinking_detail
     if thinking_started_at_ms is not None and thinking_started_at_ms > 0:
         payload["thinking_started_at_ms"] = int(thinking_started_at_ms)
+    if keep_orb is not None:
+        payload["keep_orb"] = bool(keep_orb)
     try:
         return api_json("/api/orb/state", payload, api_base=api_base)
     except Exception as exc:
@@ -712,6 +776,23 @@ def _release_mute_guard(reason: str, *, force: bool = True) -> bool:
     if isinstance(guard, AudioServiceMuteGuard):
         return guard.release(reason=reason, force=force)
     return bool(guard.release(reason=reason))
+
+
+def _ensure_mute_guard_unmuted(
+    reason: str,
+    *,
+    settle_seconds: float | None = None,
+) -> bool:
+    """Release and verify mute is cleared + settle before STREAM_ALARM TTS play."""
+    settle = UNMUTE_SETTLE_SECONDS if settle_seconds is None else max(0.0, float(settle_seconds))
+    guard = get_mute_guard()
+    ensure_fn = getattr(guard, "ensure_unmuted", None)
+    if callable(ensure_fn):
+        return bool(ensure_fn(reason=reason, settle_seconds=settle))
+    ok = _release_mute_guard(reason, force=True)
+    if settle > 0:
+        time.sleep(settle)
+    return ok
 
 
 def _cancel_post_tts_unmute_timer() -> bool:
@@ -964,11 +1045,17 @@ def _schedule_hangup(
     api_base: str | None = None,
     force: bool = False,
     keep_mute_for_phonebox: bool | None = None,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
 ) -> None:
     global _hangup_timer
     kwargs: dict[str, Any] = {"use_adb": use_adb, "api_base": api_base, "force": force}
     if keep_mute_for_phonebox is not None:
         kwargs["keep_mute_for_phonebox"] = keep_mute_for_phonebox
+    if ui_mode is not None:
+        kwargs["ui_mode"] = ui_mode
+    if asr_mode is not None:
+        kwargs["asr_mode"] = asr_mode
     with _lock:
         if _hangup_timer is not None:
             _hangup_timer.cancel()
@@ -1112,7 +1199,7 @@ def _ensure_orb_visible_for_thinking(
         used_phonebox_page = _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
         if used_phonebox_page:
             if isinstance(snap, dict):
-                _try_phonebox_push_orb_snapshot(snap)
+                _try_phonebox_push_orb_snapshot(snap, keep_orb=True)
             else:
                 _try_phonebox_push_orb(
                     "thinking",
@@ -1121,6 +1208,7 @@ def _ensure_orb_visible_for_thinking(
                     thinking_stage=thinking_stage,
                     thinking_detail="思考中…",
                     thinking_started_at_ms=thinking_started_at_ms,
+                    keep_orb=True,
                 )
 
     if use_adb:
@@ -1172,6 +1260,7 @@ def hangup_to_standby(
     asr_mode: str | None = None,
 ) -> bool:
     global _in_call, _device_speech_active, _last_hangup_at
+    global _last_turn_reply_started_epoch, _last_turn_reply_text
     with _lock:
         if not force and _device_speech_active:
             log("hangup skipped: device speech session active")
@@ -1184,6 +1273,8 @@ def hangup_to_standby(
         _in_call = False
         _device_speech_active = False
         _last_hangup_at = time.time()
+        _last_turn_reply_started_epoch = -1
+        _last_turn_reply_text = ""
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     hold_mute = keep_mute_for_phonebox
@@ -1259,6 +1350,7 @@ def on_arbitration_won(
 ) -> bool:
     """Handle fresh Xiaoai arbitration WON: reset stale state, apply wake-ack policy, show orb."""
     global _last_won, _last_hangup_at, _in_call, _device_speech_active, _last_text, _last_at, _wake_epoch, _asr_received_epoch
+    global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     now = time.time()
     with _lock:
         if now - _last_won <= 1.2:
@@ -1268,6 +1360,9 @@ def on_arbitration_won(
         _last_hangup_at = 0.0
         _wake_epoch += 1
         _asr_received_epoch = -1
+        _last_turn_reply_started_epoch = -1
+        _last_turn_reply_text = ""
+        _last_asr_source = ""
         _in_call = True
         # Critical fix (Issue #3 #9): waking again from a stuck/orb state MUST clear stale
         # speech/dedup latches so the new round's ASR final is NEVER dropped or silenced!
@@ -1398,7 +1493,7 @@ def handle_wake_speech_event(
                     try:
                         _device_local_mute("tts_done_remute")
                         guard = get_mute_guard()
-                        acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+                        acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
                         acquire_fn(reason="tts_done_remute")
                     except Exception as exc:
                         log(f"tts_done remute failed: {exc}")
@@ -1580,6 +1675,83 @@ def extract_wake_speech_log(line: str) -> str | None:
     return m.group("msg").strip()
 
 
+def _wait_for_chat_result(
+    chat_fut: Future,
+    *,
+    text: str,
+    turn_epoch: int,
+    wait_started_ms: int,
+    t_final: float,
+    eff_mode: str,
+    eff_ui: str,
+    use_adb: bool,
+    mute_active: bool,
+    think_snap: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Wait for /api/chat future with periodic thinking heartbeat, PhoneBox keepalive, and mute watchdog bumps."""
+    deadline = time.monotonic() + max(0.05, float(CHAT_WAIT_TIMEOUT_SECONDS))
+    hb_interval = max(0.02, float(CHAT_THINKING_HEARTBEAT_SECONDS))
+    pb_interval = max(0.02, float(CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS))
+    mute_interval = max(0.02, float(CHAT_DEVICE_MUTE_BUMP_INTERVAL_SECONDS))
+    last_hb = time.monotonic()
+    last_pb = last_hb
+    last_mute = last_hb
+    step = min(hb_interval, pb_interval, mute_interval)
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FuturesTimeoutError(f"chat wait timed out after {CHAT_WAIT_TIMEOUT_SECONDS:.0f}s")
+        try:
+            return chat_fut.result(timeout=min(remaining, step))
+        except FuturesTimeoutError:
+            now_m = time.monotonic()
+            with _lock:
+                superseded = (turn_epoch != _wake_epoch) or (not _in_call)
+            if superseded:
+                continue
+            elapsed_s = max(0.0, time.perf_counter() - t_final)
+
+            if now_m - last_hb >= hb_interval:
+                last_hb = now_m
+                if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                    if isinstance(think_snap, dict):
+                        _try_phonebox_push_orb_snapshot(think_snap, keep_orb=True)
+                    else:
+                        _try_phonebox_push_orb(
+                            "thinking",
+                            "思考中…",
+                            text,
+                            thinking_stage="waiting_agent",
+                            thinking_detail="回复较长，请稍候…" if elapsed_s >= 12.0 else "思考中…",
+                            thinking_started_at_ms=wait_started_ms,
+                            keep_orb=True,
+                        )
+
+            if now_m - last_pb >= pb_interval:
+                last_pb = now_m
+                if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                    _ensure_phonebox_idle_for_duration(elapsed_s + max(60.0, float(CHAT_WAIT_TIMEOUT_SECONDS)))
+                    _try_phonebox_goto(PHONEBOX_ORB_PAGE, countdown=0)
+
+            if now_m - last_mute >= mute_interval:
+                last_mute = now_m
+                if (
+                    eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+                    and use_adb
+                    and mute_active
+                    and not is_official_alarm_active()
+                ):
+                    try:
+                        guard = get_mute_guard()
+                        bump_fn = getattr(guard, "bump_watchdog", None)
+                        if callable(bump_fn):
+                            bump_fn(reason="chat_wait_keepalive")
+                    except Exception as exc:
+                        log(f"chat_wait mute watchdog bump failed: {exc}")
+                    _device_local_mute("chat_wait_keepalive")
+
+
 def handle_query(
     text: str,
     *,
@@ -1593,6 +1765,7 @@ def handle_query(
     ui_mode: str | None = None,
 ) -> dict[str, Any] | None:
     global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _query_in_flight_text
+    global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     text = text.strip().strip('"')
     if not text:
         return None
@@ -1601,33 +1774,51 @@ def handle_query(
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     eff_hold = normalize_mute_hold_mode(mute_hold_mode) if mute_hold_mode is not None else get_mute_hold_mode()
     now = time.time()
-    # Normalize lightly so "今日天气" / "今日天气。" still collide within the SAME wake epoch.
+    # Normalize lightly so "今日天气" / "今日天气。" still collide within the SAME wake epoch
+    # or while the same reply is still playing / not yet hung up.
     dedup_key = _TRAILING_PUNCT_RE.sub("", text)
     with _lock:
         if not bypass_dedup:
             same_epoch = _last_text_epoch == _wake_epoch
+            last_key = _TRAILING_PUNCT_RE.sub("", _last_text)
+            reply_key = _TRAILING_PUNCT_RE.sub("", _last_turn_reply_text)
             same_recent = (
                 same_epoch
-                and dedup_key
-                and dedup_key == _TRAILING_PUNCT_RE.sub("", _last_text)
+                and bool(dedup_key)
+                and dedup_key == last_key
                 and now - _last_at < ASR_FINAL_DEDUP_SECONDS
             )
             same_in_flight = bool(_query_in_flight_text) and dedup_key == _TRAILING_PUNCT_RE.sub(
                 "", _query_in_flight_text
             )
-            if same_recent or same_in_flight:
+            same_active_speech = (
+                _device_speech_active
+                and bool(dedup_key)
+                and (dedup_key == last_key or dedup_key == reply_key)
+            )
+            same_unhung_reply = (
+                _in_call
+                and _last_turn_reply_started_epoch == _wake_epoch
+                and bool(dedup_key)
+                and (dedup_key == last_key or dedup_key == reply_key)
+            )
+            if same_recent or same_in_flight or same_active_speech or same_unhung_reply:
                 log(
                     f"ASR final deduped ({asr_source}): {text} "
-                    f"(recent={same_recent} in_flight={same_in_flight} epoch={_wake_epoch} window={ASR_FINAL_DEDUP_SECONDS:.0f}s)"
+                    f"(recent={same_recent} in_flight={same_in_flight} "
+                    f"active_speech={same_active_speech} unhung_reply={same_unhung_reply} "
+                    f"epoch={_wake_epoch} window={ASR_FINAL_DEDUP_SECONDS:.0f}s)"
                 )
                 return None
         _last_text, _last_at, _last_text_epoch = text, now, _wake_epoch
         _asr_received_epoch = _wake_epoch
+        _last_asr_source = asr_source
         _query_in_flight_text = text
+        turn_epoch = _wake_epoch
 
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
-    log(f"ASR final ({asr_source}, mode={eff_mode}, ui={eff_ui}, epoch={_wake_epoch}): {text}")
+    log(f"ASR final ({asr_source}, mode={eff_mode}, ui={eff_ui}, epoch={turn_epoch}): {text}")
     t_final = time.perf_counter()
 
     # Path B single-channel: ensure official NLP/Speak is muted immediately (may already be muted
@@ -1641,7 +1832,7 @@ def handle_query(
             _device_local_mute(f"asr_final:{asr_source}")
             _ignore_mico_play_audio(f"asr_final:{asr_source}")
             guard = get_mute_guard()
-            acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+            acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
             mute_res = acquire_fn(reason=f"asr_final:{asr_source}")
             mute_active = mute_res.ok
             _cancel_post_tts_unmute_timer()
@@ -1651,7 +1842,7 @@ def handle_query(
                 daemon=True,
             ).start()
 
-    # Push explicit thinking/waiting feedback FIRST so the orb never stalls empty during 16-21s chat_wait.
+    # Push explicit thinking/waiting feedback FIRST so the orb never stalls empty during long chat waits.
     wait_started_ms = int(time.time() * 1000)
     think_snap = set_orb(
         "thinking",
@@ -1662,6 +1853,7 @@ def handle_query(
         thinking_stage="waiting_agent",
         thinking_detail="思考中…",
         thinking_started_at_ms=wait_started_ms,
+        keep_orb=True,
     )
     _ensure_orb_visible_for_thinking(
         use_adb=use_adb,
@@ -1688,11 +1880,25 @@ def handle_query(
     log(f"chat submitted after device+host mute text={text[:40]}")
     res: dict[str, Any] | None = None
     audio_url = ""
+    soft_wait_active = False
     try:
-        res = chat_fut.result(timeout=95.0)
+        res = _wait_for_chat_result(
+            chat_fut,
+            text=text,
+            turn_epoch=turn_epoch,
+            wait_started_ms=wait_started_ms,
+            t_final=t_final,
+            eff_mode=eff_mode,
+            eff_ui=eff_ui,
+            use_adb=use_adb,
+            mute_active=mute_active,
+            think_snap=think_snap,
+        )
         reply_text = str(res.get("reply_text") or "")
         audio_url = str(res.get("audio_url") or "").strip()
         audio_duration_ms = int(res.get("audio_duration_ms") or 0)
+        if res.get("handled") is False and res.get("error") and not audio_url:
+            raise RuntimeError(str(res.get("error")))
         chat_s = time.perf_counter() - t_final
         seg_count = int(res.get("tts_seg_count") or len(res.get("audio_segments") or []) or 0)
         first_seg_ms = int(res.get("tts_first_seg_ms") or 0)
@@ -1706,18 +1912,33 @@ def handle_query(
         )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
-            # LX04 master_mute also silences STREAM_ALARM. Unmute before our reply;
+            fallback_sec = _compute_tts_hangup_fallback_seconds(audio_duration_ms)
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                _ensure_phonebox_idle_for_duration(chat_s + fallback_sec)
+
+            # LX04 master_mute also silences STREAM_ALARM. Unmute + verify/settle before our reply;
             # stock Speak stays held by micolauncher PLAY_AUDIO=ignore + ScrollText suppress.
             if use_adb:
                 _suppress_competing_playback()
-                try:
-                    _release_mute_guard("before_our_tts_audible", force=True)
-                except Exception:
-                    pass
                 _device_local_restore("before_our_tts_audible")
-            log("single_channel: unmute for STREAM_ALARM reply (stock Speak held by appops)")
+                try:
+                    _ensure_mute_guard_unmuted(
+                        "before_our_tts_audible",
+                        settle_seconds=UNMUTE_SETTLE_SECONDS,
+                    )
+                except Exception as exc:
+                    log(f"ensure_unmuted before TTS failed: {exc}")
+                    try:
+                        _release_mute_guard("before_our_tts_audible", force=True)
+                    except Exception:
+                        pass
+                    if UNMUTE_SETTLE_SECONDS > 0:
+                        time.sleep(UNMUTE_SETTLE_SECONDS)
+            log("single_channel: unmute+settle for STREAM_ALARM reply (stock Speak held by appops)")
             with _lock:
                 _device_speech_active = True
+                _last_turn_reply_started_epoch = turn_epoch
+                _last_turn_reply_text = text
             started_ms = int(time.time() * 1000)
             speak_snap = set_orb(
                 "speaking",
@@ -1728,10 +1949,11 @@ def handle_query(
                 audio_url=audio_url,
                 tts_started_at_ms=started_ms,
                 tts_duration_ms=audio_duration_ms,
+                keep_orb=True,
             )
             if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
                 if isinstance(speak_snap, dict):
-                    _try_phonebox_push_orb_snapshot(speak_snap)
+                    _try_phonebox_push_orb_snapshot(speak_snap, keep_orb=True)
                 else:
                     _try_phonebox_push_orb(
                         "speaking",
@@ -1741,6 +1963,7 @@ def handle_query(
                         tts_active=True,
                         tts_started_at_ms=started_ms,
                         tts_duration_ms=audio_duration_ms,
+                        keep_orb=True,
                     )
             play_tts_on_device(
                 audio_url,
@@ -1750,12 +1973,21 @@ def handle_query(
                 api_base=api_base,
             )
             if schedule_hangup:
-                # Force safety fallback after audio duration + 8s buffer so orb NEVER stays stuck
-                # even if tts_play completed logcat line is missed.
-                fallback_sec = max(18.0, min(75.0, (audio_duration_ms / 1000.0) + 8.0))
-                _schedule_hangup(fallback_sec, use_adb=use_adb, api_base=api_base, force=True)
+                # Force safety fallback following real audio duration + buffer (ceiling 600s) so
+                # long replies (e.g. 170s+) never truncate at 75s even if tts_play completed is missed.
+                _schedule_hangup(
+                    fallback_sec,
+                    use_adb=use_adb,
+                    api_base=api_base,
+                    force=True,
+                    ui_mode=eff_ui,
+                    asr_mode=eff_mode,
+                )
             return res
 
+        with _lock:
+            _last_turn_reply_started_epoch = turn_epoch
+            _last_turn_reply_text = text
         speak_snap = set_orb(
             "speaking",
             reply_text,
@@ -1769,28 +2001,98 @@ def handle_query(
             _try_phonebox_push_orb_snapshot(speak_snap)
     except Exception as exc:
         err_msg = str(exc) or repr(exc)
-        log(f"chat failed: {err_msg}")
-        err_snap = set_orb("error", err_msg, api_base=api_base, user_text="")
-        if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(err_snap, dict):
-            _try_phonebox_push_orb_snapshot(err_snap)
-        res = {"handled": False, "error": err_msg, "user_text": text}
+        use_soft_wait = (
+            eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+            and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
+            and not is_official_alarm_active()
+        )
+        if use_soft_wait:
+            soft_wait_active = True
+            log(
+                f"chat failed under mute_hold ({eff_hold}) -> soft-wait "
+                f"{CHAT_FAILURE_SOFT_WAIT_SECONDS:.0f}s (keep thinking & mute): {err_msg}"
+            )
+            if use_adb and mute_active:
+                try:
+                    guard = get_mute_guard()
+                    bump_fn = getattr(guard, "bump_watchdog", None)
+                    if callable(bump_fn):
+                        bump_fn(reason="chat_soft_wait")
+                except Exception as bump_exc:
+                    log(f"chat_soft_wait mute watchdog bump failed: {bump_exc}")
+                _device_local_mute("chat_soft_wait")
+            soft_snap = set_orb(
+                "thinking",
+                "回复稍慢，正在等待重试…",
+                api_base=api_base,
+                user_text=text,
+                turn_source=asr_source,
+                thinking_stage="soft_wait",
+                thinking_detail="回复稍慢，正在等待重试…",
+                thinking_started_at_ms=wait_started_ms,
+                keep_orb=True,
+            )
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                if isinstance(soft_snap, dict):
+                    _try_phonebox_push_orb_snapshot(soft_snap, keep_orb=True)
+                else:
+                    _try_phonebox_push_orb(
+                        "thinking",
+                        "回复稍慢，正在等待重试…",
+                        text,
+                        thinking_stage="soft_wait",
+                        thinking_detail="回复稍慢，正在等待重试…",
+                        thinking_started_at_ms=wait_started_ms,
+                        keep_orb=True,
+                    )
+            res = {"handled": False, "error": err_msg, "user_text": text, "soft_wait": True}
+        else:
+            log(f"chat failed: {err_msg}")
+            err_snap = set_orb("error", err_msg, api_base=api_base, user_text="")
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and isinstance(err_snap, dict):
+                _try_phonebox_push_orb_snapshot(err_snap)
+            res = {"handled": False, "error": err_msg, "user_text": text}
     finally:
         with _lock:
             if _query_in_flight_text == text:
                 _query_in_flight_text = ""
-        # Path B: unmute when no device TTS is pending (before_our_tts_audible / hangup own active TTS).
-        if mute_active and not (
+        # Path B: keep mute held for active TTS (already unmuted via ensure_unmuted) or soft-wait
+        # so timeout/failure never causes a mid-retry unmute flash under mute_hold.
+        keep_mute_after_query = (
             eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
-            and audio_url
             and eff_hold in (MUTE_HOLD_UNTIL_OUR_TTS, MUTE_HOLD_UNTIL_TTS_DONE)
-        ):
+            and (bool(audio_url) or soft_wait_active)
+            and not is_official_alarm_active()
+        )
+        if mute_active and not keep_mute_after_query:
             _release_mute_guard("handle_query_done", force=True)
             if use_adb and eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and not schedule_hangup:
                 _device_local_restore("handle_query_done")
                 _allow_mico_play_audio("handle_query_done")
 
     if schedule_hangup:
-        _schedule_hangup(12.0, use_adb=use_adb, api_base=api_base, force=True)
+        if soft_wait_active:
+            soft_wait_sec = max(0.05, float(CHAT_FAILURE_SOFT_WAIT_SECONDS))
+            if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+                _ensure_phonebox_idle_for_duration(soft_wait_sec + 30.0)
+            _schedule_hangup(
+                soft_wait_sec,
+                use_adb=use_adb,
+                api_base=api_base,
+                force=True,
+                keep_mute_for_phonebox=True,
+                ui_mode=eff_ui,
+                asr_mode=eff_mode,
+            )
+        else:
+            _schedule_hangup(
+                12.0,
+                use_adb=use_adb,
+                api_base=api_base,
+                force=True,
+                ui_mode=eff_ui,
+                asr_mode=eff_mode,
+            )
     return res
 
 
@@ -1936,7 +2238,7 @@ def process_logcat_line(
     """Process a single logcat line safely (never raises unhandled exceptions to crash the loop)."""
     global _last_scroll_suppress_at
     try:
-        if OFFICIAL_ALARM_RE.search(line):
+        if is_official_alarm_line(line):
             _on_official_alarm_detected(line, use_adb=use_adb)
             return "official_alarm_allowed"
 
@@ -1988,7 +2290,7 @@ def process_logcat_line(
                                 try:
                                     _device_local_mute(f"native_{kind.lower()}")
                                     guard = get_mute_guard()
-                                    acquire_fn = getattr(guard, "acquire_fast", guard.acquire)
+                                    acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
                                     acquire_fn(reason=f"native_{kind.lower()}")
                                     _cancel_post_tts_unmute_timer()
                                 except Exception as exc:
@@ -2168,6 +2470,13 @@ def main(argv: list[str] | None = None) -> int:
             ui_mode=ui_mode,
         )
         if not res or res.get("error") or not res.get("handled", False):
+            if not args.no_adb and asr_mode == ASR_MODE_OFFICIAL_INTERCEPT:
+                try:
+                    _release_mute_guard("simulate_asr_failed", force=True)
+                except Exception:
+                    pass
+                _device_local_restore("simulate_asr_failed")
+                _allow_mico_play_audio("simulate_asr_failed")
             log(f"simulate-asr FAILED: {res}")
             return 1
         log(f"simulate-asr OK: reply={(res.get('reply_text') or '')[:120]}")
