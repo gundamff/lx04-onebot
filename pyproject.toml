@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lx04-onebot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Xiaomi XiaoAI Touchscreen Speaker (LX04 / SP5.5) AI voice assistant with OneBot v11, realtime voice hooks, emotion orb, and local TTS"
 readme = "README.md"
 requires-python = ">=3.11"
