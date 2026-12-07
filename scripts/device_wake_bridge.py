@@ -38,6 +38,12 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from lx04_audio_mute import AudioServiceMuteGuard  # noqa: E402
+from lx04_onebot.config import EarlyFeedbackConfig  # noqa: E402
+from lx04_onebot.early_feedback import (  # noqa: E402
+    EarlyFeedbackController,
+    FillerAudioClip,
+    is_early_filler_audio_url,
+)
 from lx04_onebot.phonebox import DEFAULT_PHONEBOX_AGENT_URL, PhoneBoxClient  # noqa: E402
 
 ADB = os.environ.get("LX04_ADB", r"C:\Users\zhang\AppData\Local\Android\Sdk\platform-tools\adb.exe")
@@ -250,7 +256,11 @@ _active_wake_ack_mode: str | None = None
 _phonebox_client: PhoneBoxClient | None = None
 _query_in_flight_text = ""
 _device_speech_active = False
+_filler_speech_active = False
 _turn_complete = True
+_runtime_thinking_label: str = "思考中…"
+_early_feedback_controller = EarlyFeedbackController()
+_active_filler_turn_gen: int = 0
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
 _post_tts_unmute_timer: threading.Timer | None = None
@@ -428,6 +438,117 @@ def _sync_phonebox_pages_from_snapshot(snap: dict[str, Any] | None) -> None:
     home_id = str(pb.get("home_page") or "").strip()
     if home_id:
         _runtime_phonebox_home_page = home_id
+
+
+def _get_thinking_label() -> str:
+    with _lock:
+        raw = _runtime_thinking_label
+    return (raw or "").strip() or "思考中…"
+
+
+def get_early_feedback_controller() -> EarlyFeedbackController:
+    return _early_feedback_controller
+
+
+def _sync_early_feedback_from_snapshot(snap: dict[str, Any] | None) -> None:
+    """Adopt host display.thinking_label and [early_feedback] config from /api/orb snapshots."""
+    global _runtime_thinking_label
+    if not isinstance(snap, dict):
+        return
+    disp = snap.get("display")
+    if isinstance(disp, dict):
+        lbl = str(disp.get("thinking_label") or "").strip()
+        if lbl:
+            with _lock:
+                _runtime_thinking_label = lbl
+    ef = snap.get("early_feedback")
+    if isinstance(ef, dict):
+        cur = _early_feedback_controller.config
+        raw_phrases = ef.get("filler_phrases")
+        if isinstance(raw_phrases, list) and all(isinstance(p, str) for p in raw_phrases):
+            phrases = tuple(p.strip() for p in raw_phrases if p.strip())
+        else:
+            phrases = cur.filler_phrases
+        try:
+            min_wait = max(0, int(ef.get("min_expected_wait_ms", cur.min_expected_wait_ms)))
+        except (TypeError, ValueError):
+            min_wait = cur.min_expected_wait_ms
+        _early_feedback_controller.update_config(
+            EarlyFeedbackConfig(
+                enabled=bool(ef.get("enabled", cur.enabled)),
+                speak_filler=bool(ef.get("speak_filler", cur.speak_filler)),
+                filler_phrases=phrases,
+                min_expected_wait_ms=min_wait,
+                realtime_speak_filler=bool(ef.get("realtime_speak_filler", cur.realtime_speak_filler)),
+            )
+        )
+
+
+def fetch_early_filler(
+    text: str,
+    *,
+    salt: int = 0,
+    api_base: str | None = None,
+) -> FillerAudioClip | None:
+    """Request a pre-cached or host-synthesized (play_audio=False) short filler WAV URL."""
+    try:
+        res = api_json(
+            "/api/early-feedback/filler",
+            {"text": text, "salt": int(salt)},
+            api_base=api_base,
+            timeout=5.0,
+        )
+    except Exception as exc:
+        log(f"early filler fetch failed: {exc}")
+        return None
+    if not isinstance(res, dict) or res.get("early_filler") is not True or res.get("enabled") is False:
+        return None
+    audio_url = str(res.get("audio_url") or "").strip()
+    if not audio_url or not is_early_filler_audio_url(audio_url):
+        return None
+    raw_path = res.get("audio_path")
+    return FillerAudioClip(
+        phrase=str(res.get("phrase") or ""),
+        wav_path=Path(raw_path) if isinstance(raw_path, str) and raw_path else None,
+        audio_url=audio_url,
+        duration_ms=int(res.get("duration_ms") or res.get("audio_duration_ms") or 0),
+        provider=str(res.get("provider") or "wav_fallback"),
+        cached=bool(res.get("cached", False)),
+    )
+
+
+def _cancel_early_filler(
+    *,
+    turn_gen: int | None = None,
+    for_formal: bool = False,
+    reason: str = "",
+) -> bool:
+    """Cancel pending/playing early filler so formal TTS or a new wake is never stolen."""
+    global _filler_speech_active, _active_filler_turn_gen
+    with _lock:
+        if turn_gen is None or _active_filler_turn_gen <= turn_gen:
+            _active_filler_turn_gen = 0
+    if for_formal:
+        stopped = _early_feedback_controller.cancel_for_formal_audio(turn_gen)
+    else:
+        stopped = _early_feedback_controller.cancel(turn_gen)
+    if stopped:
+        with _lock:
+            _filler_speech_active = False
+        if reason:
+            log(f"early filler stopped ({reason})")
+    return stopped
+
+
+def reset_early_feedback_state() -> None:
+    """Cancel active filler and reset host-side early feedback state (primarily for tests)."""
+    global _filler_speech_active, _active_filler_turn_gen, _runtime_thinking_label
+    _early_feedback_controller.reset()
+    _early_feedback_controller.update_config(EarlyFeedbackConfig())
+    with _lock:
+        _filler_speech_active = False
+        _active_filler_turn_gen = 0
+        _runtime_thinking_label = "思考中…"
 
 
 def _sync_runtime_mode_from_snapshot(snap: dict[str, Any] | None) -> None:
@@ -1053,6 +1174,7 @@ def set_orb(
         snap = api_json("/api/orb/state", payload, api_base=api_base)
         _sync_phonebox_pages_from_snapshot(snap)
         _sync_runtime_mode_from_snapshot(snap)
+        _sync_early_feedback_from_snapshot(snap)
         return snap
     except Exception as exc:
         log(f"orb state failed: {exc or repr(exc)}")
@@ -1973,12 +2095,13 @@ def _ensure_orb_visible_for_thinking(
             if isinstance(snap, dict):
                 _try_phonebox_push_orb_snapshot(snap, keep_orb=True)
             else:
+                think_lbl = _get_thinking_label()
                 _try_phonebox_push_orb(
                     "thinking",
-                    "思考中…",
+                    think_lbl,
                     user_text,
                     thinking_stage=thinking_stage,
-                    thinking_detail="思考中…",
+                    thinking_detail=think_lbl,
                     thinking_started_at_ms=thinking_started_at_ms,
                     keep_orb=True,
                 )
@@ -2049,6 +2172,7 @@ def hangup_to_standby(
     _cancel_reassert_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
+    _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=use_adb)
     with _lock:
@@ -2174,6 +2298,7 @@ def on_arbitration_won(
     _cancel_no_asr_timer()
     _cancel_warm_timer()
     _cancel_reassert_timer()
+    _cancel_early_filler(reason="arb_won")
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=use_adb)
 
@@ -2290,7 +2415,7 @@ def handle_wake_speech_event(
     api_base: str | None = None,
 ) -> str:
     """Mirror Lx04WakeSpeech logcat lines and manage orb hangup safely around active speech."""
-    global _device_speech_active
+    global _device_speech_active, _filler_speech_active
     log(f"device speech: {ws_msg}")
 
     if is_realtime_session_active():
@@ -2305,6 +2430,21 @@ def handle_wake_speech_event(
         if "realtime_mic" in ws_msg:
             return "realtime_mic"
         return "realtime_info"
+
+    # Early filler audio completion/start MUST NOT look like formal reply completion:
+    # stay in thinking orb, never go idle, and never hang up.
+    if is_early_filler_audio_url(ws_msg):
+        if any(marker in ws_msg for marker in _ACTIVE_SPEECH_MARKERS):
+            with _lock:
+                _filler_speech_active = True
+            return "filler_active"
+        if any(marker in ws_msg for marker in _TTS_DONE_MARKERS):
+            with _lock:
+                _filler_speech_active = False
+            _early_feedback_controller.mark_filler_finished()
+            log("early filler playback completed -> staying in thinking orb")
+            return "filler_completed"
+        return "filler_info"
 
     if any(marker in ws_msg for marker in _ACTIVE_SPEECH_MARKERS):
         with _lock:
@@ -2620,12 +2760,13 @@ def _wait_for_chat_result(
                     if isinstance(think_snap, dict):
                         _try_phonebox_push_orb_snapshot(think_snap, keep_orb=True)
                     else:
+                        think_lbl = _get_thinking_label()
                         _try_phonebox_push_orb(
                             "thinking",
-                            "思考中…",
+                            think_lbl,
                             text,
                             thinking_stage="waiting_agent",
-                            thinking_detail="回复较长，请稍候…" if elapsed_s >= 12.0 else "思考中…",
+                            thinking_detail="回复较长，请稍候…" if elapsed_s >= 12.0 else think_lbl,
                             thinking_started_at_ms=wait_started_ms,
                             keep_orb=True,
                         )
@@ -2644,10 +2785,13 @@ def _wait_for_chat_result(
 
             if now_m - last_mute >= mute_interval:
                 last_mute = now_m
+                with _lock:
+                    filler_playing_now = _filler_speech_active
                 if (
                     eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
                     and use_adb
                     and mute_active
+                    and not filler_playing_now
                     and not is_official_alarm_active()
                 ):
                     try:
@@ -2672,8 +2816,8 @@ def handle_query(
     asr_source: str = "official_asr",
     ui_mode: str | None = None,
 ) -> dict[str, Any] | None:
-    global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _turn_complete, _query_in_flight_text
-    global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
+    global _last_text, _last_at, _last_text_epoch, _asr_received_epoch, _device_speech_active, _filler_speech_active, _turn_complete, _query_in_flight_text
+    global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source, _active_filler_turn_gen
     text = text.strip().strip('"')
     if not text:
         return None
@@ -2735,10 +2879,37 @@ def handle_query(
         _turn_complete = False
         turn_epoch = _wake_epoch
 
+    _cancel_hangup_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
     log(f"ASR final ({asr_source}, mode={eff_mode}, ui={eff_ui}, epoch={turn_epoch}): {text}")
     t_final = time.perf_counter()
+
+    # Early visual feedback FIRST (fast local HTTP ~ms) so the orb enters thinking immediately
+    # without waiting for ADB mute calls or /api/chat.
+    wait_started_ms = int(time.time() * 1000)
+    think_label = _get_thinking_label()
+    ef_turn = _early_feedback_controller.begin_turn(
+        text,
+        stage="waiting_agent",
+        thinking_label=think_label,
+        salt=turn_epoch,
+    )
+    with _lock:
+        _active_filler_turn_gen = ef_turn.generation
+    think_snap = set_orb(
+        "thinking",
+        think_label,
+        api_base=api_base,
+        user_text=text,
+        turn_source=asr_source,
+        thinking_stage="waiting_agent",
+        thinking_detail=think_label,
+        thinking_started_at_ms=wait_started_ms,
+        keep_orb=True,
+    )
+    # Refresh label in case /api/orb/state returned a customized display.thinking_label.
+    think_label = _get_thinking_label()
 
     # Path B single-channel: ensure official NLP/Speak is muted immediately (may already be muted
     # by post_wake_ack timer after short '我在'), then submit chat immediately.
@@ -2761,19 +2932,6 @@ def handle_query(
                 daemon=True,
             ).start()
 
-    # Push explicit thinking/waiting feedback FIRST so the orb never stalls empty during long chat waits.
-    wait_started_ms = int(time.time() * 1000)
-    think_snap = set_orb(
-        "thinking",
-        "思考中…",
-        api_base=api_base,
-        user_text=text,
-        turn_source=asr_source,
-        thinking_stage="waiting_agent",
-        thinking_detail="思考中…",
-        thinking_started_at_ms=wait_started_ms,
-        keep_orb=True,
-    )
     _ensure_orb_visible_for_thinking(
         use_adb=use_adb,
         asr_mode=eff_mode,
@@ -2797,6 +2955,70 @@ def handle_query(
         )
     )
     log(f"chat submitted after device+host mute text={text[:40]}")
+
+    # Optional host-side short filler speech in parallel with /api/chat (device STREAM_ALARM path only,
+    # never PC speakers, guarded by ef_turn.generation so formal TTS can never be stolen).
+    ef_cfg = _early_feedback_controller.config
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and ef_cfg.enabled and ef_cfg.speak_filler:
+        def _prepare_filler_play(_clip: FillerAudioClip) -> bool:
+            if not _early_feedback_controller.is_generation_active(ef_turn.generation):
+                return False
+            with _lock:
+                if turn_epoch != _wake_epoch or not _in_call or _device_speech_active:
+                    return False
+            if use_adb and not is_official_alarm_active():
+                _suppress_competing_playback()
+                _device_local_restore("before_early_filler")
+                try:
+                    _ensure_mute_guard_unmuted(
+                        "before_early_filler",
+                        settle_seconds=UNMUTE_SETTLE_SECONDS,
+                    )
+                except Exception as exc:
+                    log(f"ensure_unmuted before early filler failed: {exc}")
+                    try:
+                        _release_mute_guard("before_early_filler", force=True)
+                    except Exception:
+                        pass
+            return _early_feedback_controller.is_generation_active(ef_turn.generation)
+
+        def _play_filler(clip: FillerAudioClip) -> bool:
+            global _filler_speech_active
+            with _lock:
+                if turn_epoch != _wake_epoch or not _in_call or _device_speech_active:
+                    return False
+                _filler_speech_active = True
+            ok = play_tts_on_device(
+                clip.audio_url,
+                use_adb=use_adb,
+                asr_mode=eff_mode,
+                ui_mode=eff_ui,
+                api_base=api_base,
+            )
+            if ok:
+                log(
+                    f"early filler played (gen={ef_turn.generation} phrase={clip.phrase!r} "
+                    f"audio={clip.audio_url} dur_ms={clip.duration_ms})"
+                )
+            else:
+                with _lock:
+                    _filler_speech_active = False
+            return ok
+
+        def _stop_filler() -> None:
+            global _filler_speech_active
+            with _lock:
+                _filler_speech_active = False
+            if use_adb:
+                _stop_tts_via_service()
+
+        _early_feedback_controller.schedule_filler(
+            ef_turn,
+            synth_fn=lambda _phrase: fetch_early_filler(text, salt=turn_epoch, api_base=api_base),
+            prepare_play_fn=_prepare_filler_play if use_adb else None,
+            play_fn=_play_filler,
+            stop_fn=_stop_filler,
+        )
     res: dict[str, Any] | None = None
     audio_url = ""
     soft_wait_active = False
@@ -2836,6 +3058,12 @@ def handle_query(
         )
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
+            # Cancel/stop any pending or playing early filler strictly BEFORE formal TTS starts.
+            _cancel_early_filler(
+                turn_gen=ef_turn.generation,
+                for_formal=True,
+                reason="formal_tts_ready",
+            )
             fallback_sec = _compute_tts_hangup_fallback_seconds(audio_duration_ms)
             wait_ceiling = (
                 fallback_sec
@@ -2965,6 +3193,11 @@ def handle_query(
                         keep_orb=True,
                     )
         else:
+            _cancel_early_filler(
+                turn_gen=ef_turn.generation,
+                for_formal=True,
+                reason="formal_reply_ready",
+            )
             with _lock:
                 _last_turn_reply_started_epoch = turn_epoch
                 _last_turn_reply_text = text
@@ -3033,6 +3266,11 @@ def handle_query(
                 _try_phonebox_push_orb_snapshot(err_snap)
             res = {"handled": False, "error": err_msg, "user_text": text}
     finally:
+        _cancel_early_filler(
+            turn_gen=ef_turn.generation,
+            for_formal=bool(audio_url),
+            reason="handle_query_finally",
+        )
         with _lock:
             if _query_in_flight_text == text:
                 _query_in_flight_text = ""
@@ -3253,7 +3491,7 @@ def process_logcat_line(
                         is_scroll = bool(SCROLL_TEXT_RE.search(line))
                         kind = "ScrollText" if is_scroll else "Speak"
                         with _lock:
-                            our_tts_playing = _device_speech_active
+                            our_tts_playing = _device_speech_active or _filler_speech_active
                             asr_seen = _asr_received_epoch == _wake_epoch
                             since_won = now_sc - _last_won
                         if our_tts_playing:
@@ -3544,6 +3782,7 @@ def main(argv: list[str] | None = None) -> int:
         _cancel_wake_ack_mute_timer()
         _cancel_no_asr_timer()
         _cancel_warm_timer()
+        _cancel_early_filler(reason="bridge_exit")
         was_rt = is_realtime_session_active()
         _stop_realtime_session_monitor()
         _stop_realtime_mic_uplink(use_adb=True)

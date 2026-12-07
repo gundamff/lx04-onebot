@@ -191,6 +191,18 @@ listening_label = "聆听中…"
 thinking_label = "思考中…"
 speaking_label = "播报中"
 
+[early_feedback]
+# 提前响应反馈：收到你的说话内容、助手还在思考回复时，立即切入思考动画，并可选择先播报一句简短自然过渡语降低等待感
+enabled = true
+# 是否在等待回答时先播报一句简短过渡语（正式回答就绪后会自动中止过渡语，绝不抢占正式回答）
+speak_filler = true
+# 候选简短过渡语列表（按问题内容轮换挑选，单句尽量轻柔简短、控制在一秒半以内）
+filler_phrases = ["嗯…", "好的，稍等。", "我想想。"]
+# 预计等待超过该毫秒数才播放过渡语；若回复很快到达则自动跳过
+min_expected_wait_ms = 400
+# 实时语音模式下是否也播放本机过渡语（实时语音本身响应快且麦克风常开，默认仅立即切入思考动画，按需开启）
+realtime_speak_filler = false
+
 [maintenance]
 # 维护配置
 settings_pin_enabled = false

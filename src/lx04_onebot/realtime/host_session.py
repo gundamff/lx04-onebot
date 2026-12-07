@@ -22,7 +22,13 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from lx04_onebot.config import RealtimeVoiceConfig
+from lx04_onebot.config import EarlyFeedbackConfig, RealtimeVoiceConfig, TTSConfig
+from lx04_onebot.early_feedback import (
+    EarlyFeedbackController,
+    FillerAudioCache,
+    FillerAudioClip,
+    read_wav_pcm16,
+)
 from lx04_onebot.realtime.base import (
     RealtimeAudioChunk,
     RealtimeEvent,
@@ -104,8 +110,9 @@ class _NullOrbTarget:
 class RealtimeHostConfig:
     """Tuning knobs for the host-side Mode 3 realtime session loop."""
 
-    thinking_text: str = "思考中"
-    thinking_delay_seconds: float = 0.25
+    thinking_text: str = "思考中…"
+    thinking_delay_seconds: float = 0.0
+    partial_thinking_delay_seconds: float = 0.25
     idle_timeout_seconds: float = 30.0
     post_turn_idle_seconds: float | None = None
     return_to_idle_on_turn_complete: bool = False
@@ -113,6 +120,7 @@ class RealtimeHostConfig:
     uplink_frame_duration_ms: int = DEFAULT_FRAME_DURATION_MS
     pad_last_uplink_frame: bool = False
     turn_source_prefix: str = "realtime"
+    early_feedback: EarlyFeedbackConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +201,9 @@ class RealtimeHostSession:
         on_tool_call: Callable[[RealtimeToolCall], Any] | None = None,
         on_event: Callable[[RealtimeEvent], Any] | None = None,
         config: RealtimeHostConfig | None = None,
+        filler_cache: FillerAudioCache | None = None,
+        tts_config: TTSConfig | None = None,
+        early_feedback_controller: EarlyFeedbackController | None = None,
     ) -> None:
         self._backend = backend
         self._orb: RealtimeOrbTarget = orb if orb is not None else _NullOrbTarget()
@@ -204,6 +215,17 @@ class RealtimeHostSession:
         self._on_tool_call = on_tool_call
         self._on_event = on_event
         self._config = config if config is not None else RealtimeHostConfig()
+        self._early_feedback_cfg: EarlyFeedbackConfig = (
+            self._config.early_feedback if self._config.early_feedback is not None else EarlyFeedbackConfig()
+        )
+        self._early_feedback: EarlyFeedbackController = (
+            early_feedback_controller
+            if early_feedback_controller is not None
+            else EarlyFeedbackController(self._early_feedback_cfg)
+        )
+        self._filler_cache: FillerAudioCache | None = filler_cache
+        self._tts_config: TTSConfig | None = tts_config
+        self._active_early_turn_gen: int = 0
 
         self._state_lock = threading.RLock()
         self._send_lock: asyncio.Lock | None = None
@@ -314,7 +336,11 @@ class RealtimeHostSession:
             recent_tools = list(self._tool_calls)
         data = asdict(snap)
         data["recent_tool_calls"] = recent_tools
+        data["early_feedback"] = self._early_feedback.stats()
         return data
+
+    def early_feedback_stats(self) -> dict[str, int]:
+        return self._early_feedback.stats()
 
     # -------------------- Lifecycle --------------------
 
@@ -382,6 +408,7 @@ class RealtimeHostSession:
 
         self._cancel_thinking_timer()
         self._cancel_idle_timer()
+        self._cancel_early_filler(for_formal=False)
         self._playback.stop()
 
         mic = self._active_mic_source
@@ -492,6 +519,7 @@ class RealtimeHostSession:
     async def interrupt(self) -> None:
         """Host-initiated barge-in: halt local playback immediately and notify the backend."""
         self._cancel_thinking_timer()
+        self._cancel_early_filler(for_formal=False)
         self._playback.stop()
         with self._state_lock:
             if not self._running:
@@ -531,6 +559,7 @@ class RealtimeHostSession:
             err_msg = str(exc) or type(exc).__name__
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             with self._state_lock:
                 self._last_error = err_msg
@@ -540,6 +569,7 @@ class RealtimeHostSession:
         finally:
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             with self._state_lock:
                 self._running = False
@@ -559,6 +589,7 @@ class RealtimeHostSession:
 
         if kind == "session_ready":
             self._cancel_thinking_timer()
+            self._cancel_early_filler(for_formal=False)
             with self._state_lock:
                 self._ready = True
                 self._closing = False
@@ -586,6 +617,7 @@ class RealtimeHostSession:
             is_final = bool(meta.get("final") or meta.get("finished"))
             ev_type = str(meta.get("event_type") or "")
             is_delta = bool(meta.get("delta") is True or meta.get("append") is True or ev_type.endswith(".delta"))
+            is_explicit_partial = is_delta or (meta.get("final") is False) or (meta.get("finished") is False)
             provider = str(meta.get("provider") or self._backend.provider_name)
 
             self._cancel_idle_timer()
@@ -606,22 +638,40 @@ class RealtimeHostSession:
                     self._user_text = text
                 user_txt = self._user_text
                 ai_txt = self._assistant_text if self._interrupted_preserve_ai else ""
+                preserve_ai = self._interrupted_preserve_ai
 
-            # Never mirror recognized user text onto the assistant line (subtitle).
-            self._set_orb("listening", subtitle=ai_txt, user_text=user_txt, keep_orb=True)
-
-            if self._config.thinking_delay_seconds == 0:
-                if is_final:
-                    self._enter_thinking(stage="waiting_realtime")
-            elif self._config.thinking_delay_seconds > 0:
-                self._arm_thinking_timer()
+            ef_enabled = bool(self._early_feedback_cfg.enabled)
+            delay = float(self._config.thinking_delay_seconds)
+            enter_thinking_now = (
+                ef_enabled
+                and delay == 0.0
+                and (is_final or (not is_explicit_partial and not preserve_ai))
+            )
+            if enter_thinking_now:
+                self._enter_thinking(stage="waiting_realtime", schedule_filler=True)
+            else:
+                # Never mirror recognized user text onto the assistant line (subtitle).
+                self._set_orb("listening", subtitle=ai_txt, user_text=user_txt, keep_orb=True)
+                if delay > 0:
+                    self._arm_thinking_timer(delay)
+                elif (
+                    delay == 0.0
+                    and ef_enabled
+                    and is_explicit_partial
+                    and float(self._config.partial_thinking_delay_seconds) > 0
+                ):
+                    self._arm_thinking_timer(float(self._config.partial_thinking_delay_seconds))
             return
 
         if kind in {"user_speech_stopped", "thinking"}:
             self._cancel_idle_timer()
             self._cancel_thinking_timer()
             custom_think = (event.text or "").strip() if kind == "thinking" else ""
-            self._enter_thinking(stage="waiting_realtime", text=custom_think or None)
+            self._enter_thinking(
+                stage="waiting_realtime",
+                text=custom_think or None,
+                schedule_filler=(kind == "user_speech_stopped"),
+            )
             return
 
         if kind == "assistant_text":
@@ -630,6 +680,7 @@ class RealtimeHostSession:
                 return
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=True)
 
             ev_type = str(meta.get("event_type") or "")
             is_final_replace = bool(
@@ -652,6 +703,7 @@ class RealtimeHostSession:
         if kind == "assistant_audio":
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=True)
             chunk = event.audio
             if chunk is not None and chunk.data:
                 self._playback.play_pcm(chunk)
@@ -675,6 +727,7 @@ class RealtimeHostSession:
 
         if kind == "interrupted":
             # Immediate synchronous barge-in stop; keep BOTH green user and white assistant captions visible.
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
@@ -691,6 +744,7 @@ class RealtimeHostSession:
 
         if kind == "turn_complete":
             self._cancel_thinking_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.flush()
             with self._state_lock:
                 self._turns_completed += 1
@@ -743,6 +797,7 @@ class RealtimeHostSession:
         if kind == "session_closing":
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             with self._state_lock:
                 self._closing = True
@@ -754,6 +809,7 @@ class RealtimeHostSession:
         if kind == "session_closed":
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             with self._state_lock:
                 self._ready = False
@@ -766,6 +822,7 @@ class RealtimeHostSession:
         if kind == "error":
             self._cancel_thinking_timer()
             self._cancel_idle_timer()
+            self._cancel_early_filler(for_formal=False)
             self._playback.stop()
             err_text = (event.text or "realtime session error").strip()
             with self._state_lock:
@@ -813,14 +870,63 @@ class RealtimeHostSession:
             thinking_detail=thinking_detail,
         )
 
-    def _enter_thinking(self, *, stage: str = "waiting_realtime", text: str | None = None) -> None:
+    def _get_filler_cache(self) -> FillerAudioCache:
+        with self._state_lock:
+            if self._filler_cache is None:
+                out_dir = (
+                    f"{self._tts_config.output_dir}/early_filler"
+                    if self._tts_config is not None and self._tts_config.output_dir
+                    else "audio_cache/early_filler"
+                )
+                self._filler_cache = FillerAudioCache(cache_dir=out_dir)
+            return self._filler_cache
+
+    def _play_filler_clip_on_sink(self, clip: FillerAudioClip) -> bool:
+        play_url_fn = getattr(self._playback, "play_wav_url", None)
+        if callable(play_url_fn) and clip.audio_url:
+            return bool(play_url_fn(clip.audio_url, clip.duration_ms))
+        if clip.wav_path is None or not clip.wav_path.is_file():
+            return False
+        parsed = read_wav_pcm16(clip.wav_path)
+        if parsed is None:
+            return False
+        pcm, rate, channels, _dur_ms = parsed
+        self._playback.play_pcm(
+            RealtimeAudioChunk(
+                data=pcm,
+                sample_rate_hz=rate,
+                channels=channels,
+                codec="pcm16",
+            )
+        )
+        self._playback.flush()
+        return True
+
+    def _cancel_early_filler(self, *, for_formal: bool) -> bool:
+        with self._state_lock:
+            gen = self._active_early_turn_gen
+            self._active_early_turn_gen = 0
+        if for_formal:
+            return self._early_feedback.cancel_for_formal_audio(gen or None)
+        return self._early_feedback.cancel(gen or None)
+
+    def _enter_thinking(
+        self,
+        *,
+        stage: str = "waiting_realtime",
+        text: str | None = None,
+        schedule_filler: bool = False,
+    ) -> None:
         with self._state_lock:
             if not self._running or self._stopping or self._orb_state == "speaking":
                 return
             self._interrupted_preserve_ai = False
             self._turn_has_assistant_text = False
             user_txt = self._user_text
-        think_copy = (text or self._config.thinking_text or "思考中").strip() or "思考中"
+            already_has_filler = self._active_early_turn_gen > 0 and self._early_feedback.is_generation_active(
+                self._active_early_turn_gen
+            )
+        think_copy = (text or self._config.thinking_text or "思考中…").strip() or "思考中…"
         self._set_orb(
             "thinking",
             subtitle=think_copy,
@@ -830,10 +936,33 @@ class RealtimeHostSession:
             thinking_stage=stage,
             thinking_detail=think_copy,
         )
+        if (
+            schedule_filler
+            and not already_has_filler
+            and self._early_feedback_cfg.enabled
+            and self._early_feedback_cfg.realtime_speak_filler
+            and user_txt.strip()
+        ):
+            turn = self._early_feedback.begin_turn(
+                user_txt,
+                stage=stage,
+                thinking_label=think_copy,
+            )
+            with self._state_lock:
+                self._active_early_turn_gen = turn.generation
+            cache = self._get_filler_cache()
+            tts_cfg = self._tts_config
+            self._early_feedback.schedule_filler(
+                turn,
+                synth_fn=lambda phrase: cache.get_or_synthesize(phrase, tts_config=tts_cfg),
+                play_fn=self._play_filler_clip_on_sink,
+                stop_fn=self._playback.stop,
+                speak_enabled=True,
+            )
 
-    def _arm_thinking_timer(self) -> None:
+    def _arm_thinking_timer(self, delay_seconds: float | None = None) -> None:
         self._cancel_thinking_timer()
-        delay = float(self._config.thinking_delay_seconds)
+        delay = float(self._config.thinking_delay_seconds if delay_seconds is None else delay_seconds)
         if delay <= 0:
             return
         try:
@@ -844,7 +973,7 @@ class RealtimeHostSession:
 
     def _on_thinking_timeout(self) -> None:
         self._thinking_timer = None
-        self._enter_thinking(stage="waiting_realtime")
+        self._enter_thinking(stage="waiting_realtime", schedule_filler=True)
 
     def _cancel_thinking_timer(self) -> None:
         handle = self._thinking_timer

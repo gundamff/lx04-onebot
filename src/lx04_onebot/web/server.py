@@ -621,6 +621,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/early-feedback/filler":
+                text = str(body.get("text", ""))
+                salt = int(body.get("salt", 0)) if isinstance(body.get("salt"), (int, float)) else 0
+                phrase = body.get("phrase")
+                res = rt.prepare_early_filler(
+                    text,
+                    salt=salt,
+                    phrase=phrase if isinstance(phrase, str) else None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/session/start":
                 idle_sec = body.get("idle_timeout_seconds")
                 think_sec = body.get("thinking_delay_seconds")

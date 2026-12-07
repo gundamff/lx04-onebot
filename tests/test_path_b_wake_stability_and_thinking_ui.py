@@ -1000,7 +1000,7 @@ def test_wake_enters_orb_immediately_and_wait_keepalive_never_reloads_orb_unless
         fut_on_orb: Future[dict[str, Any]] = Future()
 
         def _finish_soon(target_fut: Future[dict[str, Any]]) -> None:
-            time.sleep(0.11)
+            time.sleep(0.16)
             target_fut.set_result({"handled": True, "reply_text": "完成", "audio_url": ""})
 
         t1 = threading.Thread(target=_finish_soon, args=(fut_on_orb,), daemon=True)
@@ -1074,3 +1074,4 @@ def test_wake_enters_orb_immediately_and_wait_keepalive_never_reloads_orb_unless
         device_wake_bridge._cancel_no_asr_timer()
         device_wake_bridge._cancel_hangup_timer()
         device_wake_bridge._set_phonebox_current_page(None)
+

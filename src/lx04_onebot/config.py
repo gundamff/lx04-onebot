@@ -96,6 +96,7 @@ SUPPORTED_TTS_PROVIDERS = (
 )
 SUPPORTED_IDLE_MODES = ("orb", "clock", "screen_off")
 SUPPORTED_AORA_STYLES = ("vector", "pixel", "kaomoji", "ascii")
+DEFAULT_EARLY_FEEDBACK_PHRASES: tuple[str, ...] = ("嗯…", "好的，稍等。", "我想想。")
 
 
 class ConfigError(ValueError):
@@ -419,6 +420,17 @@ class ProactiveConfig:
 
 
 @dataclass(frozen=True)
+class EarlyFeedbackConfig:
+    """Host-side early processing feedback (immediate thinking animation + optional short filler)."""
+
+    enabled: bool = True
+    speak_filler: bool = True
+    filler_phrases: tuple[str, ...] = DEFAULT_EARLY_FEEDBACK_PHRASES
+    min_expected_wait_ms: int = 400
+    realtime_speak_filler: bool = False
+
+
+@dataclass(frozen=True)
 class AppConfig:
     device: DeviceConfig = field(default_factory=DeviceConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
@@ -427,6 +439,7 @@ class AppConfig:
     onebot: OneBotConfig = field(default_factory=OneBotConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
     display: DisplayConfig = field(default_factory=DisplayConfig)
+    early_feedback: EarlyFeedbackConfig = field(default_factory=EarlyFeedbackConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     web: WebConfig = field(default_factory=WebConfig)
     phonebox: PhoneBoxConfig = field(default_factory=PhoneBoxConfig)
@@ -528,6 +541,9 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.display.auto_screen_off_seconds < 0:
         raise ConfigError("display.auto_screen_off_seconds cannot be negative.")
+
+    if cfg.early_feedback.min_expected_wait_ms < 0:
+        raise ConfigError("early_feedback.min_expected_wait_ms cannot be negative.")
 
     if not (1 <= cfg.web.port <= 65535):
         raise ConfigError("web.port must be in range 1..65535.")
@@ -698,6 +714,23 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         speaking_label=str(disp_raw.get("speaking_label", DisplayConfig.speaking_label)),
     )
 
+    ef_raw = _as_dict(raw, "early_feedback") if "early_feedback" in raw else {}
+    raw_fillers = ef_raw.get("filler_phrases", list(EarlyFeedbackConfig.filler_phrases))
+    if not isinstance(raw_fillers, list) or not all(isinstance(p, str) for p in raw_fillers):
+        raise ConfigError("early_feedback.filler_phrases must be a list of strings.")
+    cleaned_fillers = tuple(p.strip() for p in raw_fillers if p.strip())
+    early_feedback = EarlyFeedbackConfig(
+        enabled=bool(ef_raw.get("enabled", EarlyFeedbackConfig.enabled)),
+        speak_filler=bool(ef_raw.get("speak_filler", EarlyFeedbackConfig.speak_filler)),
+        filler_phrases=cleaned_fillers,
+        min_expected_wait_ms=int(
+            ef_raw.get("min_expected_wait_ms", EarlyFeedbackConfig.min_expected_wait_ms)
+        ),
+        realtime_speak_filler=bool(
+            ef_raw.get("realtime_speak_filler", EarlyFeedbackConfig.realtime_speak_filler)
+        ),
+    )
+
     maint_raw = _as_dict(raw, "maintenance")
     maintenance = MaintenanceConfig(
         settings_pin_enabled=bool(
@@ -781,6 +814,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         onebot=onebot,
         tts=tts,
         display=display,
+        early_feedback=early_feedback,
         maintenance=maintenance,
         web=web,
         phonebox=phonebox,
@@ -914,6 +948,13 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"listening_label = {_toml_val(cfg.display.listening_label)}",
         f"thinking_label = {_toml_val(cfg.display.thinking_label)}",
         f"speaking_label = {_toml_val(cfg.display.speaking_label)}",
+        "",
+        "[early_feedback]",
+        f"enabled = {_toml_val(cfg.early_feedback.enabled)}",
+        f"speak_filler = {_toml_val(cfg.early_feedback.speak_filler)}",
+        f"filler_phrases = {_toml_val(list(cfg.early_feedback.filler_phrases))}",
+        f"min_expected_wait_ms = {_toml_val(cfg.early_feedback.min_expected_wait_ms)}",
+        f"realtime_speak_filler = {_toml_val(cfg.early_feedback.realtime_speak_filler)}",
         "",
         "[maintenance]",
         f"settings_pin_enabled = {_toml_val(cfg.maintenance.settings_pin_enabled)}",

@@ -26,6 +26,7 @@ from lx04_onebot.asr import (
 )
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
+    EarlyFeedbackConfig,
     ProactiveConfig,
     AppConfig,
     ConfigError,
@@ -38,6 +39,11 @@ from lx04_onebot.config import (
     save_config_toml,
     save_local_secrets,
     validate_config,
+)
+from lx04_onebot.early_feedback import (
+    FillerAudioCache,
+    is_early_filler_audio_url,
+    pick_filler_phrase,
 )
 from lx04_onebot.models import (
     ConversationMode,
@@ -361,6 +367,8 @@ class PreviewRuntime:
         self._realtime_speaker_play_hook: Callable[[str, int], None] | None = None
         self._realtime_speaker_stop_hook: Callable[[], None] | None = None
         self._realtime_adb_runner: Callable[..., Any] | None = None
+        self._early_filler_cache: FillerAudioCache | None = None
+        self._early_filler_cache_dir: Path | None = None
 
         self.config: AppConfig = self._load_initial_config()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
@@ -461,6 +469,22 @@ class PreviewRuntime:
             return load_config(self.example_config_path)
         return AppConfig()
 
+    def _thinking_label(self) -> str:
+        with self._lock:
+            raw = self.config.display.thinking_label
+        return (raw or "").strip() or "思考中…"
+
+    def _get_early_filler_cache(self) -> FillerAudioCache:
+        with self._lock:
+            target_dir = Path(self.config.tts.output_dir) / "early_filler"
+            if self._early_filler_cache is None or self._early_filler_cache_dir != target_dir:
+                self._early_filler_cache = FillerAudioCache(
+                    cache_dir=target_dir,
+                    volume=self.config.tts.volume,
+                )
+                self._early_filler_cache_dir = target_dir
+            return self._early_filler_cache
+
     def _log(self, level: str, message: str) -> None:
         with self._lock:
             self._logs.append({"time": _now_iso(), "level": level, "message": message})
@@ -547,6 +571,13 @@ class PreviewRuntime:
                     "port_conflict": self.config.web.port == PHONEBOX_RESERVED_PORT,
                 },
                 "phonebox": asdict(self.config.phonebox),
+                "early_feedback": {
+                    "enabled": bool(self.config.early_feedback.enabled),
+                    "speak_filler": bool(self.config.early_feedback.speak_filler),
+                    "filler_phrases": list(self.config.early_feedback.filler_phrases),
+                    "min_expected_wait_ms": int(self.config.early_feedback.min_expected_wait_ms),
+                    "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
+                },
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
@@ -654,6 +685,26 @@ class PreviewRuntime:
                 if new_wake_source == "native_xiaoai"
                 else (str(wake.get("wake_word", cfg.pipeline.wake_word)).strip() or cfg.pipeline.wake_word)
             )
+            ef_in = payload.get("early_feedback", {})
+            if not isinstance(ef_in, dict):
+                ef_in = {}
+            raw_ef_phrases = ef_in.get("filler_phrases")
+            if isinstance(raw_ef_phrases, list) and all(isinstance(p, str) for p in raw_ef_phrases):
+                new_ef_phrases = tuple(p.strip() for p in raw_ef_phrases if p.strip())
+            else:
+                new_ef_phrases = cfg.early_feedback.filler_phrases
+            new_early_feedback = replace(
+                cfg.early_feedback,
+                enabled=bool(ef_in.get("enabled", cfg.early_feedback.enabled)),
+                speak_filler=bool(ef_in.get("speak_filler", cfg.early_feedback.speak_filler)),
+                filler_phrases=new_ef_phrases,
+                min_expected_wait_ms=int(
+                    ef_in.get("min_expected_wait_ms", cfg.early_feedback.min_expected_wait_ms)
+                ),
+                realtime_speak_filler=bool(
+                    ef_in.get("realtime_speak_filler", cfg.early_feedback.realtime_speak_filler)
+                ),
+            )
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -743,6 +794,7 @@ class PreviewRuntime:
                     thinking_label=str(disp.get("thinking_label", cfg.display.thinking_label)),
                     speaking_label=str(disp.get("speaking_label", cfg.display.speaking_label)),
                 ),
+                early_feedback=new_early_feedback,
                 maintenance=replace(
                     cfg.maintenance,
                     settings_pin_enabled=bool(
@@ -975,7 +1027,7 @@ class PreviewRuntime:
                 if clean_thinking_detail is not None:
                     self._thinking_detail = clean_thinking_detail.strip()
                 elif not self._thinking_detail:
-                    self._thinking_detail = "思考中…"
+                    self._thinking_detail = self._thinking_label()
             else:
                 self._thinking_text = ""
                 self._thinking_stage = ""
@@ -1056,8 +1108,9 @@ class PreviewRuntime:
                 self._thinking_detail = clean_detail
                 self._subtitle = clean_detail
             elif not self._thinking_detail:
-                self._thinking_detail = "思考中…"
-                self._subtitle = "思考中…"
+                default_think = self._thinking_label()
+                self._thinking_detail = default_think
+                self._subtitle = default_think
             sync_sub = self._subtitle
             sync_stage = self._thinking_stage
             sync_detail = self._thinking_detail
@@ -1086,6 +1139,9 @@ class PreviewRuntime:
         push_phonebox: bool = False,
     ) -> dict[str, Any]:
         """Record that device/client TTS playback completed and transition orb cleanly to idle."""
+        if is_early_filler_audio_url(audio_url):
+            self._log("INFO", f"早期过渡语播报完成，保持思考等待状态（reason={reason}, audio={audio_url}）")
+            return self.get_orb_snapshot()
         with self._lock:
             rt_running = self._realtime_session is not None and self._realtime_session.is_running
             if rt_running:
@@ -1213,6 +1269,13 @@ class PreviewRuntime:
                     self.config,
                     secrets_file=self.secrets_path,
                 )["display"],
+                "early_feedback": {
+                    "enabled": bool(self.config.early_feedback.enabled),
+                    "speak_filler": bool(self.config.early_feedback.speak_filler),
+                    "filler_phrases": list(self.config.early_feedback.filler_phrases),
+                    "min_expected_wait_ms": int(self.config.early_feedback.min_expected_wait_ms),
+                    "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
+                },
                 "history": list(self._history),
             }
 
@@ -1254,6 +1317,8 @@ class PreviewRuntime:
         if play_on_host_speaker is not None:
             tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
         host_will_speak = bool(tts_cfg.play_audio)
+        ef_enabled = bool(cfg.early_feedback.enabled)
+        think_label = self._thinking_label()
         turn_started_ms = int(time.time() * 1000)
 
         def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
@@ -1263,14 +1328,16 @@ class PreviewRuntime:
             sync_detail = ""
             with self._lock:
                 self._state_seq += 1
-                if p_state == PipelineState.ARBITRATION_WON and not host_will_speak:
-                    # Caller (/api/chat with play_on_host_speaker=False) already has final text;
-                    # stay in thinking instead of flashing back to listening.
+                if p_state == PipelineState.ARBITRATION_WON and (
+                    not host_will_speak or (ef_enabled and not simulate_arbitration_lost)
+                ):
+                    # Caller already has final text; stay in thinking instead of flashing listening.
                     self._orb_state = OrbDisplayState.THINKING
                     self._caption_ai = ""
-                    self._subtitle = "思考中…"
+                    self._subtitle = think_label
                     self._thinking_stage = "waiting_agent"
-                    self._thinking_detail = "思考中…"
+                    self._thinking_detail = think_label
+                    self._keep_orb = True
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
                     sync_state, sync_sub, sync_stage, sync_detail = (
@@ -1282,9 +1349,10 @@ class PreviewRuntime:
                 elif p_state == PipelineState.WAITING_AGENT:
                     self._orb_state = OrbDisplayState.THINKING
                     self._caption_ai = ""
-                    self._subtitle = "思考中…"
+                    self._subtitle = think_label
                     self._thinking_stage = "waiting_agent"
-                    self._thinking_detail = "思考中…"
+                    self._thinking_detail = think_label
+                    self._keep_orb = True
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
                     sync_state, sync_sub, sync_stage, sync_detail = (
@@ -1302,6 +1370,7 @@ class PreviewRuntime:
                     self._subtitle = "已收到回复，正在合成语音…"
                     self._thinking_stage = "synthesizing"
                     self._thinking_detail = "已收到回复，正在合成语音…"
+                    self._keep_orb = True
                     if self._thinking_started_at_ms <= 0:
                         self._thinking_started_at_ms = turn_started_ms
                     sync_state, sync_sub, sync_stage, sync_detail = (
@@ -1332,26 +1401,36 @@ class PreviewRuntime:
             )
 
         def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
-            self.push_thinking_update(chunk, append=True, stage=stage, detail="思考中…")
+            self.push_thinking_update(chunk, append=True, stage=stage, detail=think_label)
 
         def _on_turn_complete(info: dict[str, Any]) -> None:
             self.mark_turn_complete(reason=str(info.get("reason") or "agent_done"))
 
+        entered_early_thinking = False
         with self._lock:
             self._caption_user = cleaned
             self._last_turn_source = ""
             self._turn_complete = False
             self._turn_complete_reason = ""
-            if not host_will_speak:
+            if (not host_will_speak or ef_enabled) and not simulate_arbitration_lost:
                 self._orb_state = OrbDisplayState.THINKING
                 self._caption_ai = ""
-                self._subtitle = "思考中…"
+                self._subtitle = think_label
                 self._thinking_text = ""
                 self._thinking_stage = "waiting_agent"
-                self._thinking_detail = "思考中…"
+                self._thinking_detail = think_label
+                self._keep_orb = True
                 if self._thinking_started_at_ms <= 0:
                     self._thinking_started_at_ms = turn_started_ms
                 self._state_seq += 1
+                entered_early_thinking = True
+        if entered_early_thinking:
+            self._schedule_dsh_pet_state_sync(
+                "thinking",
+                subtitle=think_label,
+                thinking_stage="waiting_agent",
+                thinking_detail=think_label,
+            )
 
         with self._turn_lock:
             if cfg.onebot.mode == "reverse_ws":
@@ -1589,11 +1668,15 @@ class PreviewRuntime:
                 "orb_state": OrbDisplayState.ERROR.value,
             }
 
+        think_label = self._thinking_label()
         self.set_preview_orb_state(
             "thinking",
-            recognized,
+            think_label,
             user_text=recognized,
             turn_source="stt_ok",
+            thinking_stage="waiting_agent",
+            thinking_detail=think_label,
+            keep_orb=True,
         )
         res = self.run_text_turn(recognized, play_on_host_speaker=play_on_host_speaker)
         res["stt_provider"] = stt.provider
@@ -1730,6 +1813,78 @@ class PreviewRuntime:
         data["plugins"] = plugins
         return data
 
+    def prepare_early_filler(
+        self,
+        user_text: str = "",
+        *,
+        salt: int = 0,
+        phrase: str | None = None,
+    ) -> dict[str, Any]:
+        """Return a cached (or lazily synthesized) short filler WAV URL without touching orb state.
+
+        Always synthesizes with ``play_audio=False`` (disk cache only; never plays on PC speakers).
+        """
+        with self._lock:
+            cfg = self.config
+            ef = cfg.early_feedback
+            tts_cfg = cfg.tts
+        if not ef.enabled or not ef.speak_filler:
+            return {
+                "ok": True,
+                "early_filler": True,
+                "enabled": False,
+                "phrase": "",
+                "audio_url": None,
+                "audio_duration_ms": 0,
+                "duration_ms": 0,
+                "provider": "",
+                "cached": False,
+                "min_expected_wait_ms": int(ef.min_expected_wait_ms),
+            }
+        chosen = (phrase or "").strip() or pick_filler_phrase(user_text, ef.filler_phrases, salt=salt)
+        if not chosen:
+            return {
+                "ok": True,
+                "early_filler": True,
+                "enabled": False,
+                "phrase": "",
+                "audio_url": None,
+                "audio_duration_ms": 0,
+                "duration_ms": 0,
+                "provider": "",
+                "cached": False,
+                "min_expected_wait_ms": int(ef.min_expected_wait_ms),
+            }
+        cache = self._get_early_filler_cache()
+        clip = cache.get_or_synthesize(chosen, tts_config=tts_cfg)
+        if clip is None:
+            return {
+                "ok": False,
+                "early_filler": True,
+                "enabled": True,
+                "phrase": chosen,
+                "audio_url": None,
+                "audio_duration_ms": 0,
+                "duration_ms": 0,
+                "provider": "",
+                "cached": False,
+                "min_expected_wait_ms": int(ef.min_expected_wait_ms),
+            }
+        return {
+            "ok": True,
+            "early_filler": True,
+            "enabled": True,
+            "phrase": clip.phrase,
+            "audio_url": clip.audio_url,
+            "audio_spectrum_url": f"{clip.audio_url}/spectrum",
+            "audio_path": str(clip.wav_path) if clip.wav_path else None,
+            "audio_duration_ms": clip.duration_ms,
+            "duration_ms": clip.duration_ms,
+            "provider": clip.provider,
+            "cached": clip.cached,
+            "min_expected_wait_ms": int(ef.min_expected_wait_ms),
+        }
+
     def resolve_audio_file(self, filename: str) -> Path | None:
         safe_name = Path(filename).name
         if safe_name != filename or not safe_name:
@@ -1737,6 +1892,10 @@ class PreviewRuntime:
         candidate = Path(self.config.tts.output_dir) / safe_name
         if candidate.is_file():
             return candidate
+        if is_early_filler_audio_url(safe_name):
+            filler_candidate = Path(self.config.tts.output_dir) / "early_filler" / safe_name
+            if filler_candidate.is_file():
+                return filler_candidate
         return None
 
     # ==================== Official PhoneBox Public-API Integration ====================
@@ -2626,10 +2785,11 @@ class PreviewRuntime:
                 sink_name = "wav_orb"
 
         default_host_cfg = RealtimeHostConfig()
+        default_think_delay = 0.0 if cfg.early_feedback.enabled else 0.25
         host_cfg = RealtimeHostConfig(
-            thinking_text=default_host_cfg.thinking_text,
+            thinking_text=self._thinking_label(),
             thinking_delay_seconds=(
-                default_host_cfg.thinking_delay_seconds
+                default_think_delay
                 if thinking_delay_seconds is None
                 else float(thinking_delay_seconds)
             ),
@@ -2643,6 +2803,7 @@ class PreviewRuntime:
                 if close_on_idle_timeout is None
                 else bool(close_on_idle_timeout)
             ),
+            early_feedback=cfg.early_feedback,
         )
 
         session = RealtimeHostSession(
@@ -2652,6 +2813,8 @@ class PreviewRuntime:
             mic_source=mic_source,
             on_tool_call=eff_tool_handler,
             config=host_cfg,
+            filler_cache=self._get_early_filler_cache(),
+            tts_config=cfg.tts,
         )
 
         try:

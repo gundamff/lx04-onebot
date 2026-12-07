@@ -487,6 +487,30 @@ class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
             return
         self._emit_flushed(flushed)
 
+    def play_wav_url(self, audio_url: str, duration_ms: int = 0) -> bool:
+        """Directly dispatch a pre-cached host WAV URL (e.g. early filler) on STREAM_ALARM.
+
+        Can be halted synchronously via ``stop()`` (``ACTION_STOP_TTS``) when formal audio arrives.
+        Intentionally skips ``_on_audio_ready`` so filler does not flip the orb into ``speaking``.
+        """
+        cleaned = (audio_url or "").strip()
+        if not cleaned or not _SAFE_AUDIO_URL_RE.match(cleaned):
+            return False
+        dur = max(0, int(duration_ms or 0))
+        with self._lock:
+            gen = self._generation
+            if dur > 0:
+                self._device_playing_until = max(
+                    self._device_playing_until,
+                    time.monotonic() + (dur / 1000.0),
+                )
+            self.played_urls.append((cleaned, dur))
+        with self._lock:
+            if gen != self._generation:
+                return False
+        self._dispatch_play(cleaned, dur)
+        return True
+
     def stop(self) -> None:
         with self._lock:
             self._generation += 1
