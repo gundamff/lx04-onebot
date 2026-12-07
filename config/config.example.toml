@@ -225,14 +225,15 @@ home_page = "home"
 idle_return_seconds = 300
 # 可选：供音箱 PhoneBox 页面访问本仓的局域网地址（例如 http://<宿主机局域网IP>:8875；留空自动按请求 Host 推导）
 public_base_url = ""
-# 可选：dsh-pet 桌宠页面集成（PC2005-cloud/dsh-pet，MIT 代码 / 默认素材 CC BY-NC-SA 4.0，不整仓 vendor）
-# 本机运行 dsh-pet 独立模式（默认 127.0.0.1:3080，绝不直接暴露公网），由本仓 :8875 做局域网白名单反代供音箱加载
+# 可选：自托管桌宠页（laoai-dsh-pet，直接由本仓 :8875 提供页面与 12 个 .webm 动画子集）
+# 无需运行 DSH、dsh-pet 进程或 :3080 反代；素材源自 PC2005-cloud/dsh-pet v0.4.0 默认角色（CC BY-NC-SA 4.0，大肥鱼社区二创）
 dsh_pet_page_id = "laoai-dsh-pet"
 dsh_pet_page_title = "老爱桌宠"
 dsh_pet_page_icon = "🐾"
-dsh_pet_upstream_url = "http://127.0.0.1:3080"
+# 预留可选外部 DSH 桥接开关（默认关闭；自托管桌宠页不依赖它）
+dsh_pet_bridge_enabled = false
+dsh_pet_upstream_url = ""
 dsh_pet_pet_id = "main"
-# 当 orb_page_id 选为 dsh_pet_page_id 时自动向本机 dsh-pet 同步 work-status；设为 true 可在任意页面下始终同步
 dsh_pet_sync_work_status = false
 
 # ---------------------------------------------------------------------------

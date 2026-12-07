@@ -27,6 +27,7 @@ _EXPLICIT_MIME_TYPES: dict[str, str] = {
     ".mjs": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".webm": "video/webm",
 }
 
 
@@ -113,7 +114,13 @@ class _RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON 请求体必须是对象。")
         return parsed
 
-    def _serve_file(self, file_path: Path, fallback_ct: str = "application/octet-stream") -> None:
+    def _serve_file(
+        self,
+        file_path: Path,
+        fallback_ct: str = "application/octet-stream",
+        *,
+        cache_control: str | None = None,
+    ) -> None:
         if not file_path.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             return
@@ -128,7 +135,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "application/json",
             }:
                 content_type = f"{content_type}; charset=utf-8"
-        self._send_bytes(HTTPStatus.OK, file_path.read_bytes(), content_type)
+        eff_cache = cache_control if cache_control is not None else (
+            "public, max-age=3600" if suffix == ".webm" else "no-store"
+        )
+        self._send_bytes(HTTPStatus.OK, file_path.read_bytes(), content_type, cache_control=eff_cache)
 
     def _resolve_static_path(self, rel_path: str) -> Path | None:
         if not rel_path or "\\" in rel_path or rel_path.startswith("/"):
@@ -616,7 +626,7 @@ def run_web_server(
             "建议改用 --port 8875 避免冲突！"
         )
     print(f"  - PhoneBox 表情球页面（音箱侧）         : {base}/phonebox/orb")
-    print(f"  - PhoneBox dsh-pet 桌宠页预览           : {base}/phonebox/dsh-pet")
+    print(f"  - PhoneBox 自托管桌宠页预览             : {base}/phonebox/dsh-pet")
     print(f"  - PhoneBox 电脑管理页配置面板           : {base}/phonebox/settings")
     print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
     print(f"  - 电脑端基础设置（两个下拉）            : {base}/settings")

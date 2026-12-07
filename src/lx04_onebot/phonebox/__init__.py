@@ -1,8 +1,9 @@
-"""Official PhoneBox public-API companion helpers (Pages + Custom HTML + webhooks + dsh-pet).
+"""Official PhoneBox public-API companion helpers (Pages + Custom HTML + webhooks + self-hosted pet).
 
-Never decompiles, forks, or vendors PhoneBox APK or dsh-pet source/assets. Strictly uses public
-ersinkoc/phonebox HTTP endpoints (GET/PUT /api/settings, POST /api/goto/<page>, POST /api/push/<key>)
-and PC2005-cloud/dsh-pet documented /dsh-pet-7340 HTTP API.
+Never decompiles, forks, or vendors PhoneBox APK or dsh-pet source code. Strictly uses public
+ersinkoc/phonebox HTTP endpoints (GET/PUT /api/settings, POST /api/goto/<page>, POST /api/push/<key>).
+The optional `laoai-dsh-pet` page is self-hosted on :8875 using a 12-clip `.webm` subset from
+PC2005-cloud/dsh-pet v0.4.0 (CC BY-NC-SA 4.0) with no DSH runtime required.
 """
 
 from lx04_onebot.phonebox.client import (
@@ -26,7 +27,12 @@ from lx04_onebot.phonebox.dsh_pet import (
     DEFAULT_DSH_PET_PAGE_TITLE,
     DEFAULT_DSH_PET_UPSTREAM_URL,
     DSH_PET_API_PREFIX,
+    DSH_PET_ASSETS_STATIC_PREFIX,
+    DSH_PET_ASSETS_VERSION,
     DSH_PET_REPO_URL,
+    SELF_HOSTED_ASSET_FILES,
+    SELF_HOSTED_CLICK_CLIPS,
+    SELF_HOSTED_STATE_CLIPS,
     WORK_STATUS_INDEX,
     WORK_STATUS_STATES,
     DshPetClient,
@@ -40,6 +46,7 @@ from lx04_onebot.phonebox.dsh_pet import (
     map_orb_state_to_dsh_pet,
     proxy_dsh_pet_request,
     sanitize_dsh_pet_payload,
+    select_self_hosted_clip,
     trim_work_status_task,
 )
 
@@ -54,12 +61,17 @@ __all__ = [
     "DEFAULT_ORB_PAGE_ID",
     "DEFAULT_PHONEBOX_AGENT_URL",
     "DSH_PET_API_PREFIX",
+    "DSH_PET_ASSETS_STATIC_PREFIX",
+    "DSH_PET_ASSETS_VERSION",
     "DSH_PET_REPO_URL",
     "DshPetClient",
     "DshPetProxyResult",
     "DshPetStateAction",
     "PhoneBoxClient",
     "PhoneBoxInstallResult",
+    "SELF_HOSTED_ASSET_FILES",
+    "SELF_HOSTED_CLICK_CLIPS",
+    "SELF_HOSTED_STATE_CLIPS",
     "WORK_STATUS_INDEX",
     "WORK_STATUS_STATES",
     "build_admin_settings_page_config",
@@ -76,5 +88,6 @@ __all__ = [
     "map_orb_state_to_dsh_pet",
     "proxy_dsh_pet_request",
     "sanitize_dsh_pet_payload",
+    "select_self_hosted_clip",
     "trim_work_status_task",
 ]

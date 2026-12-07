@@ -273,7 +273,7 @@
         <div class="head-links">
           <a href="/settings" style="color:#7dd3fc;">高级设置 →</a>
           <a href="/phonebox/orb" target="_blank" rel="noopener noreferrer" style="color:#6ee7b7;">预览表情球 ↗</a>
-          <a href="/phonebox/dsh-pet" target="_blank" rel="noopener noreferrer" style="color:#c4b5fd;">预览 dsh-pet 桌宠页 ↗</a>
+          <a href="/phonebox/dsh-pet" target="_blank" rel="noopener noreferrer" style="color:#c4b5fd;">预览自托管桌宠页 ↗</a>
         </div>
       </div>
       <div class="pill-row">
@@ -512,7 +512,7 @@
 
           <!-- Step: phonebox (ALWAYS LAST — HTML preview ONLY on this step) -->
           <section class="wizard-step hidden" data-step="phonebox" data-active="false" hidden>
-            <p class="step-hint">最后一步（与四轴正交）：将默认表情球（<code>laoai-orb</code>）和可选 dsh-pet 桌宠页（<code>laoai-dsh-pet</code>，12×6 可调网格）注册进官方 PhoneBox（默认 <code>:8765</code>），并选择唤醒时切入的目标页。</p>
+            <p class="step-hint">最后一步（与四轴正交）：将默认表情球（<code>laoai-orb</code>）和可选自托管桌宠页（<code>laoai-dsh-pet</code>，由本仓 <code>:8875</code> 直接托管，无需 DSH）注册进官方 PhoneBox（默认 <code>:8765</code>），并选择唤醒时切入的目标页。</p>
             <div class="grid-2">
               <label class="field">
                 <span>PhoneBox Agent（默认 :8765）</span>
@@ -526,7 +526,7 @@
                 <span>唤醒切入目标页（可替换）</span>
                 <select id="pbWakePageSelect">
                   <option value="laoai-orb">⚪ 默认表情球（laoai-orb · Aora 风格）</option>
-                  <option value="laoai-dsh-pet">🐾 dsh-pet 桌宠页（laoai-dsh-pet · 12×6 网格）</option>
+                  <option value="laoai-dsh-pet">🐾 自托管桌宠页（laoai-dsh-pet · 12×6 网格）</option>
                   <option value="__custom__">自定义 PhoneBox 页面 ID…</option>
                 </select>
               </label>
@@ -553,38 +553,24 @@
                 <span>预览 / 导出页面</span>
                 <select id="pbPreviewPageKind">
                   <option value="orb" selected>laoai-orb（默认表情球）</option>
-                  <option value="dsh_pet">laoai-dsh-pet（dsh-pet 12×6 网格）</option>
+                  <option value="dsh_pet">laoai-dsh-pet（自托管桌宠 12×6 网格）</option>
                   <option value="all">两页打包（laoai-orb + laoai-dsh-pet）</option>
                 </select>
               </label>
             </div>
 
             <div class="nested" id="pbDshPetPanel">
-              <h3>可选：dsh-pet 桌宠适配（<a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">PC2005-cloud/dsh-pet</a> · 代码 MIT / 默认素材 CC BY-NC-SA 4.0）</h3>
-              <p class="hint" style="margin-top:0;margin-bottom:8px;">本机运行 <code>dsh-pet-standalone</code>（仅监听 <code>127.0.0.1</code>，勿暴露公网）；由本仓 <code>:8875/api/dsh-pet/proxy</code> 做白名单反代供音箱加载，并把对话状态映射为 <code>work-status</code>（不启用 dsh-pet 语音避免双声）。可在 PhoneBox 12×6 页面编辑器里自由拖动/缩放宠物与字幕格子。</p>
-              <div class="grid-2">
-                <label class="field">
-                  <span>dsh-pet 本机地址（仅本机回环）</span>
-                  <input id="pbDshPetUpstreamUrl" type="url" value="http://127.0.0.1:3080" />
-                </label>
-                <label class="field">
-                  <span>dsh-pet 宠物 ID（默认 main）</span>
-                  <input id="pbDshPetPetId" type="text" value="main" />
-                </label>
-              </div>
-              <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:#cbd5e1;margin-top:2px;">
-                <input id="pbDshPetSyncWorkStatus" type="checkbox" style="width:auto;" />
-                <span>始终同步工作状态到本机 dsh-pet（当唤醒页选为 <code>laoai-dsh-pet</code> 时会自动开启）</span>
-              </label>
+              <h3>可选：自托管桌宠页（<code>laoai-dsh-pet</code> · 素材来源 <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">PC2005-cloud/dsh-pet</a> v0.4.0 · CC BY-NC-SA 4.0）</h3>
+              <p class="hint" style="margin-top:0;margin-bottom:8px;">由本仓宿主机 <code>:8875</code> 直接托管精简桌宠页与 12 个 <code>.webm</code> 动画子集（<code>/static/dsh-pet-assets/webm/</code>），直接轮询 <code>/api/orb</code> 驱动待机/唤醒/思考/播报/出错动画，点按触发本地随机互动与 Q 弹缩放（v1 仅点击缩放，无拖拽）。<strong>无需运行 DSH、dsh-pet 进程或 <code>:3080</code> 反代</strong>；默认唤醒页仍为 <code>laoai-orb</code>，如需切换把上方 <code>orb_page_id</code> 改为 <code>laoai-dsh-pet</code> 并保存即可。默认角色素材遵循 CC BY-NC-SA 4.0（大肥鱼社区二创，署名/非商用/同协议共享）。</p>
               <div class="btn-row" style="margin-top:8px;">
-                <button type="button" id="pbProbeDshPetBtn" class="btn">检测本机 dsh-pet</button>
-                <span id="dshPetProbeBadge" class="pill warn">dsh-pet 未检测</span>
+                <button type="button" id="pbProbeDshPetBtn" class="btn">检查自托管桌宠素材</button>
+                <span id="dshPetProbeBadge" class="pill warn">桌宠素材未检查</span>
               </div>
             </div>
 
             <div class="btn-row">
               <button type="button" id="pbInstallBtn" class="btn btn-ok">写入表情球页</button>
-              <button type="button" id="pbInstallDshPetBtn" class="btn btn-ok">写入 dsh-pet 页</button>
+              <button type="button" id="pbInstallDshPetBtn" class="btn btn-ok">写入桌宠页</button>
               <button type="button" id="pbInstallAllPagesBtn" class="btn">同时写入两页</button>
               <button type="button" id="pbSaveAllBtn" class="btn btn-primary">保存全部配置</button>
               <button type="button" id="pbGotoOrbBtn" class="btn">切到当前唤醒页</button>
@@ -940,9 +926,6 @@
         $("pbOrbPageId").value = pb.orb_page_id || "laoai-orb";
         $("pbHomePage").value = pb.home_page || "home";
         $("pbIdleSec").value = pb.idle_return_seconds != null ? pb.idle_return_seconds : 300;
-        $("pbDshPetUpstreamUrl").value = pb.dsh_pet_upstream_url || "http://127.0.0.1:3080";
-        $("pbDshPetPetId").value = pb.dsh_pet_pet_id || "main";
-        $("pbDshPetSyncWorkStatus").checked = !!pb.dsh_pet_sync_work_status;
         syncWakePageSelectFromInput();
         $("pbOpenOfficialAdmin").href = ($("pbAgentUrl").value.replace(/\/+$/, "") || "http://127.0.0.1:8765") + "/settings";
 
@@ -1037,22 +1020,23 @@
       var badge = $("dshPetProbeBadge");
       if (badge) {
         badge.className = "pill warn";
-        badge.textContent = "dsh-pet 检测中…";
+        badge.textContent = "桌宠素材检查中…";
       }
       api("/api/dsh-pet/status").then(function (st) {
-        var p = st.probe || {};
+        var assets = st.assets || {};
         if (!badge) return;
-        if (p.reachable) {
+        if (assets.assets_ready) {
           badge.className = "pill ok";
-          badge.textContent = "dsh-pet 在线（" + (p.mode || "ok") + " · " + (p.upstream_url || "") + "）";
+          var mb = ((Number(assets.assets_total_bytes) || 0) / (1024 * 1024)).toFixed(2);
+          badge.textContent = "自托管素材就绪（" + assets.assets_count + "/" + assets.expected_count + " · " + mb + " MB · 无需 DSH）";
         } else {
           badge.className = "pill warn";
-          badge.textContent = "dsh-pet 未运行（需在宿主机启动 dsh-pet-standalone）";
+          badge.textContent = "桌宠素材不完整（" + (assets.assets_count || 0) + "/" + (assets.expected_count || 12) + "）";
         }
       }).catch(function () {
         if (badge) {
           badge.className = "pill warn";
-          badge.textContent = "dsh-pet 检测失败";
+          badge.textContent = "桌宠素材检查失败";
         }
       });
     }
@@ -1118,10 +1102,7 @@
           public_base_url: $("pbPublicBaseUrl").value.trim(),
           orb_page_id: $("pbOrbPageId").value.trim() || "laoai-orb",
           home_page: $("pbHomePage").value.trim() || "home",
-          idle_return_seconds: $("pbIdleSec").value === "" ? 300 : Math.max(0, Number($("pbIdleSec").value) || 0),
-          dsh_pet_upstream_url: $("pbDshPetUpstreamUrl").value.trim() || "http://127.0.0.1:3080",
-          dsh_pet_pet_id: $("pbDshPetPetId").value.trim() || "main",
-          dsh_pet_sync_work_status: !!$("pbDshPetSyncWorkStatus").checked
+          idle_return_seconds: $("pbIdleSec").value === "" ? 300 : Math.max(0, Number($("pbIdleSec").value) || 0)
         },
         secrets: {}
       };
@@ -1178,8 +1159,7 @@
           public_base_url: $("pbPublicBaseUrl").value.trim(),
           home_page: $("pbHomePage").value.trim() || "home",
           idle_return_seconds: Number($("pbIdleSec").value) || 300,
-          use_url_widget: $("pbWidgetMode").value === "url",
-          dsh_pet_pet_id: $("pbDshPetPetId").value.trim() || "main"
+          use_url_widget: $("pbWidgetMode").value === "url"
         }
       }).then(function (res) {
         fb.textContent = res.detail || "写入完成";

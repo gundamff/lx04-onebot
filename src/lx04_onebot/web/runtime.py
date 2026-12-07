@@ -55,9 +55,12 @@ from lx04_onebot.onebot import (
 from lx04_onebot.phonebox import (
     DEFAULT_DSH_PET_PAGE_ID,
     DEFAULT_ORB_PAGE_ID,
+    DSH_PET_ASSETS_STATIC_PREFIX,
+    DSH_PET_ASSETS_VERSION,
     DshPetClient,
     DshPetProxyResult,
     PhoneBoxClient,
+    SELF_HOSTED_ASSET_FILES,
     build_custom_html_caption_widget_snippet,
     build_custom_html_dsh_pet_widget_snippet,
     build_custom_html_orb_snippet,
@@ -609,10 +612,14 @@ class PreviewRuntime:
                 or cfg.phonebox.dsh_pet_page_title,
                 dsh_pet_page_icon=str(pb_in.get("dsh_pet_page_icon", cfg.phonebox.dsh_pet_page_icon)).strip()
                 or cfg.phonebox.dsh_pet_page_icon,
-                dsh_pet_upstream_url=str(
-                    pb_in.get("dsh_pet_upstream_url", cfg.phonebox.dsh_pet_upstream_url)
-                ).strip().rstrip("/")
-                or cfg.phonebox.dsh_pet_upstream_url,
+                dsh_pet_bridge_enabled=bool(
+                    pb_in.get("dsh_pet_bridge_enabled", cfg.phonebox.dsh_pet_bridge_enabled)
+                ),
+                dsh_pet_upstream_url=(
+                    str(pb_in["dsh_pet_upstream_url"]).strip().rstrip("/")
+                    if "dsh_pet_upstream_url" in pb_in
+                    else cfg.phonebox.dsh_pet_upstream_url
+                ),
                 dsh_pet_pet_id=str(pb_in.get("dsh_pet_pet_id", cfg.phonebox.dsh_pet_pet_id)).strip()
                 or cfg.phonebox.dsh_pet_pet_id,
                 dsh_pet_sync_work_status=bool(
@@ -1723,13 +1730,36 @@ class PreviewRuntime:
         ip = self._guess_lan_ip()
         return f"http://{ip}:{self.config.web.port}"
 
-    # ==================== dsh-pet Local State Sync & Safe LAN Proxy ====================
+    # ==================== Self-Hosted Pet Assets & Optional Legacy DSH Bridge ====================
+
+    def _inspect_self_hosted_pet_assets(self) -> dict[str, Any]:
+        assets_dir = Path(__file__).resolve().parent / "static" / "dsh-pet-assets" / "webm"
+        present: list[str] = []
+        missing: list[str] = []
+        total_bytes = 0
+        for name in SELF_HOSTED_ASSET_FILES:
+            fp = assets_dir / name
+            if fp.is_file():
+                present.append(name)
+                total_bytes += fp.stat().st_size
+            else:
+                missing.append(name)
+        return {
+            "version": DSH_PET_ASSETS_VERSION,
+            "assets_ready": len(missing) == 0,
+            "assets_count": len(present),
+            "expected_count": len(SELF_HOSTED_ASSET_FILES),
+            "assets_total_bytes": total_bytes,
+            "assets_missing": missing,
+        }
 
     def _should_sync_dsh_pet(self) -> bool:
         pb = self.config.phonebox
+        if not pb.dsh_pet_bridge_enabled:
+            return False
         if not (pb.dsh_pet_upstream_url or "").strip():
             return False
-        return bool(pb.dsh_pet_sync_work_status or pb.orb_page_id == pb.dsh_pet_page_id)
+        return bool(pb.dsh_pet_sync_work_status)
 
     def sync_orb_state_to_dsh_pet(
         self,
@@ -1740,13 +1770,21 @@ class PreviewRuntime:
         thinking_detail: str | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Synchronously map & push an orb state onto local dsh-pet /work-status (+ /wake)."""
+        """Optional opt-in bridge: push an orb state onto an external local dsh-pet (OFF by default)."""
         with self._lock:
             pb = self.config.phonebox
             eff_state = orb_state if orb_state is not None else self._orb_state.value
             eff_sub = subtitle if subtitle is not None else self._subtitle
             eff_stage = thinking_stage if thinking_stage is not None else self._thinking_stage
             eff_detail = thinking_detail if thinking_detail is not None else self._thinking_detail
+
+        if not pb.dsh_pet_bridge_enabled or not (pb.dsh_pet_upstream_url or "").strip():
+            return {
+                "ok": False,
+                "disabled": True,
+                "orb_state": eff_state,
+                "error": "Optional external DSH/dsh-pet bridge is disabled by default; self-hosted pet polls /api/orb directly.",
+            }
 
         mapped = map_orb_state_to_dsh_pet(
             eff_state,
@@ -1787,7 +1825,7 @@ class PreviewRuntime:
         thinking_stage: str = "",
         thinking_detail: str = "",
     ) -> None:
-        """Coalesce and asynchronously push orb states to local dsh-pet without blocking wake/TTS."""
+        """Coalesce and asynchronously push orb states to optional external dsh-pet bridge (OFF by default)."""
         if not self._should_sync_dsh_pet():
             return
         with self._lock:
@@ -1820,22 +1858,39 @@ class PreviewRuntime:
     def get_dsh_pet_status(self, *, request_host: str | None = None) -> dict[str, Any]:
         pb = self.config.phonebox
         base = self.resolve_public_base_url(request_host=request_host)
-        probe = DshPetClient(pb.dsh_pet_upstream_url, timeout=1.5).probe()
+        assets = self._inspect_self_hosted_pet_assets()
+        bridge_enabled = bool(pb.dsh_pet_bridge_enabled and (pb.dsh_pet_upstream_url or "").strip())
+        if bridge_enabled:
+            probe = DshPetClient(pb.dsh_pet_upstream_url, timeout=1.5).probe()
+        else:
+            probe = {
+                "reachable": bool(assets["assets_ready"]),
+                "mode": "self_hosted",
+                "assets_count": assets["assets_count"],
+                "expected_count": assets["expected_count"],
+                "assets_total_bytes": assets["assets_total_bytes"],
+                "error": "" if assets["assets_ready"] else "missing self-hosted pet clips",
+            }
         with self._lock:
             last_sync = dict(self._dsh_pet_last_sync)
         return {
+            "mode": "self_hosted",
+            "bridge_enabled": bridge_enabled,
             "config": {
                 "dsh_pet_page_id": pb.dsh_pet_page_id,
                 "dsh_pet_page_title": pb.dsh_pet_page_title,
                 "dsh_pet_page_icon": pb.dsh_pet_page_icon,
+                "dsh_pet_bridge_enabled": pb.dsh_pet_bridge_enabled,
                 "dsh_pet_upstream_url": pb.dsh_pet_upstream_url,
                 "dsh_pet_pet_id": pb.dsh_pet_pet_id,
                 "dsh_pet_sync_work_status": pb.dsh_pet_sync_work_status,
                 "active_for_wake": pb.orb_page_id == pb.dsh_pet_page_id,
             },
-            "proxy_base_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340",
+            "assets": assets,
+            "assets_base_url": f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}",
+            "proxy_base_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340" if bridge_enabled else "",
             "preview_url": f"{base}/phonebox/dsh-pet",
-            "widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+            "widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
             "caption_widget_url": f"{base}/phonebox/caption-widget?home={pb.home_page}",
             "probe": probe,
             "last_sync": last_sync,
@@ -1849,8 +1904,26 @@ class PreviewRuntime:
         query_string: str = "",
         body: bytes = b"",
     ) -> DshPetProxyResult:
+        pb = self.config.phonebox
+        if not pb.dsh_pet_bridge_enabled or not (pb.dsh_pet_upstream_url or "").strip():
+            return DshPetProxyResult(
+                status=404,
+                body=json.dumps(
+                    {
+                        "ok": False,
+                        "disabled": True,
+                        "error": (
+                            "Legacy dsh-pet reverse proxy is disabled by default; "
+                            "use self-hosted /phonebox/dsh-pet and /static/dsh-pet-assets/webm/."
+                        ),
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                content_type="application/json; charset=utf-8",
+                cache_control="no-store",
+            )
         return proxy_dsh_pet_request(
-            self.config.phonebox.dsh_pet_upstream_url,
+            pb.dsh_pet_upstream_url,
             method,
             rel_path,
             query_string=query_string,
@@ -1903,9 +1976,13 @@ class PreviewRuntime:
             "config": asdict(pb),
             "lx04_base_url": base,
             "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
-            "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
-            "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
-            "dsh_pet_proxy_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340",
+            "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+            "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+            "dsh_pet_assets_url": f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}",
+            "dsh_pet_bridge_enabled": bool(pb.dsh_pet_bridge_enabled),
+            "dsh_pet_proxy_url": (
+                f"{base}/api/dsh-pet/proxy/dsh-pet-7340" if pb.dsh_pet_bridge_enabled else ""
+            ),
             "admin_settings_url": f"{base}/phonebox/settings",
             "phonebox_admin_url": f"{pb.agent_url}/settings",
             "web_port": self.config.web.port,
@@ -1971,8 +2048,8 @@ class PreviewRuntime:
                 "page": dsh_page,
                 "custom_html": pet_snippet,
                 "caption_custom_html": caption_snippet,
-                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
-                "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+                "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
                 "admin_settings_url": f"{base}/phonebox/settings",
             }
 
@@ -1989,7 +2066,7 @@ class PreviewRuntime:
                 "pages": [orb_page, dsh_page],
                 "custom_html": snippet,
                 "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
-                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?pet={pb.dsh_pet_pet_id}&home={pb.home_page}",
+                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
                 "admin_settings_url": f"{base}/phonebox/settings",
             }
 
@@ -2035,10 +2112,14 @@ class PreviewRuntime:
                 or pb.dsh_pet_page_title,
                 dsh_pet_page_icon=str(payload.get("dsh_pet_page_icon", pb.dsh_pet_page_icon)).strip()
                 or pb.dsh_pet_page_icon,
-                dsh_pet_upstream_url=str(
-                    payload.get("dsh_pet_upstream_url", pb.dsh_pet_upstream_url)
-                ).strip().rstrip("/")
-                or pb.dsh_pet_upstream_url,
+                dsh_pet_bridge_enabled=bool(
+                    payload.get("dsh_pet_bridge_enabled", pb.dsh_pet_bridge_enabled)
+                ),
+                dsh_pet_upstream_url=(
+                    str(payload["dsh_pet_upstream_url"]).strip().rstrip("/")
+                    if "dsh_pet_upstream_url" in payload
+                    else pb.dsh_pet_upstream_url
+                ),
                 dsh_pet_pet_id=str(payload.get("dsh_pet_pet_id", pb.dsh_pet_pet_id)).strip()
                 or pb.dsh_pet_pet_id,
                 dsh_pet_sync_work_status=bool(

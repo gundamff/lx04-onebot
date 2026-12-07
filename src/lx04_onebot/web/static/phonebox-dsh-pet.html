@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>老爱桌宠 (dsh-pet) · PhoneBox 12×6 网格预览</title>
+  <title>老爱桌宠 · PhoneBox 自托管页面</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -12,62 +12,797 @@
       background: #000000;
       color: #f4f6fb;
       overflow: hidden;
-      font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
       -webkit-tap-highlight-color: transparent;
       user-select: none;
+      touch-action: manipulation;
     }
-    .grid-preview {
+
+    /* Cohesive 4-inch landscape / PhoneBox 12x6 self-hosted desktop-pet layout (NO drag, NO iframe) */
+    .pet-page {
+      position: relative;
       width: 100%;
       height: 100%;
       display: grid;
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      grid-template-rows: repeat(6, minmax(0, 1fr));
-      gap: 8px;
-      padding: 8px;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: 10px;
+      padding: 10px 14px;
       background: #000000;
     }
-    .cell-pet {
-      grid-column: 1 / span 6;
-      grid-row: 1 / span 6;
+
+    .pet-pane {
+      position: relative;
       min-width: 0;
       min-height: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border-radius: 16px;
+      background: radial-gradient(circle at 50% 56%, rgba(56, 189, 248, 0.12) 0%, rgba(0, 0, 0, 0) 70%);
+      transition: background 0.25s ease;
     }
-    .cell-caption {
-      grid-column: 7 / span 6;
-      grid-row: 1 / span 6;
-      min-width: 0;
-      min-height: 0;
+    .pet-page.st-listening .pet-pane {
+      background: radial-gradient(circle at 50% 56%, rgba(52, 211, 153, 0.22) 0%, rgba(0, 0, 0, 0) 72%);
     }
-    iframe {
+    .pet-page.st-thinking .pet-pane {
+      background: radial-gradient(circle at 50% 56%, rgba(167, 139, 250, 0.24) 0%, rgba(0, 0, 0, 0) 72%);
+    }
+    .pet-page.st-speaking .pet-pane {
+      background: radial-gradient(circle at 50% 56%, rgba(56, 189, 248, 0.24) 0%, rgba(0, 0, 0, 0) 72%);
+    }
+    .pet-page.st-error .pet-pane {
+      background: radial-gradient(circle at 50% 56%, rgba(251, 113, 133, 0.24) 0%, rgba(0, 0, 0, 0) 72%);
+    }
+
+    .pet-stage {
+      position: relative;
       width: 100%;
       height: 100%;
-      border: 0;
-      background: transparent;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .pet-actor {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-origin: 50% 82%;
+      will-change: transform;
+    }
+    .pet-actor.is-squashing {
+      animation: petSquash 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .pet-video {
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    .pet-badge {
+      position: absolute;
+      left: 10px;
+      bottom: 8px;
+      z-index: 5;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      line-height: 1.3;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #cbd5e1;
+      pointer-events: none;
+    }
+    .pet-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+    .pet-page.st-listening .pet-dot { background: #34d399; }
+    .pet-page.st-thinking .pet-dot { background: #a78bfa; }
+    .pet-page.st-speaking .pet-dot { background: #38bdf8; }
+    .pet-page.st-error .pet-dot { background: #fb7185; }
+
+    /* Graceful CSS orb fallback if WebView cannot decode transparent .webm */
+    .pet-fallback {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .pet-page.is-fallback .pet-video { display: none; }
+    .pet-page.is-fallback .pet-fallback { display: flex; }
+
+    .pet-fb-orb {
+      position: relative;
+      width: 138px;
+      height: 138px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 36% 30%, #ffffff 0%, #f1f5f9 70%, #dbe4f0 100%);
+      box-shadow: 0 0 28px rgba(255, 255, 255, 0.14);
+      animation: petBreathe 3.2s ease-in-out infinite;
+    }
+    .pet-page.st-listening .pet-fb-orb {
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.48), 0 0 32px rgba(52, 211, 153, 0.28);
+    }
+    .pet-page.st-thinking .pet-fb-orb {
+      box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.45), 0 0 30px rgba(167, 139, 250, 0.24);
+    }
+    .pet-page.st-speaking .pet-fb-orb {
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.48), 0 0 30px rgba(56, 189, 248, 0.28);
+    }
+    .pet-page.st-error .pet-fb-orb {
+      box-shadow: 0 0 0 2.5px rgba(251, 113, 133, 0.52), 0 0 24px rgba(251, 113, 133, 0.25);
+    }
+    .pet-fb-eye {
+      position: absolute;
+      top: 34%;
+      width: 12%;
+      height: 19%;
+      border-radius: 999px;
+      background: #0a0a0c;
+    }
+    .pet-fb-eye.l { left: 30%; }
+    .pet-fb-eye.r { right: 30%; }
+    .pet-fb-mouth {
+      position: absolute;
+      left: 50%;
+      top: 61%;
+      width: 17%;
+      height: 7.5%;
+      margin-left: -8.5%;
+      border-bottom: 3.5px solid #0a0a0c;
+      border-radius: 0 0 999px 999px;
+      opacity: 0.78;
+    }
+    .pet-fb-hint {
+      font-size: 11px;
+      color: #94a3b8;
+    }
+
+    /* Compact caption + 5-band PCM spectrum dock */
+    .cap-pane {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 12px;
+      gap: 6px;
+      border-radius: 16px;
+      background: rgba(7, 11, 20, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .cap-top {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cap-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(30, 41, 59, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #e2e8f0;
+    }
+    .cap-top-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cap-wave {
+      display: flex;
+      align-items: center;
+      height: 22px;
+      gap: 3px;
+      opacity: 0.2;
+      transition: opacity 0.15s ease;
+    }
+    .cap-wave.is-active { opacity: 1; }
+    .cwbar {
       display: block;
+      width: 4px;
+      height: 20px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #38bdf8, #4ade80);
+      transform-origin: center center;
+      transform: scaleY(0.18);
     }
-    @media (max-width: 520px) {
-      .cell-pet { grid-column: 1 / span 12; grid-row: 1 / span 4; }
-      .cell-caption { grid-column: 1 / span 12; grid-row: 5 / span 2; }
+    .cap-home {
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 10.5px;
+      cursor: pointer;
     }
+    .cap-q {
+      flex: 0 0 auto;
+      font-size: 12.5px;
+      line-height: 1.38;
+      color: #6ee7b7;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-height: 22px;
+    }
+    .cap-q.collapsed { opacity: 0; max-height: 0; overflow: hidden; margin: 0; }
+    .cap-think {
+      display: none;
+      flex: 1 1 auto;
+      min-height: 0;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pet-page.st-thinking .cap-think { display: flex; }
+    .pet-page.st-thinking .cap-a-box { display: none; }
+    .cap-tbar {
+      position: relative;
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+      flex: 0 0 auto;
+    }
+    .cap-tfill {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      width: 38%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399);
+      animation: ctbar 1.5s ease-in-out infinite;
+    }
+    .cap-tbar.stage-synth .cap-tfill { animation: none; width: 84%; }
+    .cap-tscroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      font-size: 12.5px;
+      line-height: 1.42;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .cap-a-box {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-right: 4px;
+    }
+    .cap-a {
+      font-size: 15px;
+      line-height: 1.45;
+      color: #f8fafc;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .cap-a-box::-webkit-scrollbar,
+    .cap-tscroll::-webkit-scrollbar { width: 3px; }
+    .cap-a-box::-webkit-scrollbar-thumb,
+    .cap-tscroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; }
+
+    @media (max-width: 500px) {
+      .pet-page {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(0, 1.35fr) minmax(0, 0.65fr);
+        padding: 8px;
+        gap: 8px;
+      }
+      .cap-a { font-size: 13.5px; }
+    }
+
+    @keyframes petSquash {
+      0% { transform: scale(1, 1); }
+      26% { transform: scale(1.16, 0.84); }
+      58% { transform: scale(0.93, 1.08); }
+      82% { transform: scale(1.04, 0.97); }
+      100% { transform: scale(1, 1); }
+    }
+    @keyframes petBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
+    @keyframes ctbar { 0% { left: -38%; } 100% { left: 100%; } }
   </style>
 </head>
 <body>
-  <div class="grid-preview" id="dshPetGrid" data-grid="12x6">
-    <div class="cell-pet">
-      <iframe id="petFrame" title="dsh-pet 桌宠舞台 widget" allow="autoplay"></iframe>
+  <div class="pet-page st-idle" id="petPage" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
+    <div class="pet-pane">
+      <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
+        <div class="pet-actor" id="petActor">
+          <video class="pet-video" id="petVideo" muted playsinline autoplay loop preload="auto"></video>
+          <div class="pet-fallback" id="petFallback" aria-hidden="true">
+            <div class="pet-fb-orb">
+              <div class="pet-fb-eye l"></div>
+              <div class="pet-fb-eye r"></div>
+              <div class="pet-fb-mouth"></div>
+            </div>
+            <div class="pet-fb-hint">WebView 视频降级占位</div>
+          </div>
+        </div>
+      </div>
+      <div class="pet-badge" id="petBadge">
+        <span class="pet-dot"></span>
+        <span id="petStatusText">待机中</span>
+      </div>
     </div>
-    <div class="cell-caption">
-      <iframe id="captionFrame" title="字幕与声波 widget"></iframe>
+
+    <div class="cap-pane" id="capPane">
+      <div class="cap-top">
+        <span class="cap-pill">
+          <span class="pet-dot"></span>
+          <span id="cstate">待机中</span>
+          <span id="celapsed" style="color:#94a3b8;font-weight:400;"></span>
+        </span>
+        <div class="cap-top-right">
+          <div class="cap-wave" id="cwave" data-wave-active="false" aria-hidden="true">
+            <span class="cwbar"></span>
+            <span class="cwbar"></span>
+            <span class="cwbar"></span>
+            <span class="cwbar"></span>
+            <span class="cwbar"></span>
+          </div>
+          <button class="cap-home" id="chome" type="button">待机</button>
+        </div>
+      </div>
+      <div class="cap-q collapsed" id="cq"></div>
+      <div class="cap-think" id="cthink">
+        <div class="cap-tbar" id="ctbar"><div class="cap-tfill"></div></div>
+        <div class="cap-tscroll" id="ctscroll">已收到问题，正在等待助手思考回复…</div>
+      </div>
+      <div class="cap-a-box" id="cabox">
+        <div class="cap-a" id="ca">点按桌宠可本地互动；唤醒后这里显示字幕与播报进度</div>
+      </div>
     </div>
   </div>
+
   <script>
   (function () {
     "use strict";
-    var qs = window.location.search || "";
-    var petFrame = document.getElementById("petFrame");
-    var captionFrame = document.getElementById("captionFrame");
-    if (petFrame) petFrame.src = "/phonebox/dsh-pet-widget" + qs;
-    if (captionFrame) captionFrame.src = "/phonebox/caption-widget" + qs;
+
+    function qs(name) {
+      try {
+        var m = new RegExp("[?&]" + name + "=([^&]*)").exec(window.location.search);
+        return m ? decodeURIComponent(m[1]) : "";
+      } catch (_) {
+        return "";
+      }
+    }
+
+    var HOME = qs("home") || "home";
+    var POLL_MS = Math.max(200, Number(qs("poll_ms")) || 450);
+    var IDLE_MS = Math.max(1200, Number(qs("return_ms")) || 2500);
+
+    var ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
+    var STATE_CLIPS = {
+      idle: "待机呼吸休闲.webm",
+      listening: "工作状态-原地踱步张望.webm",
+      thinking: "工作状态-思考冒泡.webm",
+      synthesizing: "工作状态-思考冒泡.webm",
+      speaking: "工作状态-雀跃庆祝.webm",
+      error: "工作状态-垂头叹气冒汗.webm"
+    };
+    var CLICK_CLIPS = [
+      "点击回应-开心跃动.webm",
+      "点击回应-挠痒咯咯笑.webm",
+      "点击回应-害羞惊讶.webm",
+      "点击回应-傲娇生气.webm",
+      "点击回应-元气挥手.webm",
+      "被吓一跳.webm",
+      "超大伸懒腰.webm"
+    ];
+    var STATE_LABELS = {
+      idle: "待机中",
+      listening: "聆听中…",
+      thinking: "思考中…",
+      speaking: "播报中",
+      error: "出错了"
+    };
+
+    var pageEl = document.getElementById("petPage");
+    var stageEl = document.getElementById("petStage");
+    var actorEl = document.getElementById("petActor");
+    var videoEl = document.getElementById("petVideo");
+    var petStatusEl = document.getElementById("petStatusText");
+    var cstateEl = document.getElementById("cstate");
+    var celapsedEl = document.getElementById("celapsed");
+    var cwaveEl = document.getElementById("cwave");
+    var barEls = cwaveEl ? cwaveEl.querySelectorAll(".cwbar") : [];
+    var cqEl = document.getElementById("cq");
+    var ctbarEl = document.getElementById("ctbar");
+    var ctscrollEl = document.getElementById("ctscroll");
+    var caboxEl = document.getElementById("cabox");
+    var caEl = document.getElementById("ca");
+    var homeBtnEl = document.getElementById("chome");
+
+    var curOrbState = "idle";
+    var curThinkStage = "";
+    var curClipFile = "";
+    var oneShotPlaying = false;
+    var oneShotTimer = null;
+    var lastClickIdx = -1;
+    var lastSeq = 0;
+
+    var lastAi = "";
+    var lastThink = "";
+    var lastAudio = "";
+    var spec = null;
+    var specStart = 0;
+    var ttsDurMs = 0;
+    var ttsActive = false;
+    var keepOrbActive = false;
+    var thinkStartMs = 0;
+    var smoothed = [0, 0, 0, 0, 0];
+    var returnTimer = null;
+    var userScrollUntil = 0;
+    var scrollStartAt = 0;
+    var scrollLastTick = 0;
+
+    if (videoEl) {
+      videoEl.muted = true;
+      videoEl.volume = 0;
+    }
+
+    function mdToPlain(raw) {
+      var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
+      if (!s) return "";
+      s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "");
+      s = s.replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1");
+      s = s.replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1");
+      s = s.replace(/`+([^`\n]+?)`+/g, "$1");
+      s = s.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
+      s = s.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, row) {
+        return row.trim().replace(/[ \t]*\|[ \t]*/g, " · ");
+      });
+      s = s.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
+      s = s.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "");
+      s = s.replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
+      s = s.replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "");
+      s = s.replace(/~~([^\n~]+?)~~/g, "$1");
+      s = s.replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1");
+      s = s.replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2");
+      s = s.replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1");
+      s = s.replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2");
+      s = s.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
+      s = s.replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2");
+      s = s.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
+      return s.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+    }
+
+    function setFallback(on) {
+      if (!pageEl) return;
+      pageEl.classList.toggle("is-fallback", !!on);
+      pageEl.setAttribute("data-pet-fallback", on ? "true" : "false");
+    }
+
+    function triggerSquash() {
+      if (!actorEl) return;
+      actorEl.classList.remove("is-squashing");
+      void actorEl.offsetWidth;
+      actorEl.classList.add("is-squashing");
+    }
+
+    function pickClipForState(orbState, thinkingStage) {
+      var st = String(orbState || "idle").toLowerCase();
+      var tg = String(thinkingStage || "").toLowerCase();
+      if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {
+        return STATE_CLIPS.synthesizing;
+      }
+      return STATE_CLIPS[st] || STATE_CLIPS.idle;
+    }
+
+    function clipUrl(filename) {
+      return ASSETS_PREFIX + "/" + encodeURIComponent(filename);
+    }
+
+    function playClip(filename, opts) {
+      if (!videoEl || !filename) return;
+      opts = opts || {};
+      var loop = opts.loop !== false;
+      var force = !!opts.force;
+      if (!force && curClipFile === filename && videoEl.loop === loop) return;
+      curClipFile = filename;
+      videoEl.muted = true;
+      videoEl.volume = 0;
+      videoEl.loop = loop;
+      var src = clipUrl(filename);
+      if (videoEl.getAttribute("data-src") !== src) {
+        videoEl.setAttribute("data-src", src);
+        videoEl.src = src;
+      } else if (force) {
+        try { videoEl.currentTime = 0; } catch (_) {}
+      }
+      var p = videoEl.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(function () {});
+      }
+    }
+
+    function finishOneShot() {
+      if (oneShotTimer) {
+        clearTimeout(oneShotTimer);
+        oneShotTimer = null;
+      }
+      if (!oneShotPlaying) return;
+      oneShotPlaying = false;
+      playClip(pickClipForState(curOrbState, curThinkStage), { loop: true, force: true });
+    }
+
+    if (videoEl) {
+      videoEl.addEventListener("loadeddata", function () { setFallback(false); });
+      videoEl.addEventListener("error", function () { setFallback(true); });
+      videoEl.addEventListener("ended", finishOneShot);
+    }
+
+    function handlePoke() {
+      triggerSquash();
+      if (!CLICK_CLIPS.length) return;
+      var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
+      if (CLICK_CLIPS.length > 1 && idx === lastClickIdx) {
+        idx = (idx + 1) % CLICK_CLIPS.length;
+      }
+      lastClickIdx = idx;
+      var clip = CLICK_CLIPS[idx];
+      if (clip) {
+        oneShotPlaying = true;
+        if (oneShotTimer) clearTimeout(oneShotTimer);
+        oneShotTimer = setTimeout(finishOneShot, 8000);
+        playClip(clip, { loop: false, force: true });
+      }
+    }
+
+    if (stageEl) {
+      stageEl.addEventListener("click", handlePoke);
+      stageEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          handlePoke();
+        }
+      });
+    }
+
+    function goHome() {
+      clearTimeout(returnTimer);
+      returnTimer = null;
+      try {
+        if (window.phonebox && typeof window.phonebox.goto === "function") {
+          window.phonebox.goto(HOME);
+          return;
+        }
+      } catch (_) {}
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "phonebox:goto", page: HOME }, "*");
+        }
+      } catch (_) {}
+      fetch("/api/phonebox/goto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page: HOME, countdown: 0 })
+      }).catch(function () {});
+    }
+
+    if (homeBtnEl) homeBtnEl.addEventListener("click", goHome);
+    if (caboxEl) {
+      ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {
+        caboxEl.addEventListener(ev, function () { userScrollUntil = Date.now() + 8000; }, { passive: true });
+      });
+    }
+
+    function setBars(vals, active) {
+      if (cwaveEl) {
+        cwaveEl.className = "cap-wave" + (active ? " is-active" : "");
+        cwaveEl.setAttribute("data-wave-active", active ? "true" : "false");
+      }
+      for (var i = 0; i < 5; i++) {
+        var v = Math.max(0, Math.min(1, Number(vals[i]) || 0));
+        if (barEls[i]) barEls[i].style.transform = "scaleY(" + (0.18 + 0.82 * v).toFixed(3) + ")";
+      }
+    }
+
+    function resetBars() {
+      smoothed = [0, 0, 0, 0, 0];
+      setBars(smoothed, false);
+    }
+
+    function loadSpectrum(url, startedMs) {
+      if (!url) return;
+      specStart = startedMs || Date.now();
+      if (url === lastAudio && spec) return;
+      lastAudio = url;
+      spec = null;
+      fetch(url)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (d && d.frames && lastAudio === url) {
+            spec = d;
+            if (d.duration_ms && !ttsDurMs) ttsDurMs = d.duration_ms;
+          }
+        })
+        .catch(function () {});
+    }
+
+    function tick() {
+      var nowMs = Date.now();
+      if (curOrbState === "speaking" && spec && spec.frames && spec.frames.length) {
+        var idx = Math.floor((nowMs - specStart) / (spec.frame_ms || 50));
+        if (idx >= 0 && idx < spec.frames.length) {
+          var row = spec.frames[idx];
+          var maxV = 0;
+          for (var i = 0; i < 5; i++) {
+            var tv = Number(row[i]) || 0;
+            var nv = smoothed[i] + (tv - smoothed[i]) * (tv > smoothed[i] ? 0.55 : 0.26);
+            if (nv < 0.005) nv = 0;
+            smoothed[i] = nv;
+            if (nv > maxV) maxV = nv;
+          }
+          setBars(smoothed, maxV > 0.01);
+        } else {
+          resetBars();
+        }
+      } else if (cwaveEl && cwaveEl.getAttribute("data-wave-active") === "true") {
+        resetBars();
+      }
+
+      if (curOrbState === "thinking" && celapsedEl) {
+        var sec = thinkStartMs > 0 ? Math.max(0, Math.floor((nowMs - thinkStartMs) / 1000)) : 0;
+        celapsedEl.textContent = sec > 0 ? (" " + sec + "s") : "";
+      } else if (celapsedEl && celapsedEl.textContent) {
+        celapsedEl.textContent = "";
+      }
+
+      if (curOrbState !== "thinking" && lastAi && caboxEl && nowMs >= scrollStartAt && nowMs > userScrollUntil) {
+        var maxScroll = caboxEl.scrollHeight - caboxEl.clientHeight;
+        if (maxScroll > 3 && scrollLastTick > 0 && caboxEl.scrollTop < maxScroll) {
+          var dt = Math.min(0.1, (nowMs - scrollLastTick) / 1000);
+          var speed = 26;
+          if (ttsDurMs > 2500) {
+            speed = Math.max(18, Math.min(64, maxScroll / Math.max(2.0, (ttsDurMs - 1400) / 1000)));
+          }
+          caboxEl.scrollTop = Math.min(maxScroll, caboxEl.scrollTop + speed * dt);
+        }
+        scrollLastTick = nowMs;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+
+    function applySnap(s) {
+      if (!s || typeof s !== "object") return;
+      var seq = Number(s.state_seq) || 0;
+      if (seq > 0 && lastSeq > 0 && seq < lastSeq && (lastSeq - seq) < 50) return;
+      if (seq > 0) lastSeq = seq;
+
+      var prev = curOrbState;
+      var st = String(s.orb_state || "idle").toLowerCase();
+      var tg = String(s.thinking_stage || "").toLowerCase();
+      curOrbState = st;
+      curThinkStage = tg;
+      ttsActive = !!s.tts_active;
+      keepOrbActive = !!s.keep_orb;
+      if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+
+      if (pageEl) {
+        var fb = pageEl.classList.contains("is-fallback");
+        pageEl.className = "pet-page st-" + st + (fb ? " is-fallback" : "");
+        pageEl.setAttribute("data-orb-state", st);
+      }
+
+      if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive || keepOrbActive) {
+        clearTimeout(returnTimer);
+        returnTimer = null;
+      }
+
+      var badgeLbl = STATE_LABELS[st] || st;
+      if (st === "thinking" && tg === "synthesizing") badgeLbl = "合成语音…";
+      if (petStatusEl) petStatusEl.textContent = badgeLbl;
+
+      if (!oneShotPlaying) {
+        playClip(pickClipForState(st, tg), { loop: true });
+      }
+
+      var u = mdToPlain(s.caption_user || s.user_text || "");
+      var ai = st === "thinking" ? "" : mdToPlain(s.caption_ai || s.subtitle || "");
+      if (cqEl) {
+        cqEl.textContent = u;
+        cqEl.classList.toggle("collapsed", !u);
+      }
+
+      if (st === "thinking") {
+        var thinkDetail = mdToPlain(s.thinking_detail || "");
+        var ts = Number(s.thinking_started_at_ms) || 0;
+        if (ts > 0) thinkStartMs = ts;
+        else if (prev !== "thinking" || thinkStartMs <= 0) thinkStartMs = Date.now();
+        var isSynth = tg === "synthesizing";
+        if (ctbarEl) ctbarEl.className = "cap-tbar" + (isSynth ? " stage-synth" : "");
+        if (cstateEl) cstateEl.textContent = isSynth ? (thinkDetail || "正在合成语音…") : (thinkDetail || STATE_LABELS.thinking);
+        var th = mdToPlain(s.thinking_text || "");
+        if (th !== lastThink && ctscrollEl) {
+          lastThink = th;
+          ctscrollEl.textContent = th || (isSynth ? "文本已就绪，正在生成自然语音播报…" : "已收到问题，正在等待助手思考回复…");
+          ctscrollEl.scrollTop = ctscrollEl.scrollHeight;
+        }
+      } else {
+        if (cstateEl) cstateEl.textContent = badgeLbl;
+        lastThink = "";
+        thinkStartMs = 0;
+        if (ai !== lastAi && caEl) {
+          lastAi = ai;
+          caEl.textContent = ai || (st === "listening" ? "请说话…" : "点按桌宠可本地互动；待机中");
+          if (caboxEl) caboxEl.scrollTop = 0;
+          scrollStartAt = Date.now() + 1200;
+          scrollLastTick = 0;
+        }
+      }
+
+      if (st === "speaking" && s.audio_spectrum_url) {
+        ttsDurMs = Number(s.tts_duration_ms) || ttsDurMs;
+        loadSpectrum(s.audio_spectrum_url, Number(s.tts_started_at_ms) || Date.now());
+      } else if (st !== "speaking") {
+        resetBars();
+        if (prev === "speaking" && st === "idle" && !ttsActive && !keepOrbActive) {
+          clearTimeout(returnTimer);
+          returnTimer = setTimeout(function () {
+            if (curOrbState !== "idle" || ttsActive || keepOrbActive) return;
+            if (Date.now() < userScrollUntil) return;
+            goHome();
+          }, IDLE_MS);
+        }
+      }
+    }
+
+    window.Lx04StandalonePet = {
+      applySnap: applySnap,
+      pickClipForState: pickClipForState,
+      handlePoke: handlePoke,
+      goHome: goHome,
+      stateClips: STATE_CLIPS,
+      clickClips: CLICK_CLIPS
+    };
+
+    if (window.phonebox && typeof window.phonebox.on === "function") {
+      window.phonebox.on("push", function (p) { if (p && p.laoai) applySnap(p.laoai); });
+    }
+
+    function pollOrb() {
+      fetch("/api/orb")
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(applySnap)
+        .catch(function () {});
+    }
+
+    playClip(pickClipForState(curOrbState, curThinkStage), { loop: true, force: true });
+    pollOrb();
+    setInterval(pollOrb, POLL_MS);
   })();
   </script>
 </body>

@@ -1,18 +1,17 @@
-"""dsh-pet adapter: state mapping, strict LAN reverse proxy, and PhoneBox 12x6 widget builders.
+"""Self-hosted desktop-pet PhoneBox page/widget builders and optional legacy DSH bridge helpers.
 
-Upstream project (NOT vendored):
-- Repository : https://github.com/PC2005-cloud/dsh-pet
-- Code license : MIT
-- Default character assets license : CC BY-NC-SA 4.0 (attribution required, non-commercial)
+Upstream character asset source (small 12-clip subset only; NO dsh-pet code/runtime copied):
+- Repository : https://github.com/PC2005-cloud/dsh-pet (v0.4.0)
+- Upstream code license : MIT (not copied into lx04-onebot)
+- Default character assets license : CC BY-NC-SA 4.0 (大肥鱼社区二创; attribution, non-commercial, share-alike)
 
 Design invariants:
-- Never vendors dsh-pet source code or animation assets into lx04-onebot.
-- Upstream dsh-pet runs locally on the host (default http://127.0.0.1:3080, loopback only);
-  lx04-onebot (:8875) exposes a strict allowlisted LAN reverse proxy for the LX04 WebView.
-- Never exposes dsh-pet's chat, whisper, todo, balance, config-write, shutdown, or voice/TTS
-  endpoints to the speaker (prevents double voice and protects local-only admin/credential APIs).
-- Maps lx04-onebot orb states (idle/listening/thinking/speaking/error) to dsh-pet's official
-  /dsh-pet-7340/work-status (+ idempotent /wake) contract.
+- Default path is 100% self-hosted on lx04-onebot (:8875) using local static `.webm` clips
+  under `/static/dsh-pet-assets/webm/` and existing `/api/orb` polling.
+- Requires NO DSH backend, NO dsh-pet process, and NO `:3080` reverse proxy at runtime.
+- v1 interaction scope: local tap/click -> random poke clip + Q-elastic squash only (NO drag).
+- Never exposes chat, whisper, todo, balance, notifications, or dsh-pet TTS.
+- Optional legacy DSH/dsh-pet upstream bridge helpers remain isolated and disabled by default.
 """
 
 from __future__ import annotations
@@ -33,6 +32,8 @@ from lx04_onebot.phonebox.client import (
 from lx04_onebot.text import markdown_to_speaker_plain
 
 DSH_PET_REPO_URL = "https://github.com/PC2005-cloud/dsh-pet"
+DSH_PET_ASSETS_VERSION = "0.4.0"
+DSH_PET_ASSETS_STATIC_PREFIX = "/static/dsh-pet-assets/webm"
 DSH_PET_API_PREFIX = "/dsh-pet-7340"
 
 DEFAULT_DSH_PET_PAGE_ID = "laoai-dsh-pet"
@@ -40,6 +41,44 @@ DEFAULT_DSH_PET_PAGE_TITLE = "老爱桌宠"
 DEFAULT_DSH_PET_PAGE_ICON = "🐾"
 DEFAULT_DSH_PET_UPSTREAM_URL = "http://127.0.0.1:3080"
 DEFAULT_DSH_PET_ID = "main"
+
+# Locked v0.4.0 12-clip subset served directly from /static/dsh-pet-assets/webm/ (CC BY-NC-SA 4.0).
+SELF_HOSTED_STATE_CLIPS: dict[str, str] = {
+    "idle": "待机呼吸休闲.webm",
+    "listening": "工作状态-原地踱步张望.webm",
+    "thinking": "工作状态-思考冒泡.webm",
+    "synthesizing": "工作状态-思考冒泡.webm",
+    "speaking": "工作状态-雀跃庆祝.webm",
+    "error": "工作状态-垂头叹气冒汗.webm",
+}
+
+SELF_HOSTED_CLICK_CLIPS: tuple[str, ...] = (
+    "点击回应-开心跃动.webm",
+    "点击回应-挠痒咯咯笑.webm",
+    "点击回应-害羞惊讶.webm",
+    "点击回应-傲娇生气.webm",
+    "点击回应-元气挥手.webm",
+    "被吓一跳.webm",
+    "超大伸懒腰.webm",
+)
+
+SELF_HOSTED_ASSET_FILES: tuple[str, ...] = (
+    "待机呼吸休闲.webm",
+    "工作状态-原地踱步张望.webm",
+    "工作状态-思考冒泡.webm",
+    "工作状态-雀跃庆祝.webm",
+    "工作状态-垂头叹气冒汗.webm",
+    *SELF_HOSTED_CLICK_CLIPS,
+)
+
+
+def select_self_hosted_clip(orb_state: str, *, thinking_stage: str = "") -> str:
+    """Map an lx04-onebot orb state (+ optional thinking_stage) to a locked self-hosted .webm clip."""
+    st = (orb_state or "idle").strip().lower()
+    stage = (thinking_stage or "").strip().lower()
+    if st == "thinking" and stage == "synthesizing":
+        return SELF_HOSTED_STATE_CLIPS["synthesizing"]
+    return SELF_HOSTED_STATE_CLIPS.get(st, SELF_HOSTED_STATE_CLIPS["idle"])
 
 # Official dsh-pet work-status tiers (order matches animations.events.workStatus indices).
 WORK_STATUS_STATES: tuple[str, ...] = (
@@ -680,49 +719,76 @@ def build_custom_html_dsh_pet_widget_snippet(
     pet_id: str = DEFAULT_DSH_PET_ID,
     home_page: str = "home",
 ) -> str:
-    """Build a resizable PhoneBox Custom HTML widget hosting one dsh-pet stage via :8875 LAN proxy.
+    """Build a self-hosted resizable PhoneBox Custom HTML desktop-pet widget served from :8875.
 
-    - Strictly muted (<video muted playsinline autoplay>) so dsh-pet never double-speaks over LX04 TTS.
-    - Single lightweight video element for 512MB LX04 RAM stability; responsive to any 12x6 grid size.
-    - Maps lx04-onebot orb states to dsh-pet work-status animations, with touch bounce/click feedback
-      and a clean offline fallback when local dsh-pet is not running.
+    - Serves the locked 12-clip `.webm` subset directly from `{base}/static/dsh-pet-assets/webm/`.
+    - Strictly muted (`<video muted playsinline autoplay>`) so speaker TTS remains single-source.
+    - Polls `{base}/api/orb` (and accepts PhoneBox push updates) to map idle/listening/thinking/
+      synthesizing/speaking/error states to clips.
+    - v1 local interaction: click/tap plays a random poke clip once + Q-elastic squash animation,
+      then returns to the current orb state clip. NO drag.
+    - Requires NO DSH process and NO `:3080` upstream proxy.
+    - Falls back cleanly to a CSS orb placeholder if `<video>` playback fails on a target WebView.
     """
+    _ = pet_id  # Reserved for API compatibility; self-hosted v1 uses the locked local asset subset.
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
-    pet_js = json.dumps((pet_id or DEFAULT_DSH_PET_ID).strip() or DEFAULT_DSH_PET_ID)
     home_js = json.dumps((home_page or "home").strip() or "home")
+    assets_prefix_js = json.dumps(DSH_PET_ASSETS_STATIC_PREFIX)
+    state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
+    click_clips_js = json.dumps(list(SELF_HOSTED_CLICK_CLIPS), ensure_ascii=False)
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ width: 100%; height: 100%; background: transparent; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
+  html, body {{ width: 100%; height: 100%; background: transparent; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation; }}
   .pet-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px; background: radial-gradient(circle at 50% 56%, rgba(56,189,248,.10) 0%, rgba(0,0,0,0) 68%); border-radius: 14px; transition: background .25s ease; }}
   .pet-wrap.st-listening {{ background: radial-gradient(circle at 50% 56%, rgba(52,211,153,.20) 0%, rgba(0,0,0,0) 70%); }}
   .pet-wrap.st-thinking {{ background: radial-gradient(circle at 50% 56%, rgba(167,139,250,.22) 0%, rgba(0,0,0,0) 70%); }}
   .pet-wrap.st-speaking {{ background: radial-gradient(circle at 50% 56%, rgba(56,189,248,.22) 0%, rgba(0,0,0,0) 70%); }}
   .pet-wrap.st-error {{ background: radial-gradient(circle at 50% 56%, rgba(251,113,133,.22) 0%, rgba(0,0,0,0) 70%); }}
   .pet-stage {{ position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; }}
-  .pet-video {{ max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; pointer-events: none; transition: transform .18s cubic-bezier(.22,1,.36,1); }}
-  .pet-stage.is-bouncing .pet-video {{ transform: scale(1.07, 0.92); }}
-  .pet-stage.is-mirrored .pet-video {{ transform: scaleX(-1); }}
-  .pet-badge {{ position: absolute; left: 8px; bottom: 6px; z-index: 5; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.3; background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .pet-actor {{ position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; transform-origin: 50% 82%; will-change: transform; }}
+  .pet-actor.is-squashing {{ animation: petSquash .36s cubic-bezier(.22,1,.36,1); }}
+  .pet-video {{ max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }}
+  .pet-badge {{ position: absolute; left: 8px; bottom: 6px; z-index: 5; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.3; background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }}
   .pet-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: #94a3b8; }}
   .pet-wrap.st-listening .pet-dot {{ background: #34d399; }}
   .pet-wrap.st-thinking .pet-dot {{ background: #a78bfa; }}
   .pet-wrap.st-speaking .pet-dot {{ background: #38bdf8; }}
   .pet-wrap.st-error .pet-dot {{ background: #fb7185; }}
-  .pet-offline {{ display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 12px; gap: 6px; width: 100%; height: 100%; }}
-  .pet-wrap.is-offline .pet-video {{ display: none; }}
-  .pet-wrap.is-offline .pet-offline {{ display: flex; }}
-  .pet-offline-icon {{ width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 26px; background: rgba(15,23,42,.72); border: 1.5px solid rgba(56,189,248,.4); }}
-  .pet-offline-title {{ font-size: 13px; font-weight: 600; color: #e2e8f0; }}
-  .pet-offline-sub {{ font-size: 11px; color: #94a3b8; line-height: 1.4; max-width: 240px; }}
+  .pet-fallback {{ display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 10px; gap: 8px; width: 100%; height: 100%; pointer-events: none; }}
+  .pet-wrap.is-fallback .pet-video {{ display: none; }}
+  .pet-wrap.is-fallback .pet-fallback {{ display: flex; }}
+  .pet-fb-orb {{ position: relative; width: 108px; height: 108px; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #ffffff 0%, #e2e8f0 70%, #cbd5e1 100%); box-shadow: 0 0 24px rgba(56,189,248,.22); animation: petBreathe 3s ease-in-out infinite; }}
+  .pet-wrap.st-listening .pet-fb-orb {{ box-shadow: 0 0 0 2px rgba(52,211,153,.45), 0 0 28px rgba(52,211,153,.28); }}
+  .pet-wrap.st-thinking .pet-fb-orb {{ box-shadow: 0 0 0 2px rgba(167,139,250,.45), 0 0 28px rgba(167,139,250,.28); }}
+  .pet-wrap.st-speaking .pet-fb-orb {{ box-shadow: 0 0 0 2px rgba(56,189,248,.48), 0 0 28px rgba(56,189,248,.30); }}
+  .pet-wrap.st-error .pet-fb-orb {{ box-shadow: 0 0 0 2px rgba(251,113,133,.5), 0 0 24px rgba(251,113,133,.28); }}
+  .pet-fb-eye {{ position: absolute; top: 35%; width: 12%; height: 18%; border-radius: 999px; background: #0f172a; }}
+  .pet-fb-eye.l {{ left: 30%; }}
+  .pet-fb-eye.r {{ right: 30%; }}
+  .pet-fb-mouth {{ position: absolute; left: 50%; top: 60%; width: 18%; height: 8%; margin-left: -9%; border-bottom: 3px solid #0f172a; border-radius: 0 0 999px 999px; }}
+  .pet-fb-hint {{ font-size: 11px; color: #94a3b8; }}
+  @keyframes petSquash {{
+    0% {{ transform: scale(1, 1); }}
+    26% {{ transform: scale(1.16, 0.84); }}
+    58% {{ transform: scale(0.93, 1.08); }}
+    82% {{ transform: scale(1.04, 0.97); }}
+    100% {{ transform: scale(1, 1); }}
+  }}
+  @keyframes petBreathe {{ 0%, 100% {{ transform: scale(1); }} 50% {{ transform: scale(1.03); }} }}
 </style>
-<div class="pet-wrap st-idle is-offline" id="petWrap" data-orb-state="idle" data-dsh-pet-status="connecting">
-  <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="dsh-pet 桌宠">
-    <video class="pet-video" id="petVideo" muted playsinline autoplay loop preload="auto"></video>
-    <div class="pet-offline" id="petOffline">
-      <div class="pet-offline-icon" aria-hidden="true">🐾</div>
-      <div class="pet-offline-title" id="petOfflineTitle">正在连接 dsh-pet…</div>
-      <div class="pet-offline-sub" id="petOfflineSub">请在宿主机运行 dsh-pet-standalone（仅监听 127.0.0.1），由 :8875 代理给音箱</div>
+<div class="pet-wrap st-idle" id="petWrap" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
+  <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
+    <div class="pet-actor" id="petActor">
+      <video class="pet-video" id="petVideo" muted playsinline autoplay loop preload="auto"></video>
+      <div class="pet-fallback" id="petFallback" aria-hidden="true">
+        <div class="pet-fb-orb">
+          <div class="pet-fb-eye l"></div>
+          <div class="pet-fb-eye r"></div>
+          <div class="pet-fb-mouth"></div>
+        </div>
+        <div class="pet-fb-hint" id="petFallbackHint">WebView 视频降级占位</div>
+      </div>
     </div>
   </div>
   <div class="pet-badge" id="petBadge"><span class="pet-dot"></span><span id="petStatusText">待机中</span></div>
@@ -731,94 +797,73 @@ def build_custom_html_dsh_pet_widget_snippet(
 (function () {{
   "use strict";
   var BASE = {base_js};
-  var PET_ID = {pet_js};
   var HOME = {home_js};
-  var PROXY = BASE + "/api/dsh-pet/proxy/dsh-pet-7340";
-
-  var DEFAULT_WORK_STATUS = [
-    "工作状态-思考冒泡",
-    "工作状态-忙碌点按",
-    "工作状态-清点归档",
-    "工作状态-原地踱步张望",
-    "工作状态-雀跃庆祝",
-    "工作状态-垂头叹气冒汗"
-  ];
-  var TIER_TO_INDEX = {{ thinking: 0, working: 1, result: 2, waiting: 3, success: 4, error: 5 }};
+  var ASSETS_PREFIX = {assets_prefix_js};
+  var STATE_CLIPS = {state_clips_js};
+  var CLICK_CLIPS = {click_clips_js};
   var STATE_LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
 
   var wrap = document.getElementById("petWrap");
   var stage = document.getElementById("petStage");
+  var actor = document.getElementById("petActor");
   var video = document.getElementById("petVideo");
   var statusText = document.getElementById("petStatusText");
-  var offlineTitle = document.getElementById("petOfflineTitle");
-  var offlineSub = document.getElementById("petOfflineSub");
 
-  var assetRoot = "main";
-  var animPools = {{
-    idle: ["待机呼吸休闲"],
-    clicks: ["点击回应-开心跃动", "点击回应-元气挥手"],
-    workStatus: DEFAULT_WORK_STATUS.slice()
-  }};
   var curOrbState = "idle";
   var curThinkStage = "";
-  var curAnimName = "";
+  var curClipFile = "";
   var oneShotPlaying = false;
+  var oneShotTimer = null;
+  var lastClickIdx = -1;
   var lastSeq = 0;
-  var lastPetCounter = 0;
-  var configLoaded = false;
-  var retryConfigAfter = 0;
 
   if (video) {{
     video.muted = true;
     video.volume = 0;
   }}
 
-  function setOnline(ok, msg) {{
+  function setFallback(on) {{
     if (!wrap) return;
-    wrap.classList.toggle("is-offline", !ok);
-    wrap.setAttribute("data-dsh-pet-status", ok ? "online" : "offline");
-    if (!ok && offlineTitle && msg) offlineTitle.textContent = msg;
+    wrap.classList.toggle("is-fallback", !!on);
+    wrap.setAttribute("data-pet-fallback", on ? "true" : "false");
   }}
 
-  function mapOrbStateToTier(orbState, thinkingStage) {{
+  function triggerSquash() {{
+    if (!actor) return;
+    actor.classList.remove("is-squashing");
+    void actor.offsetWidth;
+    actor.classList.add("is-squashing");
+  }}
+
+  function pickClipForState(orbState, thinkingStage) {{
     var st = String(orbState || "idle").toLowerCase();
     var tg = String(thinkingStage || "").toLowerCase();
-    if (st === "listening") return "waiting";
-    if (st === "thinking") return tg === "synthesizing" ? "working" : "thinking";
-    if (st === "speaking") return "success";
-    if (st === "error") return "error";
-    return null;
-  }}
-
-  function pickAnimationForState(orbState, thinkingStage) {{
-    var tier = mapOrbStateToTier(orbState, thinkingStage);
-    if (tier && TIER_TO_INDEX[tier] !== undefined) {{
-      var idx = TIER_TO_INDEX[tier];
-      var ws = animPools.workStatus || DEFAULT_WORK_STATUS;
-      if (ws[idx]) return String(ws[idx]);
+    if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {{
+      return STATE_CLIPS.synthesizing;
     }}
-    var idlePool = animPools.idle && animPools.idle.length ? animPools.idle : ["待机呼吸休闲"];
-    return String(idlePool[0]);
+    return STATE_CLIPS[st] || STATE_CLIPS.idle;
   }}
 
-  function thumbUrl(name) {{
-    return PROXY + "/thumb/" + encodeURIComponent(assetRoot || "main") + "/" + encodeURIComponent(name + ".webm");
+  function clipUrl(filename) {{
+    return BASE + ASSETS_PREFIX + "/" + encodeURIComponent(filename);
   }}
 
-  function playAnimation(name, opts) {{
-    if (!video || !name) return;
+  function playClip(filename, opts) {{
+    if (!video || !filename) return;
     opts = opts || {{}};
     var loop = opts.loop !== false;
     var force = !!opts.force;
-    if (!force && curAnimName === name && video.loop === loop) return;
-    curAnimName = name;
+    if (!force && curClipFile === filename && video.loop === loop) return;
+    curClipFile = filename;
     video.muted = true;
     video.volume = 0;
     video.loop = loop;
-    var src = thumbUrl(name);
+    var src = clipUrl(filename);
     if (video.getAttribute("data-src") !== src) {{
       video.setAttribute("data-src", src);
       video.src = src;
+    }} else if (force) {{
+      try {{ video.currentTime = 0; }} catch (_) {{}}
     }}
     var p = video.play();
     if (p && typeof p.catch === "function") {{
@@ -826,71 +871,26 @@ def build_custom_html_dsh_pet_widget_snippet(
     }}
   }}
 
+  function finishOneShot() {{
+    if (oneShotTimer) {{
+      clearTimeout(oneShotTimer);
+      oneShotTimer = null;
+    }}
+    if (!oneShotPlaying) return;
+    oneShotPlaying = false;
+    playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true, force: true }});
+  }}
+
   if (video) {{
     video.addEventListener("loadeddata", function () {{
-      setOnline(true);
+      setFallback(false);
     }});
     video.addEventListener("error", function () {{
-      setOnline(false, "dsh-pet 动画素材未就绪");
-      retryConfigAfter = Date.now() + 5000;
+      setFallback(true);
     }});
     video.addEventListener("ended", function () {{
-      if (oneShotPlaying) {{
-        oneShotPlaying = false;
-        playAnimation(pickAnimationForState(curOrbState, curThinkStage), {{ loop: true, force: true }});
-      }}
+      finishOneShot();
     }});
-  }}
-
-  function extractPoolsFromConfig(cfg) {{
-    if (!cfg || typeof cfg !== "object") return;
-    var entryKey = "main";
-    var entry = cfg.main || null;
-    var keys = Object.keys(cfg);
-    for (var i = 0; i < keys.length; i++) {{
-      var k = keys[i];
-      var item = cfg[k];
-      if (item && Array.isArray(item.pets)) {{
-        for (var j = 0; j < item.pets.length; j++) {{
-          if (item.pets[j] && String(item.pets[j].id) === PET_ID) {{
-            entryKey = k;
-            entry = item;
-            break;
-          }}
-        }}
-      }}
-    }}
-    assetRoot = entryKey || "main";
-    if (!entry && keys.length) entry = cfg[keys[0]];
-    if (entry && entry.animations) {{
-      var a = entry.animations;
-      if (Array.isArray(a.idle) && a.idle.length) animPools.idle = a.idle.slice();
-      if (Array.isArray(a.clicks) && a.clicks.length) animPools.clicks = a.clicks.slice();
-      if (a.events && Array.isArray(a.events.workStatus) && a.events.workStatus.length) {{
-        animPools.workStatus = a.events.workStatus.slice();
-      }}
-    }}
-  }}
-
-  function loadConfig() {{
-    return fetch(PROXY + "/config")
-      .then(function (r) {{
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
-      }})
-      .then(function (cfg) {{
-        if (cfg && cfg.ok === false) throw new Error(cfg.error || "config error");
-        extractPoolsFromConfig(cfg);
-        configLoaded = true;
-        setOnline(true);
-        playAnimation(pickAnimationForState(curOrbState, curThinkStage), {{ loop: true, force: !curAnimName }});
-      }})
-      .catch(function () {{
-        configLoaded = false;
-        retryConfigAfter = Date.now() + 5000;
-        setOnline(false, "dsh-pet 未连接");
-        if (offlineSub) offlineSub.textContent = "请在电脑端运行 dsh-pet-standalone（127.0.0.1），:8875 会自动代理";
-      }});
   }}
 
   function applyOrbSnap(s) {{
@@ -906,7 +906,8 @@ def build_custom_html_dsh_pet_widget_snippet(
     curThinkStage = tg;
 
     if (wrap) {{
-      wrap.className = "pet-wrap st-" + st + (wrap.classList.contains("is-offline") ? " is-offline" : "");
+      var fb = wrap.classList.contains("is-fallback");
+      wrap.className = "pet-wrap st-" + st + (fb ? " is-fallback" : "");
       wrap.setAttribute("data-orb-state", st);
     }}
     if (statusText) {{
@@ -914,23 +915,34 @@ def build_custom_html_dsh_pet_widget_snippet(
       if (st === "thinking" && tg === "synthesizing") lbl = "合成语音…";
       statusText.textContent = lbl;
     }}
-    if (!oneShotPlaying && configLoaded) {{
-      playAnimation(pickAnimationForState(st, tg), {{ loop: true }});
+    if (!oneShotPlaying) {{
+      playClip(pickClipForState(st, tg), {{ loop: true }});
+    }}
+  }}
+
+  function handlePoke() {{
+    triggerSquash();
+    if (!CLICK_CLIPS.length) return;
+    var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
+    if (CLICK_CLIPS.length > 1 && idx === lastClickIdx) {{
+      idx = (idx + 1) % CLICK_CLIPS.length;
+    }}
+    lastClickIdx = idx;
+    var clip = CLICK_CLIPS[idx];
+    if (clip) {{
+      oneShotPlaying = true;
+      if (oneShotTimer) clearTimeout(oneShotTimer);
+      oneShotTimer = setTimeout(finishOneShot, 8000);
+      playClip(clip, {{ loop: false, force: true }});
     }}
   }}
 
   if (stage) {{
-    stage.addEventListener("click", function () {{
-      stage.classList.add("is-bouncing");
-      setTimeout(function () {{ stage.classList.remove("is-bouncing"); }}, 220);
-      if (configLoaded && animPools.clicks && animPools.clicks.length) {{
-        var pick = animPools.clicks[Math.floor(Math.random() * animPools.clicks.length)];
-        if (pick) {{
-          oneShotPlaying = true;
-          playAnimation(String(pick), {{ loop: false, force: true }});
-        }}
-      }} else if (!configLoaded) {{
-        loadConfig();
+    stage.addEventListener("click", handlePoke);
+    stage.addEventListener("keydown", function (ev) {{
+      if (ev.key === "Enter" || ev.key === " ") {{
+        ev.preventDefault();
+        handlePoke();
       }}
     }});
   }}
@@ -942,51 +954,21 @@ def build_custom_html_dsh_pet_widget_snippet(
       .catch(function () {{}});
   }}
 
-  function pollDshState() {{
-    if (!configLoaded) {{
-      if (Date.now() >= retryConfigAfter) loadConfig();
-      return;
-    }}
-    fetch(PROXY + "/state")
-      .then(function (r) {{ return r.ok ? r.json() : null; }})
-      .then(function (st) {{
-        if (!st || typeof st !== "object" || st.ok === false) return;
-        setOnline(true);
-        var c = Number(st.counter) || 0;
-        if (c === lastPetCounter) return;
-        var prevCounter = lastPetCounter;
-        lastPetCounter = c;
-        if (prevCounter === 0) return;
-        var petEntry = st.pets && st.pets[PET_ID];
-        if (petEntry && petEntry.anim && petEntry.anim.data && petEntry.anim.data.name) {{
-          var facing = petEntry.anim.data.facing;
-          if (stage && facing) stage.classList.toggle("is-mirrored", facing === "right");
-          oneShotPlaying = true;
-          playAnimation(String(petEntry.anim.data.name), {{ loop: false, force: true }});
-        }}
-      }})
-      .catch(function () {{
-        setOnline(false, "dsh-pet 已断开");
-        configLoaded = false;
-        retryConfigAfter = Date.now() + 5000;
-      }});
-  }}
-
   window.Lx04DshPetWidget = {{
     applyOrbSnap: applyOrbSnap,
-    mapOrbStateToTier: mapOrbStateToTier,
-    pickAnimationForState: pickAnimationForState,
-    loadConfig: loadConfig
+    pickClipForState: pickClipForState,
+    handlePoke: handlePoke,
+    stateClips: STATE_CLIPS,
+    clickClips: CLICK_CLIPS
   }};
 
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applyOrbSnap(p.laoai); }});
   }}
 
-  loadConfig();
+  playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true, force: true }});
   pollOrb();
-  setInterval(pollOrb, 500);
-  setInterval(pollDshState, 2000);
+  setInterval(pollOrb, 450);
 }})();
 </script>"""
 
@@ -1261,19 +1243,18 @@ def build_dsh_pet_page_config(
     use_url_widget: bool = False,
     include_caption_widget: bool = True,
 ) -> dict[str, Any]:
-    """Build an official PhoneBox 12x6 Page with resizable dsh-pet + caption/spectrum widgets.
+    """Build an official PhoneBox 12x6 Page with self-hosted desktop-pet + caption/spectrum widgets.
 
     Default grid layout (12x6):
-      - Pet stage widget    : x=0, y=0, w=6, h=6 (resizable & movable in PhoneBox editor)
+      - Pet stage widget    : x=0, y=0, w=6, h=6 (self-hosted webm clips from :8875, click+squash, no drag)
       - Caption/wave widget : x=6, y=0, w=6, h=6 (optional; can be moved, resized, or replaced)
     """
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     eff_page_id = (page_id or DEFAULT_DSH_PET_PAGE_ID).strip() or DEFAULT_DSH_PET_PAGE_ID
     eff_pet_id = (pet_id or DEFAULT_DSH_PET_ID).strip() or DEFAULT_DSH_PET_ID
     safe_home = urllib.parse.quote((home_page or "home").strip() or "home", safe="")
-    safe_pet = urllib.parse.quote(eff_pet_id, safe="")
 
-    pet_widget_url = f"{base}/phonebox/dsh-pet-widget?pet={safe_pet}&home={safe_home}"
+    pet_widget_url = f"{base}/phonebox/dsh-pet-widget?home={safe_home}"
     caption_widget_url = f"{base}/phonebox/caption-widget?home={safe_home}"
 
     pet_html = build_custom_html_dsh_pet_widget_snippet(

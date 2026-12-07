@@ -62,11 +62,11 @@
 - [ ] 明确「日常管理」原生接口契约与鉴权方式
 - [ ] 基于 `src/lx04_onebot/bridge/` 预留接口实现独立协议转换转发桥，保持音箱端协议纯粹
 
-## 进行中：唤醒页可替换（dsh-pet v1）
+## 进行中：唤醒页可替换（自托管桌宠页 v1）
 
-- [x] 将 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（代码 MIT，默认素材 CC BY-NC-SA 4.0；不整仓 vendor）接入为独立 PhoneBox 12×6 网格页面 `laoai-dsh-pet`（默认保留 `laoai-orb`），支持 `phonebox_sync.py` 与 `/phonebox/settings` 安装/更新两页且互不覆盖用户页面
-- [x] 唤醒目标沿用 `phonebox.orb_page_id` / `LX04_PHONEBOX_ORB_PAGE`（默认 `laoai-orb`，设置页可切换）；完成 `:8875` 白名单局域网反代（不暴露 dsh-pet 语音/聊天/管理端点）、`idle/listening/thinking/speaking/error` → `work-status` 状态映射、可导入示例 [`config/phonebox-dsh-pet-page.example.json`](../config/phonebox-dsh-pet-page.example.json) 与自动化测试
-- [ ] 在 LX04 实机 PhoneBox 环境中联调 `laoai-dsh-pet` 触屏交互、透明 `.webm` 帧率与 512MB 内存表现（降级 Kiosk 壳暂不接 dsh-pet；其他桌宠后续按独立适配项目处理）
+- [x] 在宿主机 `:8875` 落地自托管精简桌宠页 `/phonebox/dsh-pet` 与独立 PhoneBox 12×6 网格页面 `laoai-dsh-pet`（默认唤醒页保留 `laoai-orb`），收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0` 默认角色的 12 段 `.webm` 子集（CC BY-NC-SA 4.0，大肥鱼社区二创；不复制源码、不整包 vendor），无需运行 DSH 或 `dsh-pet` 进程
+- [x] 唤醒目标沿用 `phonebox.orb_page_id` / `LX04_PHONEBOX_ORB_PAGE`（默认 `laoai-orb`，设置页可切换）；页面直接轮询 `/api/orb` 映射 `idle/listening/thinking/speaking/error` 动画，v1 支持本地点击随机互动与 Q 弹缩放（无拖拽）及 WebView 视频降级占位；外部 DSH 桥接默认关闭
+- [ ] 在 LX04 实机 PhoneBox 环境中联调 `laoai-dsh-pet` 触屏点按、透明 `.webm` 渲染（或 CSS 降级占位）与 512MB 内存表现（降级 Kiosk 壳暂不接桌宠；其他桌宠后续按独立适配项目处理）
 
 ## 已记录、暂不着手
 

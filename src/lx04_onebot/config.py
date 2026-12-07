@@ -384,12 +384,14 @@ class PhoneBoxConfig:
     home_page: str = "home"
     idle_return_seconds: int = 300
     public_base_url: str = ""
-    # Optional dsh-pet PhoneBox page & local LAN reverse-proxy settings (PC2005-cloud/dsh-pet).
-    # Upstream dsh-pet stays bound to 127.0.0.1 on the host; :8875 proxies allowlisted routes to LAN.
+    # Optional self-hosted desktop-pet PhoneBox page (served by :8875, NO DSH / NO :3080 required).
+    # Character clips: 12-clip subset from PC2005-cloud/dsh-pet v0.4.0 (CC BY-NC-SA 4.0).
     dsh_pet_page_id: str = "laoai-dsh-pet"
     dsh_pet_page_title: str = "老爱桌宠"
     dsh_pet_page_icon: str = "🐾"
-    dsh_pet_upstream_url: str = "http://127.0.0.1:3080"
+    # Optional future/legacy external DSH bridge (strictly OFF by default; self-hosted page never uses it).
+    dsh_pet_bridge_enabled: bool = False
+    dsh_pet_upstream_url: str = ""
     dsh_pet_pet_id: str = "main"
     dsh_pet_sync_work_status: bool = False
 
@@ -733,10 +735,12 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         or PhoneBoxConfig.dsh_pet_page_title,
         dsh_pet_page_icon=str(pb_raw.get("dsh_pet_page_icon", PhoneBoxConfig.dsh_pet_page_icon)).strip()
         or PhoneBoxConfig.dsh_pet_page_icon,
+        dsh_pet_bridge_enabled=bool(
+            pb_raw.get("dsh_pet_bridge_enabled", PhoneBoxConfig.dsh_pet_bridge_enabled)
+        ),
         dsh_pet_upstream_url=str(
             pb_raw.get("dsh_pet_upstream_url", PhoneBoxConfig.dsh_pet_upstream_url)
-        ).strip().rstrip("/")
-        or PhoneBoxConfig.dsh_pet_upstream_url,
+        ).strip().rstrip("/"),
         dsh_pet_pet_id=str(pb_raw.get("dsh_pet_pet_id", PhoneBoxConfig.dsh_pet_pet_id)).strip()
         or PhoneBoxConfig.dsh_pet_pet_id,
         dsh_pet_sync_work_status=bool(
@@ -937,6 +941,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"dsh_pet_page_id = {_toml_val(cfg.phonebox.dsh_pet_page_id)}",
         f"dsh_pet_page_title = {_toml_val(cfg.phonebox.dsh_pet_page_title)}",
         f"dsh_pet_page_icon = {_toml_val(cfg.phonebox.dsh_pet_page_icon)}",
+        f"dsh_pet_bridge_enabled = {_toml_val(cfg.phonebox.dsh_pet_bridge_enabled)}",
         f"dsh_pet_upstream_url = {_toml_val(cfg.phonebox.dsh_pet_upstream_url)}",
         f"dsh_pet_pet_id = {_toml_val(cfg.phonebox.dsh_pet_pet_id)}",
         f"dsh_pet_sync_work_status = {_toml_val(cfg.phonebox.dsh_pet_sync_work_status)}",

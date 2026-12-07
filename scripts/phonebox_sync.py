@@ -1,10 +1,11 @@
-"""CLI helper to sync LaoAi Orb and optional dsh-pet pages with official PhoneBox.
+"""CLI helper to sync LaoAi Orb and optional self-hosted desktop-pet pages with official PhoneBox.
 
 Uses ONLY documented PhoneBox public HTTP endpoints on PC (default http://127.0.0.1:8765):
   GET  /api/settings
   PUT  /api/settings
   POST /api/goto/<page>?countdown=0
-Never decompiles, forks, or vendors PhoneBox APK or dsh-pet, and never steals port 8765.
+Never decompiles, forks, or vendors PhoneBox APK or dsh-pet source code, and never steals port 8765.
+The optional `laoai-dsh-pet` page is self-hosted on :8875 (no DSH or dsh-pet process required).
 """
 
 from __future__ import annotations
@@ -104,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dsh-pet",
         action="store_true",
-        help="Also install/export the optional dsh-pet 12x6 grid page alongside laoai-orb",
+        help="Also install/export the optional self-hosted desktop-pet 12x6 grid page alongside laoai-orb",
     )
     parser.add_argument(
         "--all-pages",
@@ -114,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dsh-pet-only",
         action="store_true",
-        help="Install/export ONLY the dsh-pet page (preserves laoai-orb and all other PhoneBox pages)",
+        help="Install/export ONLY the self-hosted desktop-pet page (preserves laoai-orb and all other PhoneBox pages)",
     )
     parser.add_argument(
         "--dsh-pet-page-id",
@@ -129,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dsh-pet-id",
         default=DEFAULT_DSH_PET_ID,
-        help="Target pet id inside dsh-pet config (default: main)",
+        help="Reserved compatibility pet id (self-hosted v1 uses the locked local 12-clip subset; default: main)",
     )
     parser.add_argument(
         "--no-dsh-pet-caption",

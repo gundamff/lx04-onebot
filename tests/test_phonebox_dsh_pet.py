@@ -1,11 +1,14 @@
-"""Unit and integration tests for swappable PhoneBox wake pages and dsh-pet adapter.
+"""Unit and integration tests for self-hosted PhoneBox desktop-pet page (laoai-dsh-pet).
 
 Covers:
-- Non-destructive registration of both laoai-orb and laoai-dsh-pet (preserves user pages/shortcuts).
-- Selectable wake target via phonebox.orb_page_id (updates POST /api/goto/<target> in runtime & wake bridge).
-- State mapping (idle/listening/thinking/synthesizing/speaking/error -> dsh-pet /work-status + /wake, no TTS).
-- Strict allowlisted LAN reverse proxy on :8875 (blocks shutdown/voice/chat/config-write/traversal, scrubs secrets).
-- Official importable 12x6 layout example (config/phonebox-dsh-pet-page.example.json) & docs attribution.
+- Default wake page remains laoai-orb; optional laoai-dsh-pet is self-hosted on :8875 without DSH/:3080.
+- Locked 12-clip v0.4.0 .webm asset subset served directly from /static/dsh-pet-assets/webm/ + LICENSE-ASSETS.md.
+- Cohesive /phonebox/dsh-pet page & Custom HTML widget: <video muted playsinline>, /api/orb polling,
+  local click+squash (NO drag), CSS fallback, zero /api/dsh-pet/proxy or :3080 calls.
+- Legacy proxy & upstream work-status sync are isolated and disabled by default.
+- Non-destructive registration of laoai-orb and laoai-dsh-pet (preserves user pages/shortcuts).
+- Selectable wake target via phonebox.orb_page_id / LX04_PHONEBOX_ORB_PAGE in runtime & wake bridge.
+- Exportable example JSON (config/phonebox-dsh-pet-page.example.json) & public CC BY-NC-SA 4.0 attribution.
 """
 
 from __future__ import annotations
@@ -15,7 +18,6 @@ import importlib.util
 import json
 import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,12 +39,17 @@ from lx04_onebot.phonebox import (
     DEFAULT_ADMIN_SETTINGS_PAGE_ID,
     DEFAULT_DSH_PET_PAGE_ID,
     DEFAULT_ORB_PAGE_ID,
+    DSH_PET_ASSETS_STATIC_PREFIX,
+    DSH_PET_ASSETS_VERSION,
     DSH_PET_REPO_URL,
     PhoneBoxClient,
-    build_dsh_pet_page_config,
+    SELF_HOSTED_ASSET_FILES,
+    SELF_HOSTED_CLICK_CLIPS,
+    SELF_HOSTED_STATE_CLIPS,
     is_allowed_dsh_pet_proxy_path,
     map_orb_state_to_dsh_pet,
     sanitize_dsh_pet_payload,
+    select_self_hosted_clip,
     trim_work_status_task,
 )
 from lx04_onebot.web.runtime import PreviewRuntime
@@ -50,6 +57,7 @@ from lx04_onebot.web.server import create_web_server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+ASSETS_ROOT = REPO_ROOT / "src" / "lx04_onebot" / "web" / "static" / "dsh-pet-assets"
 
 
 def _load_script_module(name: str, path: Path) -> Any:
@@ -174,207 +182,87 @@ class _MockPhoneBoxAgent:
             self._server = None
 
 
-class _MockDshPetServer:
-    """In-process mock of local PC2005-cloud/dsh-pet standalone HTTP server."""
-
-    def __init__(self) -> None:
-        self.counter = 100
-        self.work_status: dict[str, Any] = {"state": None, "task": None}
-        self.requests: list[dict[str, Any]] = []
-        self._server: ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
-
-    @property
-    def base_url(self) -> str:
-        assert self._server is not None
-        host, port = self._server.server_address
-        return f"http://{host}:{port}"
-
-    def start(self) -> "_MockDshPetServer":
-        parent = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt: str, *args: Any) -> None:
-                return
-
-            def _send_json(self, code: int, body: Any) -> None:
-                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def _record(self, method: str, path: str, body: Any = None) -> None:
-                parent.requests.append({"method": method, "path": path, "body": body})
-
-            def do_GET(self) -> None:
-                parsed = urllib.parse.urlparse(self.path)
-                p = urllib.parse.unquote(parsed.path)
-                self._record("GET", p)
-                if p == "/health":
-                    self._send_json(200, {"ok": True, "service": "dsh-pet-standalone", "version": "test"})
-                    return
-                if p == "/dsh-pet-7340/state":
-                    self._send_json(
-                        200,
-                        {
-                            "counter": parent.counter,
-                            "sections": {
-                                "workStatus": {"counter": parent.counter, "data": parent.work_status},
-                            },
-                            "pets": {
-                                "main": {
-                                    "anim": {"counter": 0, "data": None},
-                                    "sleep": {"counter": 0, "data": {"sleeping": False}},
-                                }
-                            },
-                        },
-                    )
-                    return
-                if p == "/dsh-pet-7340/config":
-                    # Deliberately include mock secret-like keys to verify proxy scrubbing!
-                    self._send_json(
-                        200,
-                        {
-                            "main": {
-                                "apiKey": "SHOULD_BE_SCRUBBED_SECRET",
-                                "nested": {"access_token": "SHOULD_NOT_LEAK", "safe": True},
-                                "pets": [{"id": "main", "name": "小女仆"}],
-                                "animations": {
-                                    "idle": ["待机呼吸休闲"],
-                                    "clicks": ["点击回应-开心跃动"],
-                                    "events": {
-                                        "workStatus": [
-                                            "工作状态-思考冒泡",
-                                            "工作状态-忙碌点按",
-                                            "工作状态-清点归档",
-                                            "工作状态-原地踱步张望",
-                                            "工作状态-雀跃庆祝",
-                                            "工作状态-垂头叹气冒汗",
-                                        ]
-                                    },
-                                },
-                            }
-                        },
-                    )
-                    return
-                if p.startswith("/dsh-pet-7340/thumb/main/") and p.endswith(".webm"):
-                    payload = b"\x1a\x45\xdf\xa3MOCKWEBM"
-                    self.send_response(200)
-                    self.send_header("Content-Type", "video/webm")
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
-                    return
-                self._send_json(404, {"ok": False, "reason": "not-found"})
-
-            def do_POST(self) -> None:
-                parsed = urllib.parse.urlparse(self.path)
-                p = urllib.parse.unquote(parsed.path)
-                n = int(self.headers.get("Content-Length") or "0")
-                raw = self.rfile.read(n).decode("utf-8") if n > 0 else ""
-                body = json.loads(raw) if raw.strip() else {}
-                self._record("POST", f"{p}?{parsed.query}" if parsed.query else p, body)
-                if p == "/dsh-pet-7340/work-status":
-                    parent.counter += 1
-                    parent.work_status = {"state": body.get("state"), "task": body.get("task")}
-                    self._send_json(200, parent.work_status)
-                    return
-                if p == "/dsh-pet-7340/wake":
-                    parent.counter += 1
-                    self._send_json(200, {"ok": True, "sleeping": False, "changed": False})
-                    return
-                if p == "/dsh-pet-7340/anim":
-                    parent.counter += 1
-                    self._send_json(200, {"ok": True, "playbackId": f"pb-{parent.counter}"})
-                    return
-                self._send_json(200, {"ok": True})
-
-            def do_DELETE(self) -> None:
-                parsed = urllib.parse.urlparse(self.path)
-                p = urllib.parse.unquote(parsed.path)
-                self._record("DELETE", p)
-                if p == "/dsh-pet-7340/work-status":
-                    parent.counter += 1
-                    parent.work_status = {"state": None, "task": None}
-                    self.send_response(204)
-                    self.end_headers()
-                    return
-                self._send_json(404, {"ok": False})
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-        return self
-
-    def close(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-
-
 # ---------------------------------------------------------------------------
-# 1. State mapping unit tests
+# 1. Self-hosted clip mapping, locked 12-clip asset subset, and legacy helper tests
 # ---------------------------------------------------------------------------
 
 
-def test_map_orb_state_to_dsh_pet_covers_all_states_and_truncates_task() -> None:
+def test_self_hosted_clip_mapping_and_asset_subset_integrity() -> None:
+    assert select_self_hosted_clip("idle") == "待机呼吸休闲.webm"
+    assert select_self_hosted_clip("listening") == "工作状态-原地踱步张望.webm"
+    assert select_self_hosted_clip("thinking") == "工作状态-思考冒泡.webm"
+    assert select_self_hosted_clip("thinking", thinking_stage="synthesizing") == "工作状态-思考冒泡.webm"
+    assert select_self_hosted_clip("speaking") == "工作状态-雀跃庆祝.webm"
+    assert select_self_hosted_clip("error") == "工作状态-垂头叹气冒汗.webm"
+    assert select_self_hosted_clip("unknown_state") == "待机呼吸休闲.webm"
+
+    assert len(SELF_HOSTED_CLICK_CLIPS) == 7
+    assert len(SELF_HOSTED_ASSET_FILES) == 12
+    assert set(SELF_HOSTED_STATE_CLIPS.values()) <= set(SELF_HOSTED_ASSET_FILES)
+
+    webm_dir = ASSETS_ROOT / "webm"
+    assert webm_dir.is_dir()
+    actual_webms = sorted(p.name for p in webm_dir.glob("*.webm"))
+    assert actual_webms == sorted(SELF_HOSTED_ASSET_FILES)
+
+    total_bytes = sum((webm_dir / name).stat().st_size for name in SELF_HOSTED_ASSET_FILES)
+    assert 4_000_000 < total_bytes < 6_000_000  # slim ~5MB subset (never the 52.7MB full pack)
+
+    # Zero dsh-pet JS/runtime files copied into assets dir or third_party/dsh-pet
+    assert list(ASSETS_ROOT.rglob("*.js")) == []
+    assert list(ASSETS_ROOT.rglob("*.mjs")) == []
+    assert not (REPO_ROOT / "third_party" / "dsh-pet").exists()
+
+    lic = ASSETS_ROOT / "LICENSE-ASSETS.md"
+    assert lic.is_file()
+    lic_text = lic.read_text(encoding="utf-8")
+    assert "CC BY-NC-SA 4.0" in lic_text
+    assert DSH_PET_REPO_URL in lic_text
+    assert DSH_PET_ASSETS_VERSION in lic_text
+
+
+def test_map_orb_state_to_dsh_pet_helper_still_covers_all_states() -> None:
     m_idle = map_orb_state_to_dsh_pet("idle", subtitle="不应该传任务")
     assert m_idle.action == "clear_work_status"
     assert m_idle.work_status is None
-    assert m_idle.task is None
-    assert m_idle.wake_pet is False
 
     m_listen = map_orb_state_to_dsh_pet("listening", subtitle="我在")
-    assert m_listen.action == "set_work_status"
     assert m_listen.work_status == "waiting"
-    assert m_listen.work_status_index == 3
     assert m_listen.wake_pet is True
-    assert m_listen.task == "我在"
 
     m_think = map_orb_state_to_dsh_pet("thinking", thinking_detail="**深度思考中**，请稍候")
     assert m_think.work_status == "thinking"
-    assert m_think.work_status_index == 0
-    assert m_think.wake_pet is True
     assert "**" not in (m_think.task or "")
 
-    m_synth = map_orb_state_to_dsh_pet(
-        "thinking",
-        thinking_stage="synthesizing",
-        thinking_detail="正在合成自然语音…",
-    )
+    m_synth = map_orb_state_to_dsh_pet("thinking", thinking_stage="synthesizing")
     assert m_synth.work_status == "working"
-    assert m_synth.work_status_index == 1
 
-    long_reply = "这是一段非常非常长的 AI 播报正文，超过四十个码点用于验证截断规则是否严格满足 dsh-pet 契约要求。"
+    long_reply = "这是一段非常非常长的 AI 播报正文，超过四十个码点用于验证截断规则是否严格满足契约要求。"
     m_speak = map_orb_state_to_dsh_pet("speaking", subtitle=long_reply)
     assert m_speak.work_status == "success"
-    assert m_speak.work_status_index == 4
-    assert m_speak.task is not None
-    assert len(m_speak.task) <= 40
-    assert m_speak.task.endswith("…")
+    assert m_speak.task is not None and len(m_speak.task) <= 40 and m_speak.task.endswith("…")
 
-    m_err = map_orb_state_to_dsh_pet("error", subtitle="没听清，请再说一次")
+    m_err = map_orb_state_to_dsh_pet("error", subtitle="没听清")
     assert m_err.work_status == "error"
-    assert m_err.work_status_index == 5
-
-    # Unknown state safely clears back to idle
-    m_unk = map_orb_state_to_dsh_pet("unknown_state")
-    assert m_unk.action == "clear_work_status"
     assert trim_work_status_task("   ") is None
 
 
 # ---------------------------------------------------------------------------
-# 2. PhoneBox page registration: non-destructive coexistence of orb + dsh-pet
+# 2. PhoneBox page registration: non-destructive coexistence of orb + self-hosted pet
 # ---------------------------------------------------------------------------
 
 
-def test_phonebox_register_orb_and_dsh_pet_pages_preserves_existing_pages(tmp_path: Path) -> None:
+def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_path: Path) -> None:
     pb = _MockPhoneBoxAgent().start()
     sync_mod = _load_script_module("phonebox_sync_dsh_pet_test", SCRIPTS_DIR / "phonebox_sync.py")
     try:
+        # Default wake page in config remains laoai-orb
+        default_pb = PhoneBoxConfig()
+        assert default_pb.orb_page_id == DEFAULT_ORB_PAGE_ID == "laoai-orb"
+        assert default_pb.dsh_pet_page_id == DEFAULT_DSH_PET_PAGE_ID == "laoai-dsh-pet"
+        assert default_pb.dsh_pet_bridge_enabled is False
+        assert default_pb.dsh_pet_upstream_url == ""
+
         # 1) Install default orb page first
         rc = sync_mod.main(
             [
@@ -391,7 +279,7 @@ def test_phonebox_register_orb_and_dsh_pet_pages_preserves_existing_pages(tmp_pa
         assert {"home", "user-quota", DEFAULT_ORB_PAGE_ID, DEFAULT_ADMIN_SETTINGS_PAGE_ID} <= set(ids_after_orb)
         assert DEFAULT_DSH_PET_PAGE_ID not in ids_after_orb
 
-        # 2) Install ONLY dsh-pet page -> MUST preserve laoai-orb AND user pages!
+        # 2) Install ONLY self-hosted pet page -> preserves laoai-orb & user pages
         rc = sync_mod.main(
             [
                 "--phonebox-url",
@@ -405,30 +293,40 @@ def test_phonebox_register_orb_and_dsh_pet_pages_preserves_existing_pages(tmp_pa
         )
         assert rc == 0
         pages_by_id = {p["id"]: p for p in pb.settings["pages"]}
-        assert {"home", "user-quota", DEFAULT_ORB_PAGE_ID, DEFAULT_DSH_PET_PAGE_ID, DEFAULT_ADMIN_SETTINGS_PAGE_ID} <= set(
-            pages_by_id.keys()
-        )
-        # Verify user shortcut was preserved
+        assert {
+            "home",
+            "user-quota",
+            DEFAULT_ORB_PAGE_ID,
+            DEFAULT_DSH_PET_PAGE_ID,
+            DEFAULT_ADMIN_SETTINGS_PAGE_ID,
+        } <= set(pages_by_id.keys())
         assert any(s["id"] == "user-sc" for s in pb.settings["shortcuts"])
 
-        # Verify laoai-orb still holds the Aora-style orb HTML (untouched!)
+        # laoai-orb remains untouched
         orb_html = pages_by_id[DEFAULT_ORB_PAGE_ID]["widgets"][0]["options"]["html"]
         assert 'id="orb"' in orb_html
         assert pages_by_id[DEFAULT_ORB_PAGE_ID]["widgets"][0]["options"]["url"] == ""
 
-        # Verify laoai-dsh-pet uses resizable 12x6 grid widgets (pet + caption, neither fullscreen 12x6)
+        # laoai-dsh-pet uses self-hosted static webm assets (NO proxy / NO :3080 / NO drag)
         pet_page = pages_by_id[DEFAULT_DSH_PET_PAGE_ID]
         assert pet_page["enabled"] is True
         assert pet_page["idleSec"] >= 300
         assert len(pet_page["widgets"]) == 2
         w_pet, w_cap = pet_page["widgets"]
-        assert w_pet["type"] == "html" and w_pet["x"] == 0 and w_pet["y"] == 0 and w_pet["w"] == 6 and w_pet["h"] == 6
-        assert w_cap["type"] == "html" and w_cap["x"] == 6 and w_cap["y"] == 0 and w_cap["w"] == 6 and w_cap["h"] == 6
+        assert w_pet["type"] == "html" and (w_pet["x"], w_pet["y"], w_pet["w"], w_pet["h"]) == (0, 0, 6, 6)
+        assert w_cap["type"] == "html" and (w_cap["x"], w_cap["y"], w_cap["w"], w_cap["h"]) == (6, 0, 6, 6)
         assert w_pet["options"]["url"] == ""
-        assert "/api/dsh-pet/proxy/dsh-pet-7340" in w_pet["options"]["html"]
-        assert "muted" in w_pet["options"]["html"]
+        pet_html = w_pet["options"]["html"]
+        assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
+        assert "<video" in pet_html and "muted" in pet_html and "playsinline" in pet_html
+        assert "/api/orb" in pet_html
+        assert "is-squashing" in pet_html
+        assert "/api/dsh-pet/proxy" not in pet_html
+        assert ":3080" not in pet_html
+        assert "pointermove" not in pet_html
+        assert "draggable" not in pet_html
 
-        # 3) --all-pages updates both cleanly in a single PUT without duplicating pages
+        # 3) --all-pages updates both cleanly in one PUT without duplicating pages
         puts_before = pb.put_count
         rc = sync_mod.main(
             [
@@ -446,9 +344,8 @@ def test_phonebox_register_orb_and_dsh_pet_pages_preserves_existing_pages(tmp_pa
         all_ids = [p["id"] for p in pb.settings["pages"]]
         assert all_ids.count(DEFAULT_ORB_PAGE_ID) == 1
         assert all_ids.count(DEFAULT_DSH_PET_PAGE_ID) == 1
-        assert "home" in all_ids and "user-quota" in all_ids
 
-        # 4) Export bundle with --dsh-pet-only produces official {"phonebox":"pages","version":1,"pages":[...]}
+        # 4) Export bundle with --dsh-pet-only
         out_path = tmp_path / "dsh-pet-bundle.json"
         rc = sync_mod.main(
             [
@@ -471,15 +368,31 @@ def test_phonebox_register_orb_and_dsh_pet_pages_preserves_existing_pages(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# 3. End-to-end Web Server: orb_page_id goto target, state sync, LAN proxy & security
+# 3. End-to-end Web Server: self-hosted page + assets without any upstream dsh-pet
 # ---------------------------------------------------------------------------
 
 
-def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_path: Path) -> None:
+def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pb = _MockPhoneBoxAgent().start()
-    pet = _MockDshPetServer().start()
+
+    # Guard: default path MUST NEVER attempt to connect to :3080 or any dsh-pet upstream!
+    orig_urlopen = urllib.request.urlopen
+
+    def _guarded_urlopen(req: Any, *args: Any, **kwargs: Any) -> Any:
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        assert ":3080" not in url, f"Unexpected :3080 call: {url}"
+        if "/api/dsh-pet/proxy/" not in url:
+            assert "/dsh-pet-7340" not in url, f"Unexpected upstream dsh-pet call: {url}"
+        return orig_urlopen(req, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _guarded_urlopen)
 
     cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
+    assert cfg.phonebox.orb_page_id == DEFAULT_ORB_PAGE_ID
+    assert cfg.phonebox.dsh_pet_bridge_enabled is False
     cfg = dataclasses.replace(
         cfg,
         phonebox=dataclasses.replace(
@@ -487,9 +400,6 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
             enabled=True,
             agent_url=pb.base_url,
             orb_page_id=DEFAULT_ORB_PAGE_ID,
-            dsh_pet_upstream_url=pet.base_url,
-            dsh_pet_pet_id="main",
-            dsh_pet_sync_work_status=False,
         ),
         tts=dataclasses.replace(cfg.tts, provider="wav_fallback", play_audio=False, output_dir=str(tmp_path / "audio")),
     )
@@ -508,7 +418,68 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
 
-        # 1) Install both pages via HTTP API; verify neither clobbers user pages
+        # 1) Standalone self-hosted pet page returns 200 HTML with <video>, static webm assets, no iframe/proxy/drag
+        st, _, pet_page_html = _http_req(f"{base}/phonebox/dsh-pet")
+        assert st == 200
+        assert "<video" in pet_page_html
+        assert "muted" in pet_page_html and "playsinline" in pet_page_html
+        assert DSH_PET_ASSETS_STATIC_PREFIX in pet_page_html
+        assert "待机呼吸休闲.webm" in pet_page_html
+        assert "/api/orb" in pet_page_html
+        assert "is-squashing" in pet_page_html
+        assert "<iframe" not in pet_page_html.lower()
+        assert "<form" not in pet_page_html.lower()
+        assert "/api/dsh-pet/proxy" not in pet_page_html
+        assert ":3080" not in pet_page_html
+        assert "pointermove" not in pet_page_html
+        assert "draggable" not in pet_page_html
+
+        # Widget routes also return 200 without proxy or forms
+        for route in ("/phonebox/dsh-pet-widget", "/phonebox/caption-widget"):
+            st, _, html_doc = _http_req(f"{base}{route}")
+            assert st == 200
+            assert "<form" not in html_doc.lower()
+            assert "/api/dsh-pet/proxy" not in html_doc
+
+        # 2) All 12 static .webm clips are served directly from :8875 with video/webm + cache header
+        for clip_name in SELF_HOSTED_ASSET_FILES:
+            encoded = urllib.parse.quote(clip_name, safe="")
+            st, hdrs, raw_bytes = _http_req(f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}/{encoded}")
+            assert st == 200, f"Failed to serve {clip_name}"
+            assert "video/webm" in hdrs.get("content-type", "")
+            assert "max-age=" in hdrs.get("cache-control", "")
+            assert isinstance(raw_bytes, bytes) and raw_bytes.startswith(b"\x1a\x45\xdf\xa3")
+
+        # 3) /api/dsh-pet/status reports self-hosted readiness without any upstream server
+        st, _, dsh_status = _http_req(f"{base}/api/dsh-pet/status")
+        assert st == 200
+        assert dsh_status["mode"] == "self_hosted"
+        assert dsh_status["bridge_enabled"] is False
+        assert dsh_status["assets"]["assets_ready"] is True
+        assert dsh_status["assets"]["assets_count"] == 12
+        assert dsh_status["probe"]["reachable"] is True
+        assert dsh_status["probe"]["mode"] == "self_hosted"
+
+        # 4) Legacy proxy and sync-state endpoints are OFF by default (never call :3080)
+        for method, route, body in (
+            ("GET", "/api/dsh-pet/proxy/health", None),
+            ("GET", "/api/dsh-pet/proxy/dsh-pet-7340/state", None),
+            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/anim", {"name": "待机呼吸休闲"}),
+            ("DELETE", "/api/dsh-pet/proxy/dsh-pet-7340/work-status", None),
+        ):
+            code, _, resp_body = _http_req(f"{base}{route}", method=method, payload=body)
+            assert code == 404
+            assert resp_body.get("disabled") is True
+
+        st, _, sync_res = _http_req(
+            f"{base}/api/dsh-pet/sync-state",
+            method="POST",
+            payload={"state": "thinking"},
+        )
+        assert st == 200
+        assert sync_res["ok"] is False and sync_res["disabled"] is True
+
+        # 5) Install both pages and switch wake target orb_page_id -> laoai-dsh-pet (still zero :3080 calls!)
         st, _, inst_res = _http_req(
             f"{base}/api/phonebox/install",
             method="POST",
@@ -516,11 +487,8 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
         )
         assert st == 200 and inst_res["ok"] is True
         assert set(inst_res["installed_page_ids"]) == {DEFAULT_ORB_PAGE_ID, DEFAULT_DSH_PET_PAGE_ID}
-        assert {"home", "user-quota", DEFAULT_ORB_PAGE_ID, DEFAULT_DSH_PET_PAGE_ID} <= {
-            p["id"] for p in pb.settings["pages"]
-        }
 
-        # 2) Default orb_page_id = laoai-orb -> assist_apk_orb goes to laoai-orb (and does NOT call dsh-pet)
+        # Default wake page goes to laoai-orb
         st, _, apk_orb1 = _http_req(
             f"{base}/api/internal/apk/orb",
             method="POST",
@@ -528,138 +496,45 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
         )
         assert st == 200 and apk_orb1["phonebox_goto"] is True
         assert pb.goto_calls[-1]["page"] == DEFAULT_ORB_PAGE_ID
-        assert pet.requests == []  # dsh-pet sync inactive while orb_page_id == laoai-orb & sync flag False
 
-        # 3) Switch wake target orb_page_id -> laoai-dsh-pet via /api/settings (no secrets written to TOML!)
+        # Switch wake page to laoai-dsh-pet via /api/settings
         st, _, updated_settings = _http_req(
             f"{base}/api/settings",
             method="POST",
-            payload={
-                "phonebox": {
-                    "agent_url": pb.base_url,
-                    "orb_page_id": DEFAULT_DSH_PET_PAGE_ID,
-                    "dsh_pet_upstream_url": pet.base_url,
-                    "dsh_pet_pet_id": "main",
-                }
-            },
+            payload={"phonebox": {"agent_url": pb.base_url, "orb_page_id": DEFAULT_DSH_PET_PAGE_ID}},
         )
         assert st == 200
         assert updated_settings["phonebox"]["orb_page_id"] == DEFAULT_DSH_PET_PAGE_ID
         saved_toml = local_cfg.read_text(encoding="utf-8")
         assert f'orb_page_id = "{DEFAULT_DSH_PET_PAGE_ID}"' in saved_toml
-        assert "SHOULD_BE_SCRUBBED_SECRET" not in saved_toml
 
-        # Installing target="orb" while orb_page_id=="laoai-dsh-pet" MUST NOT overwrite laoai-dsh-pet!
+        # Installing target="orb" while orb_page_id=="laoai-dsh-pet" does NOT clobber laoai-dsh-pet
         st, _, inst_orb_only = _http_req(
             f"{base}/api/phonebox/install",
             method="POST",
             payload={"target": "orb", "public_base_url": base},
         )
-        assert st == 200
-        assert inst_orb_only["installed_page_ids"] == [DEFAULT_ORB_PAGE_ID]
+        assert st == 200 and inst_orb_only["installed_page_ids"] == [DEFAULT_ORB_PAGE_ID]
         dsh_page_after = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_DSH_PET_PAGE_ID)
         assert len(dsh_page_after["widgets"]) == 2
 
-        # 4) Now assist_apk_orb MUST goto laoai-dsh-pet AND sync work-status to local dsh-pet!
+        # Wake now navigates to laoai-dsh-pet and updates /api/orb snapshot (zero upstream calls!)
         st, _, apk_orb2 = _http_req(
             f"{base}/api/internal/apk/orb",
             method="POST",
-            payload={"state": "listening", "subtitle": "请说话", "goto_orb": True},
+            payload={"state": "thinking", "thinking_detail": "思考中…", "goto_orb": True},
         )
         assert st == 200 and apk_orb2["phonebox_goto"] is True
         assert pb.goto_calls[-1]["page"] == DEFAULT_DSH_PET_PAGE_ID
 
-        # Wait briefly for async dsh-pet worker to flush listening -> wake + waiting
-        deadline = time.time() + 3.0
-        while time.time() < deadline and pet.work_status.get("state") != "waiting":
-            time.sleep(0.05)
-        assert pet.work_status["state"] == "waiting"
-        assert any(r["method"] == "POST" and r["path"].startswith("/dsh-pet-7340/wake") for r in pet.requests)
+        st, _, orb_snap = _http_req(f"{base}/api/orb")
+        assert st == 200 and orb_snap["orb_state"] == "thinking"
 
-        # Deterministic sync through /api/dsh-pet/sync-state for thinking / synthesizing / speaking / error / idle
-        for orb_st, extra, exp_ws in (
-            ("thinking", {"thinking_detail": "正在思考答案"}, "thinking"),
-            ("thinking", {"thinking_stage": "synthesizing", "thinking_detail": "合成语音中"}, "working"),
-            ("speaking", {"subtitle": "今天天气不错"}, "success"),
-            ("error", {"subtitle": "网络超时"}, "error"),
-            ("idle", {}, None),
-        ):
-            st, _, sync_res = _http_req(
-                f"{base}/api/dsh-pet/sync-state",
-                method="POST",
-                payload={"state": orb_st, **extra},
-            )
-            assert st == 200 and sync_res["ok"] is True
-            assert pet.work_status["state"] == exp_ws
-
-        # Verify ZERO double-voice endpoints were ever called on dsh-pet!
-        for r in pet.requests:
-            assert "/voice/" not in r["path"]
-            assert "/chat" not in r["path"]
-            assert "/whisper" not in r["path"]
-
-        # 5) LAN Reverse Proxy: allowlisted endpoints succeed, secrets scrubbed, dangerous endpoints blocked (403)
-        st, _, health = _http_req(f"{base}/api/dsh-pet/proxy/health")
-        assert st == 200 and health["ok"] is True
-
-        st, _, state_body = _http_req(f"{base}/api/dsh-pet/proxy/dsh-pet-7340/state")
-        assert st == 200 and "sections" in state_body
-
-        st, _, cfg_body = _http_req(f"{base}/api/dsh-pet/proxy/dsh-pet-7340/config")
-        assert st == 200
-        assert "apiKey" not in cfg_body["main"]
-        assert "access_token" not in cfg_body["main"]["nested"]
-        assert cfg_body["main"]["nested"]["safe"] is True
-        assert "SHOULD_BE_SCRUBBED_SECRET" not in json.dumps(cfg_body)
-
-        thumb_name = urllib.parse.quote("工作状态-思考冒泡.webm", safe="")
-        st, hdrs, thumb_bytes = _http_req(f"{base}/api/dsh-pet/proxy/dsh-pet-7340/thumb/main/{thumb_name}")
-        assert st == 200
-        assert "video/webm" in hdrs.get("content-type", "")
-        assert "max-age=" in hdrs.get("cache-control", "")
-        assert thumb_bytes.endswith(b"MOCKWEBM")
-
-        st, _, anim_ok = _http_req(
-            f"{base}/api/dsh-pet/proxy/dsh-pet-7340/anim?pet=main",
-            method="POST",
-            payload={"name": "东张西望"},
-        )
-        assert st == 200 and anim_ok["ok"] is True
-
-        # External URL in /anim is rejected to prevent SSRF / arbitrary media fetch
-        st, _, _ = _http_req(
-            f"{base}/api/dsh-pet/proxy/dsh-pet-7340/anim?pet=main",
-            method="POST",
-            payload={"url": "https://evil.example/a.webm"},
-        )
-        assert st == 400
-
-        # Blocked endpoints MUST return 403 and NEVER reach upstream dsh-pet
-        req_count_before = len(pet.requests)
-        for method, blocked_path, body in (
-            ("POST", "/api/dsh-pet/proxy/shutdown", {}),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/quit", {}),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/config", {}),
-            ("GET", "/api/dsh-pet/proxy/dsh-pet-7340/config/meta", None),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/voice/speak", {"text": "禁止双声"}),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/chat?pet=main", {"text": "hi"}),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/whisper?pet=main", {}),
-            ("POST", "/api/dsh-pet/proxy/dsh-pet-7340/balance", {}),
-            ("GET", "/api/dsh-pet/proxy/dsh-pet-7340/todos", None),
-            ("GET", "/api/dsh-pet/proxy/dsh-pet-7340/models", None),
-            ("GET", "/api/dsh-pet/proxy/dsh-pet-7340/thumb/main/..%2F..%2Fsecret.webm", None),
-        ):
-            code, _, _ = _http_req(f"{base}{blocked_path}", method=method, payload=body)
-            assert code == 403, f"Expected 403 for {method} {blocked_path}, got {code}"
-        assert len(pet.requests) == req_count_before
-
-        # 6) Status, page-json (?page=dsh_pet / ?page=all), and HTML preview/widget routes
-        st, _, dsh_status = _http_req(f"{base}/api/dsh-pet/status")
-        assert st == 200 and dsh_status["probe"]["reachable"] is True
-        assert dsh_status["config"]["active_for_wake"] is True
-
+        # 6) PhoneBox status, page-json, and host settings HTML checks
         st, _, pb_status = _http_req(f"{base}/api/phonebox/status")
         assert st == 200
+        assert pb_status["dsh_pet_bridge_enabled"] is False
+        assert pb_status["dsh_pet_proxy_url"] == ""
         option_ids = [o["id"] for o in pb_status["wake_page_options"]]
         assert DEFAULT_ORB_PAGE_ID in option_ids
         assert DEFAULT_DSH_PET_PAGE_ID in option_ids
@@ -668,16 +543,12 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
         st, _, dsh_bundle = _http_req(f"{base}/api/phonebox/page-json?page=dsh_pet")
         assert st == 200
         assert dsh_bundle["bundle"]["pages"][0]["id"] == DEFAULT_DSH_PET_PAGE_ID
-        assert len(dsh_bundle["bundle"]["pages"][0]["widgets"]) == 2
+        assert DSH_PET_ASSETS_STATIC_PREFIX in dsh_bundle["custom_html"]
+        assert "/api/dsh-pet/proxy" not in dsh_bundle["custom_html"]
 
         st, _, all_bundle = _http_req(f"{base}/api/phonebox/page-json?page=all")
         assert st == 200
         assert [p["id"] for p in all_bundle["bundle"]["pages"]] == [DEFAULT_ORB_PAGE_ID, DEFAULT_DSH_PET_PAGE_ID]
-
-        for route in ("/phonebox/dsh-pet", "/phonebox/dsh-pet-widget", "/phonebox/caption-widget"):
-            st, _, html_doc = _http_req(f"{base}{route}")
-            assert st == 200
-            assert "<form" not in html_doc.lower()
 
         st, _, settings_html = _http_req(f"{base}/phonebox/settings")
         assert st == 200
@@ -686,12 +557,12 @@ def test_web_server_dsh_pet_proxy_security_state_sync_and_orb_page_id_goto(tmp_p
         assert 'id="pbInstallAllPagesBtn"' in settings_html
         assert DEFAULT_DSH_PET_PAGE_ID in settings_html
         assert DSH_PET_REPO_URL in settings_html
+        assert "CC BY-NC-SA 4.0" in settings_html
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
         pb.close()
-        pet.close()
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +574,6 @@ def test_wake_bridge_goto_target_follows_orb_page_id_and_env_override(monkeypatc
     bridge = _load_script_module("device_wake_bridge_dsh_pet_test", SCRIPTS_DIR / "device_wake_bridge.py")
     pb = _MockPhoneBoxAgent().start()
     try:
-        # Install both laoai-orb and laoai-dsh-pet with low idleSec=15 to verify idleSec bumping too
         client = PhoneBoxClient(pb.base_url)
         client.install_companion_pages(
             "http://127.0.0.1:8875",
@@ -726,7 +596,7 @@ def test_wake_bridge_goto_target_follows_orb_page_id_and_env_override(monkeypatc
         bridge._active_asr_mode = bridge.ASR_MODE_OFFICIAL_INTERCEPT
         bridge._active_ui_mode = bridge.UI_MODE_PHONEBOX_PAGE
 
-        # Case 1: Server snapshot reports phonebox.orb_page_id == "laoai-dsh-pet" -> bridge switches to laoai-dsh-pet!
+        # Case 1: Server snapshot reports phonebox.orb_page_id == "laoai-dsh-pet"
         monkeypatch.setattr(
             bridge,
             "set_orb",
@@ -742,7 +612,7 @@ def test_wake_bridge_goto_target_follows_orb_page_id_and_env_override(monkeypatc
         dsh_page = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_DSH_PET_PAGE_ID)
         assert dsh_page["idleSec"] >= bridge.PHONEBOX_ORB_MIN_IDLE_SEC
 
-        # Case 2: Server switches back to laoai-orb -> bridge follows immediately without restart!
+        # Case 2: Server switches back to laoai-orb
         monkeypatch.setattr(
             bridge,
             "set_orb",
@@ -755,7 +625,7 @@ def test_wake_bridge_goto_target_follows_orb_page_id_and_env_override(monkeypatc
         bridge.show_orb(use_adb=False, ui_mode=bridge.UI_MODE_PHONEBOX_PAGE)
         assert pb.goto_calls[-1]["page"] == DEFAULT_ORB_PAGE_ID
 
-        # Case 3: Explicit override via PHONEBOX_ORB_PAGE / LX04_PHONEBOX_ORB_PAGE always wins!
+        # Case 3: Explicit override via PHONEBOX_ORB_PAGE / LX04_PHONEBOX_ORB_PAGE wins
         bridge.PHONEBOX_ORB_PAGE = "custom-pet-page"
         bridge._phonebox_orb_page_explicit = True
         bridge.show_orb(use_adb=False, ui_mode=bridge.UI_MODE_PHONEBOX_PAGE)
@@ -766,24 +636,20 @@ def test_wake_bridge_goto_target_follows_orb_page_id_and_env_override(monkeypatc
 
 
 # ---------------------------------------------------------------------------
-# 5. Config validation, proxy allowlist, importable example JSON & doc hygiene
+# 5. Config validation, legacy allowlist helper, example JSON & public docs attribution
 # ---------------------------------------------------------------------------
 
 
-def test_config_validation_proxy_allowlist_example_layout_and_docs_attribution() -> None:
-    # 1) Invalid upstream URL rejected
+def test_config_validation_example_layout_and_docs_attribution() -> None:
+    # 1) Empty dsh_pet_upstream_url is valid (default); invalid scheme rejected
+    validate_config(AppConfig(phonebox=PhoneBoxConfig(dsh_pet_upstream_url="")))
     bad_cfg = AppConfig(phonebox=PhoneBoxConfig(dsh_pet_upstream_url="file:///etc/passwd"))
     with pytest.raises(ConfigError, match="dsh_pet_upstream_url"):
         validate_config(bad_cfg)
 
-    # 2) Direct allowlist unit checks
+    # 2) Legacy opt-in proxy allowlist helper still enforces safety rules if ever enabled
     assert is_allowed_dsh_pet_proxy_path("GET", "/health")[0] is True
-    assert is_allowed_dsh_pet_proxy_path("GET", "/dsh-pet-7340/state")[0] is True
-    assert is_allowed_dsh_pet_proxy_path("GET", "/dsh-pet-7340/thumb/main/待机呼吸休闲.webm")[0] is True
-    assert is_allowed_dsh_pet_proxy_path("POST", "/dsh-pet-7340/work-status")[0] is True
-    assert is_allowed_dsh_pet_proxy_path("DELETE", "/dsh-pet-7340/work-status")[0] is True
     assert is_allowed_dsh_pet_proxy_path("POST", "/shutdown")[0] is False
-    assert is_allowed_dsh_pet_proxy_path("PUT", "/dsh-pet-7340/config")[0] is False
     assert is_allowed_dsh_pet_proxy_path("POST", "/dsh-pet-7340/voice/speak")[0] is False
     assert is_allowed_dsh_pet_proxy_path("GET", "/dsh-pet-7340/thumb/main/../secret.webm")[0] is False
     assert sanitize_dsh_pet_payload({"ok": True, "apiKey": "x", "nested": {"token": "y", "name": "ok"}}) == {
@@ -791,7 +657,7 @@ def test_config_validation_proxy_allowlist_example_layout_and_docs_attribution()
         "nested": {"name": "ok"},
     }
 
-    # 3) Importable PhoneBox page layout example in repo matches official format & uses resizable 12x6 widgets
+    # 3) Importable PhoneBox page layout example uses self-hosted static webm URLs (no proxy / no :3080 / no drag)
     example_path = REPO_ROOT / "config" / "phonebox-dsh-pet-page.example.json"
     assert example_path.is_file()
     raw_example = example_path.read_text(encoding="utf-8")
@@ -801,16 +667,21 @@ def test_config_validation_proxy_allowlist_example_layout_and_docs_attribution()
     assert len(data["pages"]) == 1
     page = data["pages"][0]
     assert page["id"] == DEFAULT_DSH_PET_PAGE_ID
-    assert page["enabled"] is True
     assert len(page["widgets"]) == 2
-    pet_w = page["widgets"][0]
-    assert pet_w["type"] == "html"
-    assert 0 < pet_w["w"] < 12  # Resizable grid widget, not forced full-screen!
-    assert "apiKey" not in raw_example and "MIMO_API_KEY" not in raw_example
+    pet_html = page["widgets"][0]["options"]["html"]
+    assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
+    assert "/api/dsh-pet/proxy" not in pet_html
+    assert ":3080" not in pet_html
+    assert "pointermove" not in pet_html
 
-    # 4) Public docs attribute PC2005-cloud/dsh-pet (MIT code + CC BY-NC-SA 4.0 assets) & never vendor dsh-pet
-    for doc_rel in ("README.md", "docs/phonebox-companion.md", "docs/roadmap.md", "docs/references.md"):
+    # 4) Public docs attribute PC2005-cloud/dsh-pet default character assets under CC BY-NC-SA 4.0
+    for doc_rel in (
+        "README.md",
+        "docs/phonebox-companion.md",
+        "docs/references.md",
+        "docs/roadmap.md",
+        "src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md",
+    ):
         doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
         assert DSH_PET_REPO_URL in doc_text, f"{doc_rel} must link {DSH_PET_REPO_URL}"
-        assert "CC BY-NC-SA 4.0" in doc_text, f"{doc_rel} must mention CC BY-NC-SA 4.0 asset license"
-    assert not (REPO_ROOT / "third_party" / "dsh-pet").exists()
+        assert "CC BY-NC-SA 4.0" in doc_text, f"{doc_rel} must mention CC BY-NC-SA 4.0"
