@@ -2911,14 +2911,19 @@ class PreviewRuntime:
             old = self._realtime_mic_preroll.popleft()
             self._realtime_mic_preroll_bytes -= len(old[0])
 
-    def _stop_realtime_host_session_quiet(self) -> None:
+    def _stop_realtime_host_session_quiet(self, *, preserve_mic_arming: bool = False) -> None:
         with self._lock:
             session = self._realtime_session
             loop = self._ws_loop
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
-            self._clear_realtime_mic_preroll_locked()
+            if preserve_mic_arming:
+                # Keep accepting early device PCM into preroll across restart.
+                self._realtime_mic_arming = True
+                # Do not wipe preroll mid-handoff; start() will flush/clear intentionally.
+            else:
+                self._clear_realtime_mic_preroll_locked()
         if session is not None and loop is not None and not loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(session.stop(), loop).result(timeout=5.0)
@@ -3046,8 +3051,13 @@ class PreviewRuntime:
         else:
             eff_origin = self.resolve_public_base_url(request_host=request_host)
 
+        # Accept early device PCM immediately. Bridge arms the mic before this
+        # HTTP call returns; without arming=True those POSTs become HTTP 400.
+        with self._lock:
+            self._realtime_mic_arming = True
+
         # Cleanly stop any prior session before starting a fresh one.
-        self._stop_realtime_host_session_quiet()
+        self._stop_realtime_host_session_quiet(preserve_mic_arming=True)
 
         eff_backend = backend if backend is not None else create_realtime_backend(cfg.realtime)
         eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
@@ -3143,8 +3153,7 @@ class PreviewRuntime:
         )
 
         with self._lock:
-            self._realtime_mic_preroll.clear()
-            self._realtime_mic_preroll_bytes = 0
+            # Keep preroll collected during sink/backend setup; ensure arming stays on.
             self._realtime_mic_arming = True
         try:
             self._run_on_ws_loop(session.start(), timeout=20.0)

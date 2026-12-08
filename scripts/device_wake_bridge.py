@@ -2083,7 +2083,8 @@ def poll_realtime_session_status(
 
     # First continuous PCM frame => safe to unmute ALARM downlink (master_mute silences it).
     global _realtime_downlink_unmuted
-    if use_adb and (mic_frames > 0 or mic_bytes > 0):
+    speech_seen = bool(st.get("user_speech_seen"))
+    if use_adb and (mic_frames > 0 or mic_bytes > 0 or speech_seen):
         with _lock:
             already = _realtime_downlink_unmuted
             if not already:

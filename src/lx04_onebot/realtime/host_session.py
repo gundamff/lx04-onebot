@@ -17,6 +17,7 @@ import inspect
 import json
 import logging
 import struct
+import time
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -281,6 +282,10 @@ class RealtimeHostSession:
         self._last_error: str = ""
         self._commit_sent: bool = False
         self._input_muted: bool = False
+        self._mic_pcm_seen: bool = False
+        self._awaiting_endpoint_commit: bool = False
+        self._last_speech_mono: float = 0.0
+        self._endpoint_commit_sent_for_utt: bool = False
         self._downlink_watch_task: asyncio.Task[None] | None = None
         self._tool_calls: deque[dict[str, Any]] = deque(maxlen=20)
         self._tool_calls_count: int = 0
@@ -394,6 +399,10 @@ class RealtimeHostSession:
             self._turn_has_assistant_text = False
             self._interrupted_preserve_ai = False
             self._user_speech_seen = False
+            self._mic_pcm_seen = False
+            self._awaiting_endpoint_commit = False
+            self._last_speech_mono = 0.0
+            self._endpoint_commit_sent_for_utt = False
             self._last_error = ""
 
         self._send_lock = asyncio.Lock()
@@ -519,19 +528,29 @@ class RealtimeHostSession:
                 raise RuntimeError("Realtime host session is not running.")
 
         speech = _pcm16_abs_peak(chunk.data) >= _MIC_SPEECH_PEAK_REARM
-        if speech:
-            # Visible to session_ready before the first await, so a late ready
-            # event does not mute over audio we are about to send.
-            with self._state_lock:
-                self._user_speech_seen = True
-                muted = self._input_muted
-                if muted:
+        # Unmute on the first PCM frame (even silence). Seeduplex VAD cannot hear
+        # while input_audio_mute.commit is latched; waiting for a speech peak left
+        # whole handoffs with events_processed=1 and no downlink.
+        should_unmute = False
+        with self._state_lock:
+            if not self._mic_pcm_seen:
+                self._mic_pcm_seen = True
+                if self._input_muted:
                     self._input_muted = False
-            if muted:
-                try:
-                    await self._set_input_audio_muted(False)
-                except Exception:
-                    logger.warning("Realtime input unmute failed", exc_info=True)
+                    should_unmute = True
+            if speech:
+                self._user_speech_seen = True
+                self._last_speech_mono = time.monotonic()
+                self._awaiting_endpoint_commit = True
+                self._endpoint_commit_sent_for_utt = False
+                if self._input_muted:
+                    self._input_muted = False
+                    should_unmute = True
+        if should_unmute:
+            try:
+                await self._set_input_audio_muted(False)
+            except Exception:
+                logger.warning("Realtime input unmute failed", exc_info=True)
 
         frames = slice_pcm_frames(
             chunk,
@@ -539,6 +558,7 @@ class RealtimeHostSession:
             pad_last=self._config.pad_last_uplink_frame,
         )
         if not frames:
+            await self._maybe_commit_after_silence(speech=speech)
             return 0
 
         if self._send_lock is None:
@@ -565,6 +585,11 @@ class RealtimeHostSession:
             # otherwise a 30s idle armed at the previous turn cuts the user off.
             if speech:
                 self._arm_idle_timer(self._config.idle_timeout_seconds)
+
+        # Local endpoint: after speech, a short stretch of quiet means the user
+        # finished an utterance. Seeduplex server VAD often never fires on the
+        # late/quiet LX04 uplink, so force input_audio_buffer.commit.
+        await self._maybe_commit_after_silence(speech=speech)
         return sent_count
 
     async def push_mic_pcm(
@@ -691,7 +716,16 @@ class RealtimeHostSession:
             else:
                 self._arm_idle_timer(self._config.idle_timeout_seconds)
             if self._config.mute_input_until_mic and not already_heard:
-                await self._set_input_audio_muted(True)
+                with self._state_lock:
+                    mic_already = self._mic_pcm_seen or self._mic_frames_sent > 0
+                if mic_already:
+                    # Continuous mic won the race; never latch mute over live PCM.
+                    try:
+                        await self._set_input_audio_muted(False)
+                    except Exception:
+                        logger.warning("Realtime input unmute on ready failed", exc_info=True)
+                else:
+                    await self._set_input_audio_muted(True)
             return
 
         if kind == "user_transcript":
@@ -1066,6 +1100,33 @@ class RealtimeHostSession:
         if handle is not None:
             handle.cancel()
 
+
+    async def _maybe_commit_after_silence(self, *, speech: bool) -> None:
+        """Force Seeduplex endpoint detection after speech followed by short quiet."""
+        if speech:
+            return
+        with self._state_lock:
+            waiting = self._awaiting_endpoint_commit and not self._endpoint_commit_sent_for_utt
+            last_speech = self._last_speech_mono
+            heard = self._user_speech_seen
+        if not waiting or not heard or last_speech <= 0:
+            return
+        # ~750ms of sub-threshold frames after a syllable.
+        if (time.monotonic() - last_speech) < 0.75:
+            return
+        with self._state_lock:
+            if self._endpoint_commit_sent_for_utt or not self._awaiting_endpoint_commit:
+                return
+            self._endpoint_commit_sent_for_utt = True
+            self._awaiting_endpoint_commit = False
+        try:
+            ok = await self.commit_input_audio()
+            logger.info('Realtime local endpoint commit after silence ok=%s', ok)
+        except Exception:
+            logger.warning('Realtime local endpoint commit failed', exc_info=True)
+            with self._state_lock:
+                self._endpoint_commit_sent_for_utt = False
+                self._awaiting_endpoint_commit = True
 
     async def commit_input_audio(self) -> bool:
         """Ask the backend to force end-of-speech if it supports commit."""
