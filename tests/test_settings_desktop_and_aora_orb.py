@@ -324,7 +324,8 @@ def test_speaker_orb_aora_state_mapping_and_fallback_in_node() -> None:
             """
         )
         proc = subprocess.run(
-            [node, "-e", harness],
+            [node, "-"],
+            input=harness,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -359,3 +360,366 @@ def test_contributing_and_public_docs_layering() -> None:
         assert "CONTRIBUTING.md" in text, f"{rel} should link CONTRIBUTING.md"
         for forbidden in ("不反编译", "不 fork", "不 vendor", "X08E", "Nabu", "跨机型", "家里 X1"):
             assert forbidden not in text, f"{rel} should not contain contributor/internal phrase {forbidden!r}"
+
+
+def test_wizard_step3_backend_types_step5_card_names_dsh_preview_and_bg_ui() -> None:
+    """Verify Requirements 1, 2, 3, and 6 in phonebox-settings.html."""
+    html = (STATIC_DIR / "phonebox-settings.html").read_text(encoding="utf-8")
+
+    # 1) Step 3: user-facing backend type selector first; no raw WS jargon as primary option
+    assert 'id="backendTypeSelect"' in html
+    for opt in ('value="astrbot"', 'value="dsh"', 'value="grok_bot"', 'value="hermes"', 'value="local_echo"', 'value="offline_mock"'):
+        assert opt in html
+    for label in ("AstrBot", "DSH", "Grok Bot", "Hermes", "本机回声测试"):
+        assert label in html
+    assert 'id="backendRemotePanel"' in html
+    assert 'id="obAccessToken"' in html
+    assert "反向 WebSocket（连 AstrBot）" not in html
+
+    # 2) Step 5: explicit aora-bot and dsh-pet names on chooser cards
+    card_orb_m = re.search(r'id="petCardOrb".*?</button>', html, re.S)
+    card_dsh_m = re.search(r'id="petCardDshPet".*?</button>', html, re.S)
+    assert card_orb_m is not None and "aora-bot" in card_orb_m.group(0)
+    assert card_dsh_m is not None and "dsh-pet" in card_dsh_m.group(0)
+    assert "Powered by" in card_orb_m.group(0)
+    assert "Powered by" in card_dsh_m.group(0)
+
+    # 3) Step 5: dsh-pet live preview with state chips, poke button, and clean error fallback
+    for token in (
+        'id="pbDshPetPreviewStage"',
+        'id="pbDshPetPreviewVideo"',
+        'id="pbDshPetPreviewFallback"',
+        'id="pbDshPetStateChips"',
+        'id="pbDshPetPokeBtn"',
+        'data-dsh-state="idle"',
+        'data-dsh-state="listening"',
+        'data-dsh-state="thinking"',
+        'data-dsh-state="speaking"',
+        'data-dsh-state="error"',
+        "setDshPreviewFallback(true)",
+    ):
+        assert token in html, f"Missing dsh-pet preview token: {token}"
+
+    # 6) Step 5: configurable background UI shared by both desktops
+    for token in (
+        'id="pbBgPanel"',
+        'id="pbBgType"',
+        'id="pbBgColor"',
+        'id="pbBgColorPicker"',
+        'id="pbBgGradient"',
+        'id="pbBgGradientPreset"',
+        'id="pbBgImageUrl"',
+        "applyBackgroundPreview()",
+    ):
+        assert token in html, f"Missing desktop background UI token: {token}"
+
+
+def test_backend_type_and_desktop_background_persistence_and_validation(tmp_path: Path) -> None:
+    """Verify Requirements 1 & 6: backend_type and desktop_bg_* persist safely and reach /api/orb + widgets."""
+    from lx04_onebot.config import ConfigError
+    from lx04_onebot.phonebox import build_custom_html_dsh_pet_widget_snippet, build_custom_html_caption_widget_snippet
+
+    cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
+    local_cfg = tmp_path / "config.local.toml"
+    save_config_toml(cfg, local_cfg)
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=local_cfg,
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+    )
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        # Save user-facing backend_type="grok_bot" + token + gradient desktop background
+        st, updated = _http_req(
+            f"{base}/api/settings",
+            method="POST",
+            payload={
+                "connection": {
+                    "backend_type": "grok_bot",
+                    "reverse_ws_url": "ws://192.168.1.50:6199/ws",
+                    "access_token": "tok-local-only",
+                },
+                "phonebox": {
+                    "desktop_bg_type": "gradient",
+                    "desktop_bg_color": "#070b14",
+                    "desktop_bg_gradient": "linear-gradient(135deg, #06131a 0%, #0d2b36 52%, #071418 100%)",
+                    "desktop_bg_image_url": "",
+                },
+            },
+        )
+        assert st == 200
+        assert updated["settings"]["connection"]["backend_type"] == "grok_bot"
+        assert updated["settings"]["connection"]["mode"] == "reverse_ws"
+        assert updated["settings"]["connection"]["has_access_token"] is True
+        assert updated["phonebox"]["desktop_bg_type"] == "gradient"
+        assert updated["phonebox"]["desktop_bg_color"] == "#070b14"
+
+        # Secret never leaks into config.local.toml
+        saved_toml = local_cfg.read_text(encoding="utf-8")
+        assert 'backend_type = "grok_bot"' in saved_toml
+        assert 'desktop_bg_type = "gradient"' in saved_toml
+        assert "tok-local-only" not in saved_toml
+
+        # /api/orb and push payload expose background fields
+        st_orb, snap = _http_req(f"{base}/api/orb")
+        assert st_orb == 200
+        assert snap["onebot_backend_type"] == "grok_bot"
+        assert snap["phonebox"]["desktop_bg_type"] == "gradient"
+        assert "linear-gradient(135deg, #06131a" in snap["phonebox"]["desktop_bg_gradient"]
+        push_payload = build_orb_push_payload(snap)
+        assert push_payload["phonebox"]["desktop_bg_type"] == "gradient"
+
+        # Custom HTML snippets for BOTH aora-bot and dsh-pet embed initial background config
+        bg_cfg = snap["phonebox"]
+        orb_snip = build_custom_html_orb_snippet(base, background_config=bg_cfg)
+        pet_snip = build_custom_html_dsh_pet_widget_snippet(base, background_config=bg_cfg)
+        cap_snip = build_custom_html_caption_widget_snippet(base, background_config=bg_cfg)
+        assert "#06131a" in orb_snip
+        assert "#06131a" in pet_snip
+        assert "#06131a" in cap_snip
+
+        # Unsafe background values are rejected cleanly
+        with pytest.raises(ConfigError):
+            runtime.update_phonebox_config({"desktop_bg_color": "red; background:url(x)"})
+        with pytest.raises(ConfigError):
+            runtime.update_phonebox_config({"desktop_bg_gradient": "url(javascript:alert(1))"})
+        with pytest.raises(ConfigError):
+            runtime.update_phonebox_config({"desktop_bg_image_url": "javascript:alert(1)"})
+
+        # Legacy config without backend_type / desktop_bg_* loads with safe defaults
+        legacy_toml = tmp_path / "legacy.toml"
+        legacy_toml.write_text(
+            '[device]\nexpected_model = "LX04"\n[onebot]\nmode = "local_echo_ws"\n[phonebox]\norb_page_id = "laoai-orb"\n',
+            encoding="utf-8",
+        )
+        legacy_cfg = load_config(legacy_toml)
+        assert legacy_cfg.onebot.backend_type == ""
+        assert legacy_cfg.phonebox.desktop_bg_type == "solid"
+        assert legacy_cfg.phonebox.desktop_bg_color == "#000000"
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+
+
+def test_desktop_session_shell_unified_click_stop_state_mapping_and_bg_in_node() -> None:
+    """Verify Requirements 4, 5, 6, 7 across desktop-session-shell.js + phonebox-orb.html + phonebox-dsh-pet.html."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    shell_js = (STATIC_DIR / "desktop-session-shell.js").read_text(encoding="utf-8")
+    # Android 8.1 WebView ES5 syntax check
+    stripped = re.sub(r"/\*.*?\*/", "", shell_js, flags=re.S)
+    stripped = re.sub(r"(^|[^:])//.*?$", r"\1", stripped, flags=re.M)
+    stripped = re.sub(r'"(?:\\.|[^"\\])*"', '""', stripped)
+    stripped = re.sub(r"'(?:\\.|[^'\\])*'", "''", stripped)
+    assert "?." not in stripped
+    assert "??" not in stripped
+    assert "replaceAll(" not in stripped
+
+    orb_html = (STATIC_DIR / "phonebox-orb.html").read_text(encoding="utf-8")
+    pet_html = (STATIC_DIR / "phonebox-dsh-pet.html").read_text(encoding="utf-8")
+    orb_script = re.search(r"<script>(.*)</script>", orb_html, re.S)
+    pet_script = re.search(r"<script>(.*)</script>", pet_html, re.S)
+    assert orb_script is not None and pet_script is not None
+
+    node_test = r"""
+const fs = require('fs');
+const vm = require('vm');
+const args = process.argv.slice(process.argv[1] === '-' ? 2 : 1);
+const shellCode = fs.readFileSync(args[0], 'utf8');
+const orbCode = fs.readFileSync(args[1], 'utf8');
+const petCode = fs.readFileSync(args[2], 'utf8');
+
+function extractInlineScript(html) {
+  const m = html.match(/<script>([\s\S]*?)<\/script>/);
+  if (!m) throw new Error('inline script not found');
+  return m[1];
+}
+
+function makeSandbox() {
+  const els = {};
+  const fetches = [];
+  const gotoCalls = [];
+  let now = 10000;
+  function makeClassList(el) {
+    const set = new Set();
+    return {
+      add(...cs) { cs.forEach((c) => set.add(c)); el.className = Array.from(set).join(' '); },
+      remove(...cs) { cs.forEach((c) => set.delete(c)); el.className = Array.from(set).join(' '); },
+      toggle(c, force) {
+        const on = force === undefined ? !set.has(c) : !!force;
+        if (on) set.add(c); else set.delete(c);
+        el.className = Array.from(set).join(' ');
+      },
+      contains(c) { return set.has(c); }
+    };
+  }
+  function makeEl(id) {
+    const listeners = {};
+    const el = {
+      id, className: '', textContent: '', style: {}, attrs: {}, children: [],
+      scrollTop: 0, scrollHeight: 80, clientHeight: 40, offsetWidth: 100,
+      readyState: 4, paused: false, ended: false, muted: true, volume: 0,
+      bounced: 0, bursted: 0, spun: 0,
+      bounce() { this.bounced++; },
+      burst() { this.bursted++; },
+      spin() { this.spun++; },
+      play() { return Promise.resolve(); },
+      pause() {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+      getAttribute(k) { return this.attrs[k]; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      removeEventListener(ev, fn) { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); },
+      dispatch(ev, arg) { (listeners[ev] || []).forEach((fn) => fn(arg || {})); },
+      querySelectorAll() { return this.children; }
+    };
+    el.classList = makeClassList(el);
+    return el;
+  }
+  const ids = [
+    'pbStage','pbStatusText','pbOrbShell','pbStopBtn','pbWave','pbWaveMirror',
+    'pbMouth','pbUserLine','pbThinkLabel','pbThinkElapsed','pbThinkBar','pbThinkScroll',
+    'pbThinkText','pbAiScroll','pbAiLine','pbHomeBtn','pbOrb','pbAoraEl',
+    'petPage','petStage','petActor','petVideo','petVideoB','petStatusText',
+    'cstate','celapsed','cwave','cq','ctlabel','ctelapsed','ctbar','ctscroll',
+    'cabox','ca','chome','cstop'
+  ];
+  ids.forEach((id) => { els[id] = makeEl(id); });
+  for (let i = 0; i < 5; i++) {
+    els.pbWave.children.push(makeEl('pl' + i));
+    els.pbWaveMirror.children.push(makeEl('pr' + i));
+    els.cwave.children.push(makeEl('cw' + i));
+  }
+  const sandbox = {
+    console,
+    Date: { now: () => now },
+    Math, Number, String, Boolean, Array, Object, RegExp, JSON, Promise, encodeURIComponent, decodeURIComponent,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    requestAnimationFrame: () => 1,
+    fetch: (url, opts) => {
+      fetches.push({ url, opts });
+      if (String(url).includes('/api/orb/stop')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, orb: { orb_state: 'idle', state_seq: 99, tts_active: false, keep_orb: false } }) });
+      }
+      return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
+    },
+    document: {
+      getElementById: (id) => els[id] || null,
+      head: { appendChild: (s) => { if (s.onload) s.onload(); } },
+      createElement: () => ({ noModule: true })
+    },
+    window: {
+      innerHeight: 480,
+      location: { search: '' },
+      addEventListener: () => {},
+      phonebox: { goto: (p) => gotoCalls.push(p), on: () => {} },
+      customElements: { define: () => {}, get: () => undefined, whenDefined: () => Promise.resolve() }
+    },
+    advanceNow(ms) { now += ms; }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window.window = sandbox.window;
+  vm.createContext(sandbox);
+  vm.runInContext(shellCode, sandbox);
+  return { sandbox, els, fetches, gotoCalls };
+}
+
+// 1) Test aora-bot page with shared shell
+const orbCtx = makeSandbox();
+vm.runInContext(extractInlineScript(orbCode), orbCtx.sandbox);
+const orbApi = orbCtx.sandbox.window.Lx04PhoneBoxOrb;
+const shellOrb = orbCtx.sandbox.window.Lx04DesktopShell;
+if (orbApi.pluginId !== 'aora-bot') throw new Error('expected aora-bot pluginId');
+
+// Extensible state mapping + stage variants + unknown state degradation
+if (shellOrb.resolvePluginState('aora-bot', 'thinking', 'synthesizing').value.st !== 'composing') {
+  throw new Error('thinking:synthesizing should map to composing');
+}
+if (shellOrb.resolvePluginState('aora-bot', 'searching', '').value.st !== 'searching') {
+  throw new Error('extended searching state should map');
+}
+const unkAora = shellOrb.resolvePluginState('aora-bot', 'totally_unknown', '');
+if (!unkAora.degraded || unkAora.value.st !== 'idle') throw new Error('unknown state should degrade to idle');
+
+// Single tap on idle aora-bot pokes (NEVER calls goHome!)
+orbApi.applySnapshot({
+  orb_state: 'idle',
+  state_seq: 1,
+  phonebox: { desktop_bg_type: 'gradient', desktop_bg_gradient: 'linear-gradient(135deg, #06131a 0%, #0d2b36 100%)' }
+});
+if (!orbCtx.els.pbStage.style.background.includes('#06131a')) throw new Error('aora background not applied');
+orbCtx.els.pbOrb.dispatch('click');
+if (orbApi.getStatus().pokeCount !== 1) throw new Error('single tap should poke aora-bot');
+if (orbCtx.gotoCalls.length !== 0) throw new Error('single tap on orb MUST NOT call goHome');
+
+// Standby button returns home
+orbCtx.els.pbHomeBtn.dispatch('click');
+if (orbCtx.gotoCalls.length !== 1) throw new Error('home button must call goHome');
+
+// During thinking: Stop button visible; double-tap invokes POST /api/orb/stop
+orbApi.applySnapshot({ orb_state: 'thinking', thinking_stage: 'synthesizing', state_seq: 2 });
+if (orbCtx.els.pbAoraEl.attrs.state !== 'composing') throw new Error('synthesizing should set aora state=composing');
+if (!orbCtx.els.pbStopBtn.classList.contains('is-visible')) throw new Error('stop btn should be visible in thinking');
+orbCtx.els.pbOrb.dispatch('click');
+orbCtx.sandbox.advanceNow(100);
+orbCtx.els.pbOrb.dispatch('click');
+if (!orbCtx.fetches.some((f) => f.url.includes('/api/orb/stop'))) throw new Error('double tap in thinking must POST /api/orb/stop');
+
+// 2) Test dsh-pet page with shared shell
+const petCtx = makeSandbox();
+vm.runInContext(extractInlineScript(petCode), petCtx.sandbox);
+const petApi = petCtx.sandbox.window.Lx04StandalonePet;
+const shellPet = petCtx.sandbox.window.Lx04DesktopShell;
+if (petApi.pluginId !== 'dsh-pet') throw new Error('expected dsh-pet pluginId');
+if (shellPet.resolvePluginState('dsh-pet', 'searching', '').value.clip !== '工作状态-思考冒泡.webm') {
+  throw new Error('dsh-pet should gracefully degrade searching to thinking clip');
+}
+const unkPet = shellPet.resolvePluginState('dsh-pet', 'totally_unknown', '');
+if (!unkPet.degraded || unkPet.value.clip !== '待机呼吸休闲.webm') throw new Error('dsh-pet unknown should degrade to idle clip');
+
+petApi.applySnap({
+  orb_state: 'idle',
+  state_seq: 1,
+  phonebox: { desktop_bg_type: 'solid', desktop_bg_color: '#141022' }
+});
+if (petCtx.els.petPage.style.background !== '#141022') throw new Error('dsh-pet background not applied');
+petCtx.els.petStage.dispatch('click');
+if (petApi.getStatus().pokeCount !== 1) throw new Error('single tap should poke dsh-pet');
+if (petCtx.gotoCalls.length !== 0) throw new Error('single tap on dsh-pet must not call goHome');
+
+// During speaking: stop button visible & click calls POST /api/orb/stop
+petApi.applySnap({ orb_state: 'speaking', tts_active: true, state_seq: 2 });
+if (!petCtx.els.cstop.classList.contains('is-visible')) throw new Error('dsh-pet stop btn must be visible while speaking');
+petCtx.els.cstop.dispatch('click');
+if (!petCtx.fetches.some((f) => f.url.includes('/api/orb/stop'))) throw new Error('dsh-pet stop btn must POST /api/orb/stop');
+
+console.log('UNIFIED_DESKTOP_SHELL_OK');
+"""
+    proc = subprocess.run(
+        [
+            node,
+            "-",
+            str(STATIC_DIR / "desktop-session-shell.js"),
+            str(STATIC_DIR / "phonebox-orb.html"),
+            str(STATIC_DIR / "phonebox-dsh-pet.html"),
+        ],
+        input=node_test,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=15,
+    )
+    assert "UNIFIED_DESKTOP_SHELL_OK" in proc.stdout
+

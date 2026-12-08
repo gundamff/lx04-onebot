@@ -317,6 +317,8 @@ public class MainActivity extends Activity {
         }
         if (ACTION_PLAY_TTS.equals(action) || (externalTtsUrl != null && !externalTtsUrl.trim().isEmpty())) {
             cancelPendingAutoStandby();
+            // Kick off unmute immediately; WakeSpeechHelper.onPrepared also awaits
+            // LocalAudioGate.ensureUnmutedForPlayback() + pre-start settle before player.start().
             LocalAudioGate.get().restoreAsync("play_tts_unmute");
             
             notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);

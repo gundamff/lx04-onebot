@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,6 +84,26 @@ REALTIME_PROVIDER_LOCAL_SECRET_KEYS: dict[str, tuple[str, ...]] = {
     "doubao_seeduplex": ("doubao_seeduplex_api_key", "volcengine_api_key"),
 }
 SUPPORTED_ONEBOT_MODES = ("mock", "local_echo_ws", "reverse_ws", "forward_ws")
+SUPPORTED_ONEBOT_BACKEND_TYPES = (
+    "",
+    "astrbot",
+    "dsh",
+    "grok_bot",
+    "hermes",
+    "local_echo",
+    "offline_mock",
+    "custom",
+)
+SUPPORTED_DESKTOP_BG_TYPES = ("solid", "gradient", "image")
+DEFAULT_DESKTOP_BG_COLOR = "#000000"
+DEFAULT_DESKTOP_BG_GRADIENT = "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)"
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_SAFE_GRADIENT_RE = re.compile(
+    r"^(?:linear|radial)-gradient\(\s*[0-9a-zA-Z#%,.\s\-+]+\)$"
+)
+_SAFE_BG_IMAGE_URL_RE = re.compile(
+    r"^(?:https?://[^\s\"'()<>\\;]+|/static/[^\s\"'()<>\\;]+)$"
+)
 SUPPORTED_TTS_AUDIO_SOURCES = ("device_local", "host_push")
 SUPPORTED_TTS_PROVIDERS = (
     "auto",
@@ -257,6 +278,7 @@ class PipelineConfig:
 @dataclass(frozen=True)
 class OneBotConfig:
     mode: str = "mock"
+    backend_type: str = ""
     host: str = "127.0.0.1"
     port: int = 6199
     reverse_ws_url: str = "ws://127.0.0.1:6199/ws"
@@ -275,6 +297,21 @@ class OneBotConfig:
     def resolve_access_token(self, secrets_file: Path | None = None) -> str | None:
         """Read optional access token from environment variable or local secret file only."""
         return resolve_secret(self.access_token_env, "onebot_access_token", secrets_file=secrets_file)
+
+
+def infer_onebot_backend_type(onebot: OneBotConfig) -> str:
+    """Resolve user-facing backend preset from explicit backend_type or legacy onebot.mode."""
+    explicit = (onebot.backend_type or "").strip().lower()
+    if explicit and explicit in SUPPORTED_ONEBOT_BACKEND_TYPES:
+        return explicit
+    mode = (onebot.mode or "").strip().lower()
+    if mode == "local_echo_ws":
+        return "local_echo"
+    if mode == "mock":
+        return "offline_mock"
+    if mode == "forward_ws":
+        return "custom"
+    return "astrbot"
 
 
 @dataclass(frozen=True)
@@ -395,6 +432,11 @@ class PhoneBoxConfig:
     dsh_pet_upstream_url: str = ""
     dsh_pet_pet_id: str = "main"
     dsh_pet_sync_work_status: bool = False
+    # Configurable desktop background shared by both aora-bot and dsh-pet desktop pages.
+    desktop_bg_type: str = "solid"
+    desktop_bg_color: str = DEFAULT_DESKTOP_BG_COLOR
+    desktop_bg_gradient: str = DEFAULT_DESKTOP_BG_GRADIENT
+    desktop_bg_image_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -503,6 +545,9 @@ def validate_config(cfg: AppConfig) -> None:
     if cfg.onebot.mode not in SUPPORTED_ONEBOT_MODES:
         raise ConfigError(f"Unknown onebot.mode: {cfg.onebot.mode!r}")
 
+    if cfg.onebot.backend_type not in SUPPORTED_ONEBOT_BACKEND_TYPES:
+        raise ConfigError(f"Unknown onebot.backend_type: {cfg.onebot.backend_type!r}")
+
     if not (1 <= cfg.onebot.port <= 65535) or not (1 <= cfg.onebot.forward_ws_port <= 65535):
         raise ConfigError("OneBot port numbers must be in range 1..65535.")
 
@@ -556,6 +601,26 @@ def validate_config(cfg: AppConfig) -> None:
             raise ConfigError(
                 "phonebox.dsh_pet_upstream_url must start with 'http://' or 'https://'."
             )
+
+    if cfg.phonebox.desktop_bg_type not in SUPPORTED_DESKTOP_BG_TYPES:
+        raise ConfigError(f"Unknown phonebox.desktop_bg_type: {cfg.phonebox.desktop_bg_type!r}")
+
+    if not _HEX_COLOR_RE.match(cfg.phonebox.desktop_bg_color):
+        raise ConfigError(
+            f"phonebox.desktop_bg_color must be a hex color like '#000000', got {cfg.phonebox.desktop_bg_color!r}"
+        )
+
+    if cfg.phonebox.desktop_bg_gradient and not _SAFE_GRADIENT_RE.match(cfg.phonebox.desktop_bg_gradient):
+        raise ConfigError(
+            "phonebox.desktop_bg_gradient must be a safe CSS linear-gradient(...) or radial-gradient(...)."
+        )
+
+    if cfg.phonebox.desktop_bg_image_url and not _SAFE_BG_IMAGE_URL_RE.match(
+        cfg.phonebox.desktop_bg_image_url
+    ):
+        raise ConfigError(
+            "phonebox.desktop_bg_image_url must be empty, '/static/...', or a valid http(s):// URL."
+        )
 
     if cfg.daily_management_bridge.mode not in {"stub"}:
         raise ConfigError(
@@ -635,6 +700,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
     ob_raw = _as_dict(raw, "onebot")
     onebot = OneBotConfig(
         mode=str(ob_raw.get("mode", OneBotConfig.mode)),
+        backend_type=str(ob_raw.get("backend_type", OneBotConfig.backend_type)).strip().lower(),
         host=str(ob_raw.get("host", OneBotConfig.host)),
         port=int(ob_raw.get("port", OneBotConfig.port)),
         reverse_ws_url=str(ob_raw.get("reverse_ws_url", OneBotConfig.reverse_ws_url)),
@@ -779,6 +845,21 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         dsh_pet_sync_work_status=bool(
             pb_raw.get("dsh_pet_sync_work_status", PhoneBoxConfig.dsh_pet_sync_work_status)
         ),
+        desktop_bg_type=str(
+            pb_raw.get("desktop_bg_type", PhoneBoxConfig.desktop_bg_type)
+        ).strip().lower()
+        or PhoneBoxConfig.desktop_bg_type,
+        desktop_bg_color=str(
+            pb_raw.get("desktop_bg_color", PhoneBoxConfig.desktop_bg_color)
+        ).strip()
+        or PhoneBoxConfig.desktop_bg_color,
+        desktop_bg_gradient=str(
+            pb_raw.get("desktop_bg_gradient", PhoneBoxConfig.desktop_bg_gradient)
+        ).strip()
+        or PhoneBoxConfig.desktop_bg_gradient,
+        desktop_bg_image_url=str(
+            pb_raw.get("desktop_bg_image_url", PhoneBoxConfig.desktop_bg_image_url)
+        ).strip(),
     )
 
     br_raw = _as_dict(raw, "daily_management_bridge")
@@ -892,6 +973,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         "",
         "[onebot]",
         f"mode = {_toml_val(cfg.onebot.mode)}",
+        f"backend_type = {_toml_val(cfg.onebot.backend_type)}",
         f"host = {_toml_val(cfg.onebot.host)}",
         f"port = {_toml_val(cfg.onebot.port)}",
         f"reverse_ws_url = {_toml_val(cfg.onebot.reverse_ws_url)}",
@@ -986,6 +1068,10 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"dsh_pet_upstream_url = {_toml_val(cfg.phonebox.dsh_pet_upstream_url)}",
         f"dsh_pet_pet_id = {_toml_val(cfg.phonebox.dsh_pet_pet_id)}",
         f"dsh_pet_sync_work_status = {_toml_val(cfg.phonebox.dsh_pet_sync_work_status)}",
+        f"desktop_bg_type = {_toml_val(cfg.phonebox.desktop_bg_type)}",
+        f"desktop_bg_color = {_toml_val(cfg.phonebox.desktop_bg_color)}",
+        f"desktop_bg_gradient = {_toml_val(cfg.phonebox.desktop_bg_gradient)}",
+        f"desktop_bg_image_url = {_toml_val(cfg.phonebox.desktop_bg_image_url)}",
         "",
         "[daily_management_bridge]",
         f"enabled = {_toml_val(cfg.daily_management_bridge.enabled)}",
@@ -1049,6 +1135,7 @@ def config_to_basic_settings_dict(
         },
         "connection": {
             "mode": cfg.onebot.mode,
+            "backend_type": infer_onebot_backend_type(cfg.onebot),
             "host": cfg.onebot.host,
             "port": cfg.onebot.port,
             "reverse_ws_url": cfg.onebot.reverse_ws_url,

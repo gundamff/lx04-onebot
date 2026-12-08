@@ -86,6 +86,9 @@ asr_dedup_window_seconds = 3.0
 allow_barge_in_on_new_wake = true
 
 [onebot]
+# 助手后端类型（面向用户的预设选项；默认留空时按 mode 自动推导）：
+# "astrbot" | "dsh" | "grok_bot" | "hermes" | "local_echo" | "offline_mock" | "custom"
+backend_type = "local_echo"
 # OneBot 连接模式：
 # - "mock"          : 进程内本地 Mock 回复，无 AstrBot 也可离线验证
 # - "local_echo_ws" : 本机真实 RFC 6455 OneBot v11 WebSocket 回声测试（自动拉起本机测试端验证完整协议帧）
@@ -247,6 +250,12 @@ dsh_pet_bridge_enabled = false
 dsh_pet_upstream_url = ""
 dsh_pet_pet_id = "main"
 dsh_pet_sync_work_status = false
+# 桌面背景配置（aora-bot 与 dsh-pet 共用）：
+# desktop_bg_type: "solid"（纯色）| "gradient"（轻量渐变）| "image"（局域网或静态图片 URL）
+desktop_bg_type = "solid"
+desktop_bg_color = "#000000"
+desktop_bg_gradient = "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)"
+desktop_bg_image_url = ""
 
 # ---------------------------------------------------------------------------
 # 插件连接项（不属于基础设置页）：请复制对应 example 为 *.local.toml（已被 gitignore）

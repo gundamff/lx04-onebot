@@ -41,6 +41,7 @@ from lx04_onebot.config import (
 )
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts.factory import create_tts_provider
+from lx04_onebot.tts.segmented import ensure_wav_leading_silence
 from lx04_onebot.tts.wav_fallback import synthesize_fallback_wav
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 EARLY_FILLER_FILENAME_PREFIX = "early_filler_"
 DEFAULT_FILLER_PHRASES: tuple[str, ...] = DEFAULT_EARLY_FEEDBACK_PHRASES
 MAX_FILLER_DURATION_MS = 2200
+DEFAULT_FILLER_LEADING_SILENCE_MS = 100
 _FILLER_URL_TOKEN_RE = re.compile(r"(?:^|[/=])early_filler_[A-Za-z0-9_-]+\.(?:wav|mp3)(?:$|[?\s&])", re.I)
 
 
@@ -262,6 +264,7 @@ class FillerAudioCache:
                                 produced.unlink()
                             except OSError:
                                 pass
+                        ensure_wav_leading_silence(target_path, min_lead_ms=DEFAULT_FILLER_LEADING_SILENCE_MS)
                         return target_path, res.provider or prov_name
                 if produced.is_file() and produced.resolve() != target_path.resolve():
                     try:

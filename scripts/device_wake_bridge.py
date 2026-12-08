@@ -93,6 +93,7 @@ TTS_HANGUP_FALLBACK_MIN_SECONDS = 18.0
 TTS_HANGUP_FALLBACK_BUFFER_SECONDS = 8.0
 TTS_HANGUP_FALLBACK_MAX_SECONDS = 600.0
 UNMUTE_SETTLE_SECONDS = float(os.environ.get("LX04_UNMUTE_SETTLE_SEC", "0.18"))
+FILLER_STOP_SETTLE_SECONDS = float(os.environ.get("LX04_FILLER_STOP_SETTLE_SEC", "0.12"))
 CHAT_WAIT_TIMEOUT_SECONDS = 95.0
 CHAT_THINKING_HEARTBEAT_SECONDS = float(os.environ.get("LX04_THINKING_HEARTBEAT_SEC", "8.0"))
 CHAT_PHONEBOX_KEEPALIVE_INTERVAL_SECONDS = float(os.environ.get("LX04_PHONEBOX_KEEPALIVE_SEC", "24.0"))
@@ -538,6 +539,61 @@ def _cancel_early_filler(
         if reason:
             log(f"early filler stopped ({reason})")
     return stopped
+
+
+def stop_active_turn_on_bridge(
+    *,
+    reason: str = "user_stop",
+    use_adb: bool = True,
+    api_base: str | None = None,
+    reset_orb_idle: bool = False,
+) -> dict[str, Any]:
+    """Cancel active early filler, stop device TTS playback, and cleanly end the active bridge turn."""
+    global _in_call, _device_speech_active, _filler_speech_active, _turn_complete, _query_in_flight_text
+    _cancel_hangup_timer()
+    _cancel_wake_ack_mute_timer()
+    _cancel_no_asr_timer()
+    _cancel_post_tts_unmute_timer()
+    filler_stopped = _cancel_early_filler(reason=reason)
+    with _lock:
+        was_speaking = bool(_device_speech_active)
+        was_in_call = bool(_in_call)
+        _device_speech_active = False
+        _filler_speech_active = False
+        _in_call = False
+        _turn_complete = True
+        _query_in_flight_text = ""
+    if use_adb:
+        try:
+            _stop_tts_via_service()
+        except Exception as exc:
+            log(f"stop_active_turn_on_bridge stop_tts failed: {exc}")
+        if not is_official_alarm_active():
+            try:
+                _release_mute_guard(reason, force=True)
+            except Exception as exc:
+                log(f"stop_active_turn_on_bridge release_mute_guard failed: {exc}")
+            try:
+                _device_local_restore(reason)
+            except Exception as exc:
+                log(f"stop_active_turn_on_bridge local_restore failed: {exc}")
+            try:
+                _allow_mico_play_audio(reason)
+            except Exception as exc:
+                log(f"stop_active_turn_on_bridge allow_mico failed: {exc}")
+    if reset_orb_idle:
+        set_orb("idle", "", api_base=api_base, tts_done=True, keep_orb=False)
+    log(
+        f"bridge turn stopped ({reason}, filler_stopped={filler_stopped}, "
+        f"was_speaking={was_speaking}, was_in_call={was_in_call})"
+    )
+    return {
+        "ok": True,
+        "reason": reason,
+        "filler_stopped": filler_stopped,
+        "was_speaking": was_speaking,
+        "was_in_call": was_in_call,
+    }
 
 
 def reset_early_feedback_state() -> None:
@@ -3040,6 +3096,14 @@ def handle_query(
         audio_url = str(res.get("audio_url") or "").strip()
         audio_duration_ms = int(res.get("audio_duration_ms") or 0)
         turn_complete = bool(res.get("turn_complete", True))
+        if res.get("cancelled") or str(res.get("reply_source") or "") == "user_stopped":
+            stop_active_turn_on_bridge(
+                reason=str(res.get("reply_source") or "user_stopped"),
+                use_adb=use_adb,
+                api_base=api_base,
+                reset_orb_idle=False,
+            )
+            return res
         if res.get("handled") is False and res.get("error") and not audio_url:
             raise RuntimeError(str(res.get("error")))
         with _lock:
@@ -3059,11 +3123,14 @@ def handle_query(
 
         if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and audio_url:
             # Cancel/stop any pending or playing early filler strictly BEFORE formal TTS starts.
-            _cancel_early_filler(
+            filler_stopped = _cancel_early_filler(
                 turn_gen=ef_turn.generation,
                 for_formal=True,
                 reason="formal_tts_ready",
             )
+            if filler_stopped and use_adb and FILLER_STOP_SETTLE_SECONDS > 0:
+                # Let ACTION_STOP_TTS finish releasing MediaPlayer / audio focus before formal TTS starts.
+                time.sleep(FILLER_STOP_SETTLE_SECONDS)
             fallback_sec = _compute_tts_hangup_fallback_seconds(audio_duration_ms)
             wait_ceiling = (
                 fallback_sec

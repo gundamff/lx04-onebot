@@ -28,6 +28,7 @@ from lx04_onebot.phonebox.client import (
     DEFAULT_ORB_IDLE_RETURN_SECONDS,
     _MD_TO_PLAIN_JS,
     _clean_base_url,
+    _normalize_desktop_background,
 )
 from lx04_onebot.text import markdown_to_speaker_plain
 
@@ -718,6 +719,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     *,
     pet_id: str = DEFAULT_DSH_PET_ID,
     home_page: str = "home",
+    background_config: dict[str, Any] | None = None,
 ) -> str:
     """Build a self-hosted resizable PhoneBox Custom HTML desktop-pet widget served from :8875.
 
@@ -737,6 +739,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     assets_prefix_js = json.dumps(DSH_PET_ASSETS_STATIC_PREFIX)
     state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
     click_clips_js = json.dumps(list(SELF_HOSTED_CLICK_CLIPS), ensure_ascii=False)
+    bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation; }}
@@ -745,6 +748,7 @@ def build_custom_html_dsh_pet_widget_snippet(
   .pet-wrap.st-thinking {{ background: radial-gradient(circle at 50% 50%, rgba(167,139,250,.22) 0%, #000 70%); }}
   .pet-wrap.st-speaking {{ background: radial-gradient(circle at 50% 50%, rgba(56,189,248,.22) 0%, #000 70%); }}
   .pet-wrap.st-error {{ background: radial-gradient(circle at 50% 50%, rgba(251,113,133,.22) 0%, #000 70%); }}
+  .pet-wrap.has-custom-bg .pet-video, .pet-wrap.has-custom-bg .pet-shield {{ background: transparent; }}
   .pet-stage {{ position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden; }}
   .pet-actor {{ position: relative; width: min(90%, 380px); height: min(94%, 360px); display: flex; align-items: center; justify-content: center; transform-origin: 50% 82%; will-change: transform; overflow: hidden; }}
   .pet-actor.is-squashing {{ animation: petSquash .36s cubic-bezier(.22,1,.36,1); }}
@@ -810,6 +814,9 @@ def build_custom_html_dsh_pet_widget_snippet(
   var STATE_CLIPS = {state_clips_js};
   var CLICK_CLIPS = {click_clips_js};
   var STATE_LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
+  var bgCfg = {bg_init_js};
+  var hasCustomBg = false;
+  var ttsActive = false;
 
   var wrap = document.getElementById("petWrap");
   var stage = document.getElementById("petStage");
@@ -1108,23 +1115,69 @@ def build_custom_html_dsh_pet_widget_snippet(
     }});
   }});
 
+  function syncWrapClasses() {{
+    if (!wrap) return;
+    var fb = wrap.classList.contains("is-fallback");
+    wrap.className = "pet-wrap st-" + curOrbState + (fb ? " is-fallback" : "") + (hasCustomBg ? " has-custom-bg" : "");
+    wrap.setAttribute("data-orb-state", curOrbState);
+  }}
+
+  function applyBackground(pb) {{
+    if (!wrap || !pb || typeof pb !== "object") return;
+    var t = String(pb.desktop_bg_type || bgCfg.desktop_bg_type || "solid").toLowerCase();
+    var c = String(pb.desktop_bg_color || bgCfg.desktop_bg_color || "#000000");
+    var g = String(pb.desktop_bg_gradient || bgCfg.desktop_bg_gradient || "");
+    var img = String(pb.desktop_bg_image_url != null ? pb.desktop_bg_image_url : (bgCfg.desktop_bg_image_url || ""));
+    bgCfg = {{ desktop_bg_type: t, desktop_bg_color: c, desktop_bg_gradient: g, desktop_bg_image_url: img }};
+    if (t === "gradient" && g) {{
+      wrap.style.background = g;
+      hasCustomBg = true;
+    }} else if (t === "image" && img) {{
+      var u = img.indexOf("/static/") === 0 ? (BASE + img) : img;
+      wrap.style.background = c + ' url("' + u + '") center center / cover no-repeat';
+      hasCustomBg = true;
+    }} else if (c.toLowerCase() !== "#000000" && c.toLowerCase() !== "#000") {{
+      wrap.style.background = c;
+      hasCustomBg = true;
+    }} else {{
+      wrap.style.background = "";
+      hasCustomBg = false;
+    }}
+    syncWrapClasses();
+  }}
+
+  function isProcessing() {{
+    return curOrbState === "listening" || curOrbState === "thinking" || curOrbState === "speaking" || !!ttsActive;
+  }}
+
+  function stopTurn(reason) {{
+    return fetch(BASE + "/api/orb/stop", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ reason: reason || "double_tap", push_phonebox: true, stop_speaker: true }})
+    }}).then(function (r) {{ return r && r.ok ? r.json() : null; }}).then(function (d) {{
+      if (d && d.orb) applyOrbSnap(d.orb);
+      return d;
+    }}).catch(function () {{ return null; }});
+  }}
+
   function applyOrbSnap(s) {{
     if (!s || typeof s !== "object") return;
     var seq = Number(s.state_seq) || 0;
     if (seq > 0 && lastSeq > 0 && seq < lastSeq && (lastSeq - seq) < 50) return;
     if (seq > 0) lastSeq = seq;
-    if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+    if (s.phonebox && typeof s.phonebox === "object") {{
+      if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+      applyBackground(s.phonebox);
+    }}
 
     var st = String(s.orb_state || "idle").toLowerCase();
     var tg = String(s.thinking_stage || "").toLowerCase();
     curOrbState = st;
     curThinkStage = tg;
+    ttsActive = !!s.tts_active;
 
-    if (wrap) {{
-      var fb = wrap.classList.contains("is-fallback");
-      wrap.className = "pet-wrap st-" + st + (fb ? " is-fallback" : "");
-      wrap.setAttribute("data-orb-state", st);
-    }}
+    syncWrapClasses();
     if (statusText) {{
       var lbl = STATE_LABELS[st] || st;
       if (st === "thinking" && tg === "synthesizing") lbl = "合成语音…";
@@ -1153,11 +1206,30 @@ def build_custom_html_dsh_pet_widget_snippet(
   }}
 
   if (stage) {{
-    stage.addEventListener("click", handlePoke);
+    var _lastTapAt = 0, _tapTimer = null;
+    stage.addEventListener("click", function () {{
+      var now = Date.now();
+      if (_lastTapAt > 0 && (now - _lastTapAt) <= 320) {{
+        _lastTapAt = 0;
+        clearTimeout(_tapTimer);
+        if (isProcessing()) stopTurn("double_tap");
+        else handlePoke();
+        return;
+      }}
+      _lastTapAt = now;
+      if (isProcessing()) {{
+        clearTimeout(_tapTimer);
+        _tapTimer = setTimeout(function () {{ _lastTapAt = 0; handlePoke(); }}, 320);
+      }} else {{
+        handlePoke();
+      }}
+    }});
     stage.addEventListener("keydown", function (ev) {{
       if (ev.key === "Enter" || ev.key === " ") {{
         ev.preventDefault();
         handlePoke();
+      }} else if (ev.key === "Escape" && isProcessing()) {{
+        stopTurn("escape_key");
       }}
     }});
   }}
@@ -1170,12 +1242,16 @@ def build_custom_html_dsh_pet_widget_snippet(
   }}
 
   window.Lx04DshPetWidget = {{
+    pluginId: "dsh-pet",
     applyOrbSnap: applyOrbSnap,
     pickClipForState: pickClipForState,
     handlePoke: handlePoke,
+    stopTurn: stopTurn,
     stateClips: STATE_CLIPS,
     clickClips: CLICK_CLIPS
   }};
+
+  applyBackground(bgCfg);
 
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applyOrbSnap(p.laoai); }});
@@ -1193,6 +1269,7 @@ def build_custom_html_caption_widget_snippet(
     *,
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
+    background_config: dict[str, Any] | None = None,
 ) -> str:
     """Build a resizable PhoneBox Custom HTML caption + 5-band PCM spectrum + home-return widget.
 
@@ -1208,6 +1285,7 @@ def build_custom_html_caption_widget_snippet(
         if idle_return_seconds > 0
         else DEFAULT_ORB_IDLE_RETURN_SECONDS * 1000
     )
+    bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
@@ -1223,7 +1301,9 @@ def build_custom_html_caption_widget_snippet(
   .cap-wave {{ display: flex; align-items: center; height: 16px; gap: 2.5px; opacity: 0; transition: opacity .15s ease; pointer-events: none; }}
   .cap-wave.is-active {{ opacity: 1; }}
   .cwbar {{ display: block; width: 3.5px; height: 14px; border-radius: 999px; background: linear-gradient(180deg, #38bdf8, #4ade80); transform-origin: center center; transform: scaleY(0.18); }}
-  .cap-home {{ border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.78); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
+  .cap-stop {{ display: none; border: 1px solid rgba(251,113,133,.56); background: rgba(136,19,55,.72); color: #ffe4e6; border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
+  .cap-stop.is-visible {{ display: inline-flex; align-items: center; }}
+  .cap-home {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.66); color: rgba(226,232,240,.86); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
   .cap-q {{ flex: 0 0 auto; max-width: 100%; font-size: 12px; line-height: 1.35; text-align: center; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 56px; margin-bottom: 3px; max-height: 20px; opacity: 1; }}
   .cap-q.collapsed, .cap-q.is-collapsed, .cap-q[hidden] {{ opacity: 0; max-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
   .cap-think {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
@@ -1257,6 +1337,7 @@ def build_custom_html_caption_widget_snippet(
       <div class="cap-wave" id="cwave" data-wave-active="false" aria-hidden="true">
         <span class="cwbar"></span><span class="cwbar"></span><span class="cwbar"></span><span class="cwbar"></span><span class="cwbar"></span>
       </div>
+      <button class="cap-stop" id="cstop" type="button" hidden aria-hidden="true">停止</button>
       <button class="cap-home" id="chome" type="button">待机</button>
     </div>
   </div>
@@ -1275,8 +1356,10 @@ def build_custom_html_caption_widget_snippet(
   var HOME = {home_js};
   var IDLE_MS = {idle_ms};
   var LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
+  var bgCfg = {bg_init_js};
 
   var cw = document.getElementById("cw"), cstate = document.getElementById("cstate"), celapsed = document.getElementById("celapsed");
+  var cstop = document.getElementById("cstop");
   var cwave = document.getElementById("cwave"), bars = cwave ? cwave.querySelectorAll(".cwbar") : [];
   var cq = document.getElementById("cq"), ctlabel = document.getElementById("ctlabel"), ctelapsed = document.getElementById("ctelapsed");
   var ctbar = document.getElementById("ctbar"), ctscroll = document.getElementById("ctscroll");
@@ -1304,7 +1387,32 @@ def build_custom_html_caption_widget_snippet(
       goHome();
     }}, delayMs || Math.min(2500, IDLE_MS));
   }}
+  function applyCapBackground(pb) {{
+    if (!cw || !pb || typeof pb !== "object") return;
+    var t = String(pb.desktop_bg_type || bgCfg.desktop_bg_type || "solid").toLowerCase();
+    var c = String(pb.desktop_bg_color || bgCfg.desktop_bg_color || "#000000");
+    var g = String(pb.desktop_bg_gradient || bgCfg.desktop_bg_gradient || "");
+    bgCfg = {{ desktop_bg_type: t, desktop_bg_color: c, desktop_bg_gradient: g, desktop_bg_image_url: String(pb.desktop_bg_image_url || "") }};
+    if (t === "gradient" && g) cw.style.background = g;
+    else if (t === "image") cw.style.background = "linear-gradient(180deg, rgba(7,11,20,.82) 0%, rgba(7,11,20,.95) 100%)";
+    else cw.style.background = c;
+  }}
+
+  function stopTurn(reason) {{
+    clearTimeout(returnTimer);
+    returnTimer = null;
+    return fetch(BASE + "/api/orb/stop", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ reason: reason || "stop_btn", push_phonebox: true, stop_speaker: true }})
+    }}).then(function (r) {{ return r && r.ok ? r.json() : null; }}).then(function (d) {{
+      if (d && d.orb) applySnap(d.orb);
+      return d;
+    }}).catch(function () {{ return null; }});
+  }}
+
   document.getElementById("chome").addEventListener("click", goHome);
+  if (cstop) cstop.addEventListener("click", function () {{ stopTurn("stop_btn"); }});
   ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {{
     cabox.addEventListener(ev, function () {{ userScrollUntil = Date.now() + 8000; scrollLastTick = 0; }}, {{ passive: true }});
     ctscroll.addEventListener(ev, function () {{ thinkScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
@@ -1441,9 +1549,18 @@ def build_custom_html_caption_widget_snippet(
     lastState = st;
     ttsActive = !!s.tts_active;
     keepOrbActive = !!s.keep_orb;
-    if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+    if (s.phonebox && typeof s.phonebox === "object") {{
+      if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+      applyCapBackground(s.phonebox);
+    }}
     cw.className = "cap-wrap st-" + st;
     cw.setAttribute("data-orb-state", st);
+    if (cstop) {{
+      var showStop = (st === "listening" || st === "thinking" || st === "speaking" || ttsActive);
+      cstop.classList.toggle("is-visible", showStop);
+      if (showStop) cstop.removeAttribute("hidden");
+      else cstop.setAttribute("hidden", "");
+    }}
 
     if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive || keepOrbActive) {{
       clearTimeout(returnTimer);
@@ -1528,7 +1645,8 @@ def build_custom_html_caption_widget_snippet(
     }}
   }}
 
-  window.Lx04CaptionWidget = {{ applySnap: applySnap, goHome: goHome, mdToPlain: mdToPlain }};
+  window.Lx04CaptionWidget = {{ applySnap: applySnap, goHome: goHome, stopTurn: stopTurn, mdToPlain: mdToPlain }};
+  applyCapBackground(bgCfg);
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applySnap(p.laoai); }});
   }}
@@ -1552,6 +1670,7 @@ def build_dsh_pet_page_config(
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
     include_caption_widget: bool = True,
+    background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page with self-hosted desktop-pet + caption/spectrum widgets.
 
@@ -1571,6 +1690,7 @@ def build_dsh_pet_page_config(
         base,
         pet_id=eff_pet_id,
         home_page=home_page,
+        background_config=background_config,
     )
     widgets: list[dict[str, Any]] = [
         {
@@ -1592,6 +1712,7 @@ def build_dsh_pet_page_config(
             base,
             home_page=home_page,
             idle_return_seconds=idle_return_seconds,
+            background_config=background_config,
         )
         widgets.append(
             {
@@ -1630,6 +1751,7 @@ def build_dsh_pet_exportable_pages_bundle(
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
     include_caption_widget: bool = True,
+    background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox import/export bundle for the 12x6 dsh-pet page."""
     return {
@@ -1646,6 +1768,7 @@ def build_dsh_pet_exportable_pages_bundle(
                 idle_return_seconds=idle_return_seconds,
                 use_url_widget=use_url_widget,
                 include_caption_widget=include_caption_widget,
+                background_config=background_config,
             )
         ],
     }

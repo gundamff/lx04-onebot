@@ -174,7 +174,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
             pet_id = (query.get("pet") or [pb.dsh_pet_pet_id])[0].strip() or pb.dsh_pet_pet_id
             home_page = (query.get("home") or [pb.home_page])[0].strip() or pb.home_page
             base_url = rt.resolve_public_base_url(request_host=req_host)
-            snippet = build_custom_html_dsh_pet_widget_snippet(base_url, pet_id=pet_id, home_page=home_page)
+            snippet = build_custom_html_dsh_pet_widget_snippet(
+                base_url,
+                pet_id=pet_id,
+                home_page=home_page,
+                background_config=rt._current_desktop_background_dict(),
+            )
             doc = (
                 "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" />"
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no\" />"
@@ -192,6 +197,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 base_url,
                 home_page=home_page,
                 idle_return_seconds=pb.idle_return_seconds,
+                background_config=rt._current_desktop_background_dict(),
             )
             doc = (
                 "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" />"
@@ -482,6 +488,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 reason = str(body.get("reason", "agent_done") or "agent_done")
                 snap = rt.mark_turn_complete(reason=reason)
                 self._send_json(HTTPStatus.OK, snap)
+                return
+
+            if path in {"/api/orb/stop", "/api/turn/stop"}:
+                reason = str(body.get("reason", "user_stop") or "user_stop")
+                push_pb = bool(body.get("push_phonebox", True))
+                stop_spk = bool(body.get("stop_speaker", True))
+                res = rt.stop_active_turn(
+                    reason=reason,
+                    push_phonebox=push_pb,
+                    stop_speaker=stop_spk,
+                )
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             # Internal host-assist callbacks invoked ONLY by the Speaker APK (:8876/v1/*).

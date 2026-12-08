@@ -1736,6 +1736,8 @@ public final class WakeSpeechHelper {
         }
     }
 
+    private static final long STREAM_ALARM_PRE_START_SETTLE_MS = 100L;
+
     private static void playTtsAudio(
             final int mySession,
             final Context context,
@@ -1806,13 +1808,39 @@ public final class WakeSpeechHelper {
                 mp.setAudioStreamType(AudioManager.STREAM_ALARM);
                 mp.setDataSource(fullUrl);
                 mp.setOnPreparedListener(player -> {
-                    Log.i(TAG, "tts_play start url=" + fullUrl + " stream=ALARM");
-                    try {
-                        player.start();
-                        startTtsSpectrumSync(mySession, player, webView, uiHandler, fullUrl);
-                    } catch (Throwable t) {
-                        Log.e(TAG, "tts_play start failed", t);
-                    }
+                    // Synchronize unmute + brief STREAM_ALARM HAL/DAC wake-up settle off the main
+                    // thread before player.start(), preventing intermittent clipped first syllables.
+                    // onCompletion remains unmodified so no tail clipping is introduced.
+                    Thread startThread = new Thread(() -> {
+                        try {
+                            LocalAudioGate.get().ensureUnmutedForPlayback("tts_on_prepared");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "tts_play ensureUnmutedForPlayback warn: " + t);
+                        }
+                        if (STREAM_ALARM_PRE_START_SETTLE_MS > 0L) {
+                            try {
+                                Thread.sleep(STREAM_ALARM_PRE_START_SETTLE_MS);
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                                return;
+                            }
+                        }
+                        synchronized (WakeSpeechHelper.class) {
+                            if (mySession != sessionSeq || activePlayer != player) {
+                                Log.i(TAG, "tts_play start aborted (superseded/stopped) url=" + fullUrl);
+                                return;
+                            }
+                            Log.i(TAG, "tts_play start url=" + fullUrl + " stream=ALARM settle_ms=" + STREAM_ALARM_PRE_START_SETTLE_MS);
+                            try {
+                                player.start();
+                                startTtsSpectrumSync(mySession, player, webView, uiHandler, fullUrl);
+                            } catch (Throwable t) {
+                                Log.e(TAG, "tts_play start failed", t);
+                            }
+                        }
+                    }, "lx04-tts-start");
+                    startThread.setDaemon(true);
+                    startThread.start();
                 });
                 mp.setOnCompletionListener(player -> {
                     Log.i(TAG, "tts_play completed url=" + fullUrl);

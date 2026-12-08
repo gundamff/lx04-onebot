@@ -863,3 +863,298 @@ def test_realtime_partial_transcript_and_barge_in_cancels_filler(tmp_path: Path)
 
     asyncio.run(_run())
 
+
+def test_host_stop_active_turn_api_interrupts_turn_and_calls_speaker_stop(tmp_path: Path) -> None:
+    """Verify Requirement 7: POST /api/orb/stop stops speaker, cancels waiting turn, and returns cleanly to idle."""
+    import json
+    import urllib.request
+    from lx04_onebot.config import load_config, save_config_toml
+    from lx04_onebot.web.server import create_web_server
+
+    cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
+    local_cfg = tmp_path / "config.local.toml"
+    save_config_toml(cfg, local_cfg)
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=local_cfg,
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+    )
+    stop_reasons: list[str] = []
+    runtime.set_speaker_stop_hook(lambda reason: stop_reasons.append(reason))
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        # Simulate active speaking turn with keep_orb=True
+        runtime.set_preview_orb_state(
+            "speaking",
+            "正在播报一段较长的回复内容",
+            user_text="给我讲个故事",
+            keep_orb=True,
+        )
+        assert runtime.get_orb_snapshot()["orb_state"] == "speaking"
+        assert runtime.get_orb_snapshot()["tts_active"] is True
+
+        req = urllib.request.Request(
+            f"{base}/api/orb/stop",
+            data=json.dumps({"reason": "double_tap", "push_phonebox": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read().decode("utf-8"))
+
+        assert body["ok"] is True
+        assert body["stopped"] is True
+        assert body["previous_state"] == "speaking"
+        assert body["speaker_stopped"] is True
+        assert stop_reasons == ["double_tap"]
+        assert body["orb"]["orb_state"] == "idle"
+        assert body["orb"]["tts_active"] is False
+        assert body["orb"]["keep_orb"] is False
+        assert body["orb"]["turn_complete"] is True
+        assert body["orb"]["turn_cancel_seq"] == 1
+
+        # Verify normal post-TTS completion still works cleanly on the next turn
+        runtime.set_preview_orb_state("speaking", "下一轮正常播报", keep_orb=True)
+        done_snap = runtime.mark_tts_done(reason="tts_completed", push_phonebox=False)
+        assert done_snap["orb_state"] == "idle"
+        assert done_snap["tts_active"] is False
+        assert done_snap["keep_orb"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+
+
+def test_stop_active_turn_cancels_inflight_run_text_turn_before_tts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calling stop_active_turn() while OneBot is thinking cancels the turn before TTS synthesis."""
+    from lx04_onebot.config import load_config, save_config_toml
+    from lx04_onebot.models import AgentReply
+    from lx04_onebot.onebot.base import AgentGateway
+
+    cfg = load_config(REPO_ROOT / "config" / "config.example.toml")
+    local_cfg = tmp_path / "config.local.toml"
+    save_config_toml(cfg, local_cfg)
+    runtime = PreviewRuntime(
+        example_config_path=REPO_ROOT / "config" / "config.example.toml",
+        local_config_path=local_cfg,
+        secrets_path=tmp_path / "secrets.local.json",
+        plugins_dir=REPO_ROOT / "plugins",
+    )
+    entered_ask = threading.Event()
+    tts_called = False
+
+    class _SlowGateway(AgentGateway):
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+        async def ask(self, transcript: Any, *, timeout_seconds: float = 30.0) -> AgentReply:
+            entered_ask.set()
+            await asyncio.sleep(5.0)
+            return AgentReply(text="不应该播报这段迟到回复", source="slow_mock")
+
+    class _NoCallTTS:
+        supports_segmented_wav = False
+
+        async def speak(self, text: str) -> Any:
+            nonlocal tts_called
+            tts_called = True
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+    import lx04_onebot.web.runtime as runtime_mod
+
+    monkeypatch.setattr(runtime_mod, "create_onebot_gateway", lambda _cfg: _SlowGateway())
+    monkeypatch.setattr(runtime_mod, "create_tts_provider", lambda _cfg: _NoCallTTS())
+
+    result_box: dict[str, Any] = {}
+
+    def _run_turn() -> None:
+        result_box["res"] = runtime.run_text_turn("写一篇很长的文章", play_on_host_speaker=False)
+
+    t = threading.Thread(target=_run_turn, daemon=True)
+    t.start()
+    try:
+        assert entered_ask.wait(timeout=3.0), "turn did not enter slow gateway.ask"
+        stop_res = runtime.stop_active_turn(reason="stop_btn", push_phonebox=False, stop_speaker=False)
+        assert stop_res["ok"] is True
+        t.join(timeout=3.0)
+        assert not t.is_alive()
+        assert result_box["res"]["cancelled"] is True
+        assert result_box["res"]["handled"] is False
+        assert result_box["res"]["audio_url"] is None
+        assert tts_called is False
+        assert runtime.get_orb_snapshot()["orb_state"] == "idle"
+    finally:
+        runtime.close()
+
+
+def test_bridge_handle_query_respects_user_cancelled_and_filler_formal_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify bridge cancels cleanly on user_stopped AND inserts filler-to-formal settle gap when filler stopped."""
+    _reset_bridge()
+    played_urls: list[str] = []
+    stop_calls: list[str] = []
+    sleep_calls: list[float] = []
+
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda *a, **kw: True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_ensure_phonebox_idle_for_duration", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_schedule_hangup", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "set_orb", lambda *a, **kw: {"orb_state": a[0] if a else "thinking"})
+    monkeypatch.setattr(device_wake_bridge, "_suppress_competing_playback", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_device_local_mute", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_device_local_restore", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_ignore_mico_play_audio", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_allow_mico_play_audio", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_ensure_mute_guard_unmuted", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_release_mute_guard", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "play_tts_on_device", lambda url, **kw: played_urls.append(url) or True)
+    monkeypatch.setattr(device_wake_bridge, "_stop_tts_via_service", lambda: stop_calls.append("stop"))
+
+    # Case A: /api/chat returns cancelled=True -> bridge stops device TTS and never plays formal audio
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "api_json",
+        lambda path, payload=None, **kw: {"handled": False, "cancelled": True, "reply_source": "user_stopped"},
+    )
+    device_wake_bridge.get_early_feedback_controller().update_config(
+        EarlyFeedbackConfig(enabled=True, speak_filler=False)
+    )
+    try:
+        device_wake_bridge._in_call = True
+        res = device_wake_bridge.handle_query(
+            "帮我算一下",
+            use_adb=True,
+            schedule_hangup=False,
+            api_base="http://127.0.0.1:8875",
+            bypass_dedup=True,
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert res is not None and res["cancelled"] is True
+        assert played_urls == []
+        assert len(stop_calls) >= 1
+
+        # Case B: actively playing filler stopped before formal TTS -> FILLER_STOP_SETTLE_SECONDS sleep occurs
+        monkeypatch.setattr(device_wake_bridge, "FILLER_STOP_SETTLE_SECONDS", 0.12)
+        monkeypatch.setattr(device_wake_bridge, "_cancel_early_filler", lambda **kw: bool(kw.get("for_formal")))
+        monkeypatch.setattr(device_wake_bridge.time, "sleep", lambda sec: sleep_calls.append(sec))
+        monkeypatch.setattr(
+            device_wake_bridge,
+            "api_json",
+            lambda path, payload=None, **kw: {
+                "handled": True,
+                "reply_text": "这是正式回复",
+                "audio_url": "/api/audio/formal_after_filler.wav",
+                "audio_duration_ms": 2000,
+            },
+        )
+        device_wake_bridge._in_call = True
+        res2 = device_wake_bridge.handle_query(
+            "再测一次衔接",
+            use_adb=True,
+            schedule_hangup=False,
+            api_base="http://127.0.0.1:8875",
+            bypass_dedup=True,
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert res2 is not None and res2["handled"] is True
+        assert played_urls == ["/api/audio/formal_after_filler.wav"]
+        assert any(abs(s - 0.12) < 1e-6 for s in sleep_calls)
+    finally:
+        _reset_bridge()
+
+
+def test_tts_leading_silence_padding_and_android_unmute_start_guard(tmp_path: Path) -> None:
+    """Verify Requirement 8: WAV leading silence pad is idempotent, tail-preserving, and Android Java syncs unmute+settle."""
+    import io
+    import math
+    import struct
+    import wave
+    from lx04_onebot.tts.segmented import (
+        ensure_wav_leading_silence,
+        measure_wav_leading_silence_ms,
+        prepend_wav_leading_silence_bytes,
+        speak_plain_segmented,
+    )
+    from lx04_onebot.models import TTSResult
+    from lx04_onebot.tts.base import TTSProvider
+
+    # Build a synthetic 24kHz 16-bit PCM WAV starting immediately at frame 0 with loud 440Hz tone (0ms silence)
+    rate = 24000
+    nframes = int(rate * 0.4)  # 400ms
+    tone_samples = [int(16000 * math.sin(2.0 * math.pi * 440.0 * i / rate)) for i in range(nframes)]
+    speech_pcm = struct.pack(f"<{nframes}h", *tone_samples)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(speech_pcm)
+    raw_wav = buf.getvalue()
+
+    assert measure_wav_leading_silence_ms(raw_wav) == 0
+
+    # 1) Prepend 180ms leading silence without losing a single sample of speech or tail
+    padded_wav, added_ms = prepend_wav_leading_silence_bytes(raw_wav, min_lead_ms=180)
+    assert added_ms == 180
+    assert measure_wav_leading_silence_ms(padded_wav) >= 170
+    with wave.open(io.BytesIO(padded_wav), "rb") as wf:
+        padded_pcm = wf.readframes(wf.getnframes())
+    assert padded_pcm.endswith(speech_pcm), "Speech payload & tail MUST be preserved bit-for-bit"
+    assert len(padded_pcm) > len(speech_pcm)
+
+    # 2) Idempotent: second pass adds 0ms
+    padded_again, added_again = prepend_wav_leading_silence_bytes(padded_wav, min_lead_ms=180)
+    assert added_again == 0
+    assert padded_again == padded_wav
+
+    # 3) Disk helper + speak_plain_segmented both apply leading silence
+    wav_file = tmp_path / "immediate_speech.wav"
+    wav_file.write_bytes(raw_wav)
+    assert ensure_wav_leading_silence(wav_file, min_lead_ms=180) == 180
+    assert ensure_wav_leading_silence(wav_file, min_lead_ms=180) == 0
+
+    class _ZeroLeadTTS(TTSProvider):
+        async def speak(self, text: str) -> TTSResult:
+            out = tmp_path / "zero_lead_reply.wav"
+            out.write_bytes(raw_wav)
+            return TTSResult(text=text, provider="mock_zero_lead", audio_path=str(out), mime_type="audio/wav")
+
+        async def stop(self) -> None:
+            return None
+
+    seg_res = asyncio.run(speak_plain_segmented(_ZeroLeadTTS(), "你好世界。", output_dir=tmp_path))
+    assert seg_res is not None and seg_res.audio_path
+    assert measure_wav_leading_silence_ms(Path(seg_res.audio_path).read_bytes()) >= 170
+
+    # 4) Android kiosk Java audio gate & MediaPlayer start synchronization contract
+    java_dir = REPO_ROOT / "device" / "android-webview-kiosk" / "app" / "src" / "main" / "java" / "io" / "github" / "gundamff" / "lx04onebot"
+    gate_java = (java_dir / "LocalAudioGate.java").read_text(encoding="utf-8")
+    wake_java = (java_dir / "WakeSpeechHelper.java").read_text(encoding="utf-8")
+    assert "public boolean ensureUnmutedForPlayback(final String reason)" in gate_java
+    assert "STREAM_ALARM_PRE_START_SETTLE_MS" in wake_java
+    assert 'ensureUnmutedForPlayback("tts_on_prepared")' in wake_java
+    assert "if (mySession != sessionSeq || activePlayer != player)" in wake_java
+
+

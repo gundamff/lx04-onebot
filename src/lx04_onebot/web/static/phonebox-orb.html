@@ -38,6 +38,68 @@
       justify-content: center;
       padding: 0;
       background: #000000;
+      transition: background 0.25s ease;
+    }
+
+    .pb-orb-shell.is-squashing {
+      animation: pbSquash 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .pb-badge {
+      position: absolute;
+      left: 12px;
+      top: 8px;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      line-height: 1.3;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #cbd5e1;
+      pointer-events: none;
+    }
+    .pb-badge-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: #94a3b8;
+    }
+    .pb-stage.state-listening .pb-badge-dot { background: #34d399; }
+    .pb-stage.state-thinking .pb-badge-dot { background: #a78bfa; }
+    .pb-stage.state-speaking .pb-badge-dot { background: #38bdf8; }
+    .pb-stage.state-error .pb-badge-dot { background: #fb7185; }
+
+    .pb-actions {
+      position: absolute;
+      top: 8px;
+      right: 14px;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pb-stop-btn {
+      display: none;
+      border: 1px solid rgba(251, 113, 133, 0.56);
+      background: rgba(136, 19, 55, 0.72);
+      color: #ffe4e6;
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 10.5px;
+      line-height: 1.35;
+      cursor: pointer;
+    }
+    .pb-stop-btn.is-visible {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pb-stop-btn:active {
+      transform: scale(0.95);
     }
 
     /* Orb owns the main hero area (~68-72%) and is never squeezed small by captions */
@@ -298,8 +360,13 @@
       align-items: center;
       overflow: hidden;
       margin-top: 0;
-      padding: 0 6px;
+      padding: 2px 6px 0;
+      border-radius: 8px 8px 0 0;
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.65) 45%, rgba(0, 0, 0, 0.88) 100%);
       pointer-events: auto;
+    }
+    .pb-stage.has-custom-bg .pb-captions {
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(7, 11, 20, 0.78) 38%, rgba(7, 11, 20, 0.92) 100%);
     }
 
     .pb-user-line {
@@ -440,16 +507,13 @@
     }
 
     .pb-home-btn {
-      position: absolute;
-      top: 8px;
-      right: 14px;
-      z-index: 20;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(15, 23, 42, 0.52);
-      color: rgba(203, 213, 225, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.66);
+      color: rgba(226, 232, 240, 0.86);
       border-radius: 999px;
-      padding: 2px 9px;
+      padding: 2px 10px;
       font-size: 10.5px;
+      line-height: 1.35;
       cursor: pointer;
     }
 
@@ -485,10 +549,25 @@
     @keyframes pbSpeakEye { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(0.84); } }
     @keyframes pbDotPulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
     @keyframes pbBarSlide { 0% { left: -36%; } 100% { left: 100%; } }
+    @keyframes pbSquash {
+      0% { transform: scale(1, 1); }
+      26% { transform: scale(1.12, 0.88); }
+      58% { transform: scale(0.94, 1.07); }
+      82% { transform: scale(1.03, 0.98); }
+      100% { transform: scale(1, 1); }
+    }
   </style>
 </head>
 <body>
-  <div id="pbStage" class="pb-stage state-idle" data-orb-state="idle">
+  <div id="pbStage" class="pb-stage state-idle" data-orb-state="idle" data-desktop-plugin="aora-bot">
+    <div class="pb-badge" id="pbBadge">
+      <span class="pb-badge-dot"></span>
+      <span id="pbStatusText">待机中</span>
+    </div>
+    <div class="pb-actions">
+      <button id="pbStopBtn" class="pb-stop-btn" type="button" hidden aria-hidden="true">停止</button>
+      <button id="pbHomeBtn" class="pb-home-btn" type="button">待机</button>
+    </div>
     <div class="pb-orb-zone">
       <div id="pbWave" class="pb-wave is-quiet" data-wave-active="false" data-wave-source="none" aria-hidden="true">
         <span class="pb-wave-bar"></span>
@@ -497,9 +576,9 @@
         <span class="pb-wave-bar"></span>
         <span class="pb-wave-bar"></span>
       </div>
-      <div class="pb-orb-shell">
+      <div class="pb-orb-shell" id="pbOrbShell">
         <div id="pbOrbRing" class="pb-orb-ring"></div>
-        <div id="pbOrb" class="pb-orb" role="button" tabindex="0" aria-label="老爱表情球">
+        <div id="pbOrb" class="pb-orb" role="button" tabindex="0" aria-label="老爱表情球（点按互动，处理中双击停止）">
           <aora-bot id="pbAoraEl" class="pb-aora-el" character="dot" style-id="vector" variant="solid" state="idle" size="164" antics></aora-bot>
           <div class="pb-orb-face">
             <div class="pb-eye left"></div>
@@ -534,10 +613,9 @@
         <div id="pbAiLine" class="pb-ai-line"></div>
       </div>
     </div>
-
-    <button id="pbHomeBtn" class="pb-home-btn" type="button">待机</button>
   </div>
 
+  <script src="/static/desktop-session-shell.js"></script>
   <script>
     (function () {
       "use strict";
@@ -554,8 +632,12 @@
       var HOME_PAGE = qs("home") || "home";
       var AUTO_RETURN_MS = Math.max(1200, Number(qs("return_ms")) || 2000);
       var POLL_MS = Math.max(200, Number(qs("poll_ms")) || 400);
+      var Shell = (typeof window !== "undefined" && window.Lx04DesktopShell) ? window.Lx04DesktopShell : null;
 
       var stageEl = document.getElementById("pbStage");
+      var statusTextEl = document.getElementById("pbStatusText");
+      var orbShellEl = document.getElementById("pbOrbShell");
+      var stopBtnEl = document.getElementById("pbStopBtn");
       var waveEl = document.getElementById("pbWave");
       var waveMirrorEl = document.getElementById("pbWaveMirror");
       var barElsL = waveEl ? waveEl.querySelectorAll(".pb-wave-bar") : [];
@@ -573,17 +655,38 @@
       var orbEl = document.getElementById("pbOrb");
       var aoraEl = document.getElementById("pbAoraEl");
 
-      var AORA_STATE_MAP = {
+      var BASE_AORA_MAP = {
         idle: { st: "idle", emph: false, antics: true },
         listening: { st: "listening", emph: true, antics: false },
         thinking: { st: "thinking", emph: false, antics: false },
         speaking: { st: "dictating", emph: false, antics: false },
         error: { st: "confused", emph: false, antics: false }
       };
+      var POKE_REACTIONS = [
+        { st: "happy", method: "bounce" },
+        { st: "playful", method: "burst" },
+        { st: "excited", method: "bounce" },
+        { st: "surprised", method: "spin" },
+        { st: "curious", method: "bounce" },
+        { st: "shy", method: "burst" }
+      ];
+
+      function resolveAoraState(st, stage) {
+        if (Shell && Shell.resolvePluginState) return Shell.resolvePluginState("aora-bot", st, stage);
+        var key = String(st || "idle").toLowerCase();
+        var v = BASE_AORA_MAP[key] || BASE_AORA_MAP.idle;
+        return { hostState: key, stage: String(stage || ""), mappedKey: BASE_AORA_MAP[key] ? key : "idle", degraded: !BASE_AORA_MAP[key], value: v };
+      }
 
       var state = {
         orbState: "idle",
         aoraReady: false,
+        hasCustomBg: false,
+        pokeOverride: null,
+        pokeTimer: null,
+        pokeCount: 0,
+        lastPokeIdx: -1,
+        stopCount: 0,
         aoraConfig: {
           character: "dot",
           style_id: "vector",
@@ -665,24 +768,8 @@
         clearTimeout(state.returnTimer);
         state.returnTimer = null;
         state.returnedHomeCount += 1;
-        try {
-          if (window.phonebox && typeof window.phonebox.goto === "function") {
-            window.phonebox.goto(HOME_PAGE);
-            return true;
-          }
-        } catch (_) {}
-        try {
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage({ type: "phonebox:goto", page: HOME_PAGE, reason: reason || "tts_done" }, "*");
-          }
-        } catch (_) {}
-        try {
-          fetch("/api/phonebox/goto", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ page: HOME_PAGE, countdown: 0 }),
-          }).catch(function () {});
-        } catch (_) {}
+        if (Shell && Shell.goHomeWithFallback) return Shell.goHomeWithFallback("", HOME_PAGE, reason);
+        try { if (window.phonebox && typeof window.phonebox.goto === "function") { window.phonebox.goto(HOME_PAGE); return true; } } catch (_) {}
         return true;
       }
 
@@ -731,13 +818,77 @@
         });
       }
 
-      if (homeBtnEl) {
-        homeBtnEl.addEventListener("click", function () { goHome("manual_btn"); });
+      function isProcessingNow() {
+        if (Shell && typeof Shell.isProcessingState === "function") {
+          return Shell.isProcessingState(state.orbState, state.ttsActive);
+        }
+        return state.orbState === "listening" || state.orbState === "thinking" || state.orbState === "speaking" || !!state.ttsActive;
       }
+
+      function syncStageClasses() {
+        if (!stageEl) return;
+        stageEl.className = "pb-stage state-" + state.orbState
+          + (state.aoraReady ? " has-aora" : "")
+          + (state.hasCustomBg ? " has-custom-bg" : "");
+        stageEl.setAttribute("data-orb-state", state.orbState);
+      }
+
+      function applyBackground(pbCfg) {
+        if (!stageEl || !pbCfg) return;
+        if (Shell && Shell.applyDesktopBackground) {
+          state.hasCustomBg = !!Shell.applyDesktopBackground(stageEl, pbCfg, { baseUrl: "" }).isCustom;
+          syncStageClasses();
+        }
+      }
+
+      function handlePoke() {
+        state.pokeCount += 1;
+        if (orbShellEl && orbShellEl.classList) {
+          orbShellEl.classList.remove("is-squashing");
+          void orbShellEl.offsetWidth;
+          orbShellEl.classList.add("is-squashing");
+        }
+        var idx = Math.floor(Math.random() * POKE_REACTIONS.length);
+        if (POKE_REACTIONS.length > 1 && idx === state.lastPokeIdx) idx = (idx + 1) % POKE_REACTIONS.length;
+        state.lastPokeIdx = idx;
+        var rx = POKE_REACTIONS[idx] || POKE_REACTIONS[0];
+        state.pokeOverride = rx.st;
+        syncAoraVisual(state.orbState, state.thinkStage);
+        if (aoraEl && rx.method && typeof aoraEl[rx.method] === "function") {
+          try { aoraEl[rx.method](); } catch (_) {}
+        }
+        clearTimeout(state.pokeTimer);
+        state.pokeTimer = setTimeout(function () {
+          state.pokeTimer = null;
+          state.pokeOverride = null;
+          syncAoraVisual(state.orbState, state.thinkStage);
+        }, 1300);
+        return rx;
+      }
+
+      function stopTurn(reason) {
+        state.stopCount += 1;
+        clearTimeout(state.returnTimer);
+        state.returnTimer = null;
+        if (Shell && Shell.requestStopTurn) return Shell.requestStopTurn("", reason || "user_stop", applySnapshot);
+        return fetch("/api/orb/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason || "user_stop", push_phonebox: true, stop_speaker: true })
+        }).then(function (r) { return r && r.ok ? r.json() : null; }).then(function (d) {
+          if (d && d.orb) applySnapshot(d.orb);
+          return d;
+        }).catch(function () { return null; });
+      }
+
+      if (homeBtnEl) homeBtnEl.addEventListener("click", function () { goHome("manual_btn"); });
+      if (stopBtnEl) stopBtnEl.addEventListener("click", function () { stopTurn("stop_btn"); });
       if (orbEl) {
-        orbEl.addEventListener("click", function () {
-          if (state.orbState === "idle") goHome("orb_tap");
-        });
+        if (Shell && Shell.bindStageInteractions) {
+          Shell.bindStageInteractions(orbEl, { isProcessing: isProcessingNow, onPoke: handlePoke, onStop: stopTurn });
+        } else {
+          orbEl.addEventListener("click", handlePoke);
+        }
       }
 
       function renderThinkingProgress(nowMs) {
@@ -764,28 +915,27 @@
       }
 
       function mdToPlain(raw) {
+        if (Shell && Shell.mdToPlain) return Shell.mdToPlain(raw);
         var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
         if (!s) return "";
-        s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "");
-        s = s.replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1");
-        s = s.replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1");
-        s = s.replace(/`+([^`\n]+?)`+/g, "$1");
-        s = s.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
-        s = s.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, row) {
-          return row.trim().replace(/[ \t]*\|[ \t]*/g, " · ");
-        });
-        s = s.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
-        s = s.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "");
-        s = s.replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
-        s = s.replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "");
-        s = s.replace(/~~([^\n~]+?)~~/g, "$1");
-        s = s.replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1");
-        s = s.replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2");
-        s = s.replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1");
-        s = s.replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2");
-        s = s.replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1");
-        s = s.replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2");
-        s = s.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
+        s = s.replace(/^[ \t]*(?:```[^`\n]*|~~~[^~\n]*)\n?/gm, "")
+          .replace(/!\[([^\]]*)\]\([^)\n]+\)/g, "$1")
+          .replace(/\[([^\]]+)\]\([^)\n]+\)/g, "$1")
+          .replace(/`+([^`\n]+?)`+/g, "$1")
+          .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "")
+          .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, function (_, r) { return r.trim().replace(/[ \t]*\|[ \t]*/g, " · "); })
+          .replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
+          .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "")
+          .replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1")
+          .replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gm, "")
+          .replace(/~~([^\n~]+?)~~/g, "$1")
+          .replace(/\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*/g, "$1")
+          .replace(/(^|[^A-Za-z0-9_])___([^\s_\n](?:[^_\n]*?[^\s_\n])?)___(?![A-Za-z0-9_])/g, "$1$2")
+          .replace(/\*\*([^\s*\n](?:(?:[^*\n]|\*(?!\*))*?[^\s*\n])?)\*\*/g, "$1")
+          .replace(/(^|[^A-Za-z0-9_])__([^\s_\n](?:(?:[^_\n]|_(?!_))*?[^\s_\n])?)__(?![A-Za-z0-9_])/g, "$1$2")
+          .replace(/\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*/g, "$1")
+          .replace(/(^|[^A-Za-z0-9_])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![A-Za-z0-9_])/g, "$1$2")
+          .replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1");
         return s.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
       }
 
@@ -843,16 +993,17 @@
         }
       }
 
-      function syncAoraVisual(st) {
+      function syncAoraVisual(st, stage) {
         if (!aoraEl) return;
-        var m = AORA_STATE_MAP[st] || AORA_STATE_MAP.idle;
+        var resolved = resolveAoraState(st, stage);
+        var m = resolved.value;
         var cfg = state.aoraConfig;
         setAttrSafe(aoraEl, "character", cfg.character || "dot");
         setAttrSafe(aoraEl, "style-id", cfg.style_id || "vector");
         setAttrSafe(aoraEl, "variant", cfg.variant || "solid");
         setAttrSafe(aoraEl, "color", cfg.color || "");
         setAttrSafe(aoraEl, "face", cfg.face || "");
-        setAttrSafe(aoraEl, "state", m.st);
+        setAttrSafe(aoraEl, "state", state.pokeOverride || m.st);
         setAttrSafe(aoraEl, "emphasis", !!m.emph);
         setAttrSafe(aoraEl, "antics", !!m.antics);
         var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 480;
@@ -862,10 +1013,10 @@
       function markAoraReady() {
         state.aoraReady = true;
         if (stageEl) {
-          stageEl.className = "pb-stage state-" + state.orbState + " has-aora";
+          syncStageClasses();
           if (typeof stageEl.setAttribute === "function") stageEl.setAttribute("data-aora-active", "true");
         }
-        syncAoraVisual(state.orbState);
+        syncAoraVisual(state.orbState, state.thinkStage);
       }
 
       function canBootAora() {
@@ -900,7 +1051,7 @@
       }
 
       if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-        window.addEventListener("resize", function () { syncAoraVisual(state.orbState); });
+        window.addEventListener("resize", function () { syncAoraVisual(state.orbState, state.thinkStage); });
       }
 
       function applySnapshot(snap) {
@@ -911,11 +1062,14 @@
 
         var prev = state.orbState;
         var next = snap.orb_state || "idle";
+        var nextStage = (next === "thinking") ? String(snap.thinking_stage || "").trim() : "";
         state.orbState = next;
+        state.thinkStage = nextStage;
         state.ttsActive = !!snap.tts_active;
         state.keepOrb = !!snap.keep_orb;
-        if (snap.phonebox && snap.phonebox.home_page) {
-          HOME_PAGE = String(snap.phonebox.home_page);
+        if (snap.phonebox && typeof snap.phonebox === "object") {
+          if (snap.phonebox.home_page) HOME_PAGE = String(snap.phonebox.home_page);
+          applyBackground(snap.phonebox);
         }
         if (snap.display && typeof snap.display === "object") {
           var d = snap.display;
@@ -925,11 +1079,25 @@
           if (typeof d.aora_color === "string") state.aoraConfig.color = d.aora_color;
           if (typeof d.aora_face === "string") state.aoraConfig.face = d.aora_face;
         }
-        if (stageEl) {
-          stageEl.className = "pb-stage state-" + next + (state.aoraReady ? " has-aora" : "");
-          stageEl.setAttribute("data-orb-state", next);
+        if (prev !== next && state.pokeOverride) {
+          state.pokeOverride = null;
+          if (state.pokeTimer) { clearTimeout(state.pokeTimer); state.pokeTimer = null; }
         }
-        syncAoraVisual(next);
+        syncStageClasses();
+        if (statusTextEl) {
+          statusTextEl.textContent = (Shell && typeof Shell.formatStatusLabel === "function")
+            ? Shell.formatStatusLabel(next, nextStage)
+            : ({ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }[next] || next);
+        }
+        if (Shell && typeof Shell.syncStopButton === "function") {
+          Shell.syncStopButton(stopBtnEl, next, state.ttsActive);
+        } else if (stopBtnEl) {
+          var _showStop = isProcessingNow();
+          stopBtnEl.classList.toggle("is-visible", _showStop);
+          if (_showStop) stopBtnEl.removeAttribute("hidden");
+          else stopBtnEl.setAttribute("hidden", "");
+        }
+        syncAoraVisual(next, nextStage);
 
         if (next === "listening" || next === "thinking" || next === "speaking" || state.ttsActive || state.keepOrb) {
           clearTimeout(state.returnTimer);
@@ -947,6 +1115,7 @@
         if (next === "thinking") {
           state.thinkStage = (snap.thinking_stage || "waiting_agent").trim();
           state.thinkDetail = mdToPlain(snap.thinking_detail || "");
+          syncAoraVisual(next, state.thinkStage);
           var ts = Number(snap.thinking_started_at_ms) || 0;
           if (ts > 0) state.thinkStartedAtMs = ts;
           else if (prev !== "thinking" || state.thinkStartedAtMs <= 0) state.thinkStartedAtMs = Date.now();
@@ -1047,20 +1216,35 @@
         });
       }
 
+      if (Shell && typeof Shell.registerPlugin === "function") {
+        Shell.registerPlugin({
+          id: "aora-bot",
+          title: "aora-bot",
+          capabilities: Shell.BUILTIN_STATE_MAPS["aora-bot"].capabilities,
+          resolveState: resolveAoraState,
+          onPoke: handlePoke
+        });
+      }
+
       bootAora();
-      syncAoraVisual(state.orbState);
+      syncAoraVisual(state.orbState, state.thinkStage);
       pollOnce();
       setInterval(pollOnce, POLL_MS);
 
       window.Lx04PhoneBoxOrb = {
+        pluginId: "aora-bot",
         applySnapshot: applySnapshot,
         goHome: goHome,
+        handlePoke: handlePoke,
+        stopTurn: stopTurn,
+        resolvePluginState: resolveAoraState,
         mdToPlain: mdToPlain,
         getStatus: function () {
           return {
+            pluginId: "aora-bot",
             orbState: state.orbState,
             aoraActive: state.aoraReady,
-            aoraState: (AORA_STATE_MAP[state.orbState] || AORA_STATE_MAP.idle).st,
+            aoraState: state.pokeOverride || resolveAoraState(state.orbState, state.thinkStage).value.st,
             aoraConfig: {
               character: state.aoraConfig.character,
               style_id: state.aoraConfig.style_id,
@@ -1068,6 +1252,9 @@
               color: state.aoraConfig.color,
               face: state.aoraConfig.face
             },
+            hasCustomBg: state.hasCustomBg,
+            pokeCount: state.pokeCount,
+            stopCount: state.stopCount,
             waveSource: state.waveSource,
             isSounding: state.isSounding,
             bands: state.waveBands.slice(),

@@ -85,12 +85,36 @@ def _normalize_aora_display(display_config: dict[str, Any] | None) -> dict[str, 
     }
 
 
+def _normalize_desktop_background(background_config: dict[str, Any] | None) -> dict[str, str]:
+    src = background_config if isinstance(background_config, dict) else {}
+    bg_type = str(src.get("desktop_bg_type") or src.get("type") or "solid").strip().lower()
+    if bg_type not in {"solid", "gradient", "image"}:
+        bg_type = "solid"
+    bg_color = str(src.get("desktop_bg_color") or src.get("color") or "#000000").strip() or "#000000"
+    bg_grad = (
+        str(
+            src.get("desktop_bg_gradient")
+            or src.get("gradient")
+            or "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)"
+        ).strip()
+        or "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)"
+    )
+    bg_img = str(src.get("desktop_bg_image_url") or src.get("image_url") or "").strip()
+    return {
+        "desktop_bg_type": bg_type,
+        "desktop_bg_color": bg_color,
+        "desktop_bg_gradient": bg_grad,
+        "desktop_bg_image_url": bg_img,
+    }
+
+
 def build_custom_html_orb_snippet(
     lx04_base_url: str,
     *,
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     display_config: dict[str, Any] | None = None,
+    background_config: dict[str, Any] | None = None,
 ) -> str:
     """Build a compact 4-inch landscape Custom HTML orb snippet for PhoneBox's `html` widget.
 
@@ -114,6 +138,8 @@ def build_custom_html_orb_snippet(
     idle_ms = max(3000, int(idle_return_seconds) * 1000) if idle_return_seconds > 0 else DEFAULT_ORB_IDLE_RETURN_SECONDS * 1000
     aora_init = _normalize_aora_display(display_config)
     aora_init_js = json.dumps(aora_init, ensure_ascii=False)
+    bg_init = _normalize_desktop_background(background_config)
+    bg_init_js = json.dumps(bg_init, ensure_ascii=False)
     aora_attrs = (
         f'character="{html.escape(aora_init["character"], quote=True)}" '
         f'style-id="{html.escape(aora_init["style_id"], quote=True)}" '
@@ -126,7 +152,17 @@ def build_custom_html_orb_snippet(
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; background: #000; }}
+  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; background: #000; transition: background .25s ease; }}
+  .badge {{ position: absolute; left: 12px; top: 8px; z-index: 20; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.3; background: rgba(15,23,42,.72); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; pointer-events: none; }}
+  .bdot {{ width: 6.5px; height: 6.5px; border-radius: 50%; background: #94a3b8; }}
+  .wrap.st-listening .bdot {{ background: #34d399; }}
+  .wrap.st-thinking .bdot {{ background: #a78bfa; }}
+  .wrap.st-speaking .bdot {{ background: #38bdf8; }}
+  .wrap.st-error .bdot {{ background: #fb7185; }}
+  .actions {{ position: absolute; top: 8px; right: 14px; z-index: 20; display: inline-flex; align-items: center; gap: 6px; }}
+  .stop-btn {{ display: none; border: 1px solid rgba(251,113,133,.56); background: rgba(136,19,55,.72); color: #ffe4e6; border-radius: 999px; padding: 2px 10px; font-size: 10.5px; line-height: 1.35; cursor: pointer; }}
+  .stop-btn.is-visible {{ display: inline-flex; align-items: center; }}
+  .orb-shell.is-squashing {{ animation: orbSquash .36s cubic-bezier(.22,1,.36,1); }}
   .stage {{ position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; min-height: 0; display: flex; align-items: center; justify-content: center; }}
   .wing {{ display: flex; align-items: center; justify-content: center; height: 108px; opacity: 0; pointer-events: none; }}
   .wing.left {{ margin-right: 22px; }}
@@ -167,7 +203,8 @@ def build_custom_html_orb_snippet(
   .wrap.has-aora .orb {{ background: transparent; box-shadow: none; animation: none; display: flex; align-items: center; justify-content: center; }}
   .wrap.has-aora .orb .face {{ display: none; }}
   .wrap.has-aora .aora-bot-el {{ display: flex; align-items: center; justify-content: center; }}
-  .dock {{ position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; max-width: none; flex: 0 0 auto; height: auto; max-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 0; padding: 0 6px; pointer-events: auto; }}
+  .dock {{ position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; max-width: none; flex: 0 0 auto; height: auto; max-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 0; padding: 2px 6px 0; border-radius: 8px 8px 0 0; background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.65) 45%, rgba(0,0,0,.88) 100%); pointer-events: auto; }}
+  .wrap.has-custom-bg .dock {{ background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(7,11,20,.78) 38%, rgba(7,11,20,.92) 100%); }}
   .q {{ flex: 0 0 auto; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; margin-bottom: 4px; }}
   .q.collapsed {{ opacity: 0; max-height: 0; margin: 0; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
   .think-ui {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
@@ -189,7 +226,7 @@ def build_custom_html_orb_snippet(
   .a {{ font-size: 15px; line-height: 1.42; color: #f8fafc; word-break: break-word; white-space: pre-wrap; }}
   .a-box::-webkit-scrollbar, .tscroll::-webkit-scrollbar {{ width: 3px; }}
   .a-box::-webkit-scrollbar-thumb, .tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
-  .home-btn {{ position: absolute; top: 8px; right: 14px; z-index: 20; border: 1px solid rgba(148,163,184,.22); background: rgba(15,23,42,.52); color: rgba(203,213,225,.75); border-radius: 999px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; }}
+  .home-btn {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.66); color: rgba(226,232,240,.86); border-radius: 999px; padding: 2px 10px; font-size: 10.5px; line-height: 1.35; cursor: pointer; }}
   @media (max-height: 360px) {{
     .wrap {{ padding: 0; }}
     .orb-shell {{ width: 132px; height: 132px; }}
@@ -221,15 +258,21 @@ def build_custom_html_orb_snippet(
   @keyframes speakEye {{ 0%,100% {{ transform: scaleY(1); }} 50% {{ transform: scaleY(0.84); }} }}
   @keyframes dotPulse {{ 0%,100% {{ opacity: .35; transform: scale(.85); }} 50% {{ opacity: 1; transform: scale(1.15); }} }}
   @keyframes tbarSlide {{ 0% {{ left: -36%; }} 100% {{ left: 100%; }} }}
+  @keyframes orbSquash {{ 0% {{ transform: scale(1,1); }} 26% {{ transform: scale(1.12,.88); }} 58% {{ transform: scale(.94,1.07); }} 82% {{ transform: scale(1.03,.98); }} 100% {{ transform: scale(1,1); }} }}
 </style>
-<div class="wrap st-idle" id="w" data-orb-state="idle">
+<div class="wrap st-idle" id="w" data-orb-state="idle" data-desktop-plugin="aora-bot">
+  <div class="badge" id="badge"><span class="bdot"></span><span id="statusText">待机中</span></div>
+  <div class="actions">
+    <button class="stop-btn" id="stopBtn" type="button" hidden aria-hidden="true">停止</button>
+    <button class="home-btn" id="homeBtn" type="button">待机</button>
+  </div>
   <div class="stage">
     <div class="wing left" id="wingL" data-wave-active="false" data-wave-source="none" aria-hidden="true">
       <span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span><span class="wbar"></span>
     </div>
-    <div class="orb-shell">
+    <div class="orb-shell" id="orbShell">
       <div class="orb-ring" id="orbRing"></div>
-      <div class="orb" id="orb" title="点按返回待机">
+      <div class="orb" id="orb" title="点按互动，处理中双击停止">
         <aora-bot class="aora-bot-el" id="aoraEl" {aora_attrs} state="idle" size="164" antics></aora-bot>
         <div class="face">
           <div class="eye l"></div>
@@ -251,7 +294,6 @@ def build_custom_html_orb_snippet(
     </div>
     <div class="a-box" id="abox"><div class="a" id="a"></div></div>
   </div>
-  <button class="home-btn" id="homeBtn" type="button">待机</button>
 </div>
 <script>
 (function () {{
@@ -262,13 +304,36 @@ def build_custom_html_orb_snippet(
     idle: {{ st: "idle", emph: false, antics: true }},
     listening: {{ st: "listening", emph: true, antics: false }},
     thinking: {{ st: "thinking", emph: false, antics: false }},
+    "thinking:waiting_agent": {{ st: "thinking", emph: false, antics: false }},
+    "thinking:thinking_stream": {{ st: "thinking", emph: false, antics: false }},
+    "thinking:synthesizing": {{ st: "composing", emph: false, antics: false }},
+    "thinking:soft_wait": {{ st: "waiting", emph: false, antics: false }},
     speaking: {{ st: "dictating", emph: false, antics: false }},
-    error: {{ st: "confused", emph: false, antics: false }}
+    error: {{ st: "confused", emph: false, antics: false }},
+    stopped: {{ st: "shy", emph: false, antics: false }},
+    interrupted: {{ st: "shy", emph: false, antics: false }},
+    searching: {{ st: "searching", emph: false, antics: false }},
+    working: {{ st: "working", emph: false, antics: false }},
+    happy: {{ st: "happy", emph: false, antics: false }},
+    excited: {{ st: "excited", emph: true, antics: false }}
   }};
+  var POKE_REACTIONS = [
+    {{ st: "happy", method: "bounce" }},
+    {{ st: "playful", method: "burst" }},
+    {{ st: "excited", method: "bounce" }},
+    {{ st: "surprised", method: "spin" }},
+    {{ st: "curious", method: "bounce" }},
+    {{ st: "shy", method: "burst" }}
+  ];
+  var LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
   var aoraCfg = {aora_init_js};
+  var bgCfg = {bg_init_js};
   var aoraEl = document.getElementById("aoraEl");
   var aoraReady = false;
+  var hasCustomBg = false;
+  var pokeOverride = null, pokeTimer = null, pokeCount = 0, lastPokeIdx = -1, stopCount = 0;
   var w = document.getElementById("w"), q = document.getElementById("q"), abox = document.getElementById("abox"), a = document.getElementById("a");
+  var orbShell = document.getElementById("orbShell"), statusText = document.getElementById("statusText"), stopBtn = document.getElementById("stopBtn");
   var wingL = document.getElementById("wingL"), wingR = document.getElementById("wingR"), mouth = document.getElementById("mouth");
   var barsL = wingL ? wingL.querySelectorAll(".wbar") : [], barsR = wingR ? wingR.querySelectorAll(".wbar") : [];
   var tlabel = document.getElementById("tlabel"), telapsed = document.getElementById("telapsed"), tbar = document.getElementById("tbar");
@@ -279,14 +344,113 @@ def build_custom_html_orb_snippet(
   var qTimer = null, returnTimer = null, userScrollUntil = 0, thinkScrollUntil = 0;
   var scrollStartAt = 0, scrollLastTick = 0;
 
+  function resolveAora(st, stage) {{
+    var k = String(st || "idle").toLowerCase();
+    var tg = String(stage || "").toLowerCase();
+    var comp = tg ? (k + ":" + tg) : "";
+    return (comp && AORA_MAP[comp]) || AORA_MAP[k] || AORA_MAP.idle;
+  }}
+
+  function isProcessing() {{
+    return lastState === "listening" || lastState === "thinking" || lastState === "speaking" || !!ttsActive;
+  }}
+
+  function syncWrapClasses() {{
+    if (!w) return;
+    w.className = "wrap st-" + lastState + (aoraReady ? " has-aora" : "") + (hasCustomBg ? " has-custom-bg" : "");
+    w.setAttribute("data-orb-state", lastState);
+  }}
+
+  function applyBackground(pb) {{
+    if (!w || !pb || typeof pb !== "object") return;
+    var t = String(pb.desktop_bg_type || bgCfg.desktop_bg_type || "solid").toLowerCase();
+    var c = String(pb.desktop_bg_color || bgCfg.desktop_bg_color || "#000000");
+    var g = String(pb.desktop_bg_gradient || bgCfg.desktop_bg_gradient || "");
+    var img = String(pb.desktop_bg_image_url != null ? pb.desktop_bg_image_url : (bgCfg.desktop_bg_image_url || ""));
+    bgCfg = {{ desktop_bg_type: t, desktop_bg_color: c, desktop_bg_gradient: g, desktop_bg_image_url: img }};
+    if (t === "gradient" && g) {{
+      w.style.background = g;
+      hasCustomBg = true;
+    }} else if (t === "image" && img) {{
+      var u = img.indexOf("/static/") === 0 ? (BASE + img) : img;
+      w.style.background = c + ' url("' + u + '") center center / cover no-repeat';
+      hasCustomBg = true;
+    }} else {{
+      w.style.background = c;
+      hasCustomBg = (c.toLowerCase() !== "#000000" && c.toLowerCase() !== "#000");
+    }}
+    syncWrapClasses();
+  }}
+
   function goHome() {{
     clearTimeout(returnTimer);
     returnTimer = null;
     try {{ if (window.phonebox && typeof window.phonebox.goto === "function") {{ window.phonebox.goto(HOME); return; }} }} catch (_) {{}}
     fetch(BASE + "/api/phonebox/goto", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ page: HOME, countdown: 0 }}) }}).catch(function(){{}});
   }}
-  document.getElementById("homeBtn").addEventListener("click", goHome);
-  document.getElementById("orb").addEventListener("click", function () {{ if (lastState === "idle") goHome(); }});
+
+  function handlePoke() {{
+    pokeCount += 1;
+    if (orbShell && orbShell.classList) {{
+      orbShell.classList.remove("is-squashing");
+      void orbShell.offsetWidth;
+      orbShell.classList.add("is-squashing");
+    }}
+    var idx = Math.floor(Math.random() * POKE_REACTIONS.length);
+    if (POKE_REACTIONS.length > 1 && idx === lastPokeIdx) idx = (idx + 1) % POKE_REACTIONS.length;
+    lastPokeIdx = idx;
+    var rx = POKE_REACTIONS[idx] || POKE_REACTIONS[0];
+    pokeOverride = rx.st;
+    syncAoraVisual(lastState, thinkStage);
+    if (aoraEl && rx.method && typeof aoraEl[rx.method] === "function") {{
+      try {{ aoraEl[rx.method](); }} catch (_) {{}}
+    }}
+    clearTimeout(pokeTimer);
+    pokeTimer = setTimeout(function () {{
+      pokeTimer = null;
+      pokeOverride = null;
+      syncAoraVisual(lastState, thinkStage);
+    }}, 1300);
+  }}
+
+  function stopTurn(reason) {{
+    stopCount += 1;
+    clearTimeout(returnTimer);
+    returnTimer = null;
+    return fetch(BASE + "/api/orb/stop", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ reason: reason || "user_stop", push_phonebox: true, stop_speaker: true }})
+    }}).then(function (r) {{ return r && r.ok ? r.json() : null; }}).then(function (d) {{
+      if (d && d.orb) applySnap(d.orb);
+      return d;
+    }}).catch(function () {{ return null; }});
+  }}
+
+  var homeBtnEl = document.getElementById("homeBtn");
+  if (homeBtnEl) homeBtnEl.addEventListener("click", goHome);
+  if (stopBtn) stopBtn.addEventListener("click", function () {{ stopTurn("stop_btn"); }});
+  var orbElBtn = document.getElementById("orb");
+  if (orbElBtn) {{
+    var _lastTapAt = 0, _tapTimer = null;
+    orbElBtn.addEventListener("click", function () {{
+      var now = Date.now();
+      if (_lastTapAt > 0 && (now - _lastTapAt) <= 320) {{
+        _lastTapAt = 0;
+        clearTimeout(_tapTimer);
+        if (isProcessing()) stopTurn("double_tap");
+        else handlePoke();
+        return;
+      }}
+      _lastTapAt = now;
+      if (isProcessing()) {{
+        clearTimeout(_tapTimer);
+        _tapTimer = setTimeout(function () {{ _lastTapAt = 0; handlePoke(); }}, 320);
+      }} else {{
+        handlePoke();
+      }}
+    }});
+  }}
   ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {{
     abox.addEventListener(ev, function () {{ userScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
     tscroll.addEventListener(ev, function () {{ thinkScrollUntil = Date.now() + 8000; }}, {{ passive: true }});
@@ -430,15 +594,15 @@ def build_custom_html_orb_snippet(
     }}
   }}
 
-  function syncAoraVisual(st) {{
+  function syncAoraVisual(st, stage) {{
     if (!aoraEl) return;
-    var m = AORA_MAP[st] || AORA_MAP.idle;
+    var m = resolveAora(st, stage);
     setAttrSafe(aoraEl, "character", aoraCfg.character || "dot");
     setAttrSafe(aoraEl, "style-id", aoraCfg.style_id || "vector");
     setAttrSafe(aoraEl, "variant", aoraCfg.variant || "solid");
     setAttrSafe(aoraEl, "color", aoraCfg.color || "");
     setAttrSafe(aoraEl, "face", aoraCfg.face || "");
-    setAttrSafe(aoraEl, "state", m.st);
+    setAttrSafe(aoraEl, "state", pokeOverride || m.st);
     setAttrSafe(aoraEl, "emphasis", !!m.emph);
     setAttrSafe(aoraEl, "antics", !!m.antics);
     var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 480;
@@ -448,10 +612,10 @@ def build_custom_html_orb_snippet(
   function markAoraReady() {{
     aoraReady = true;
     if (w) {{
-      w.className = "wrap st-" + lastState + " has-aora";
+      syncWrapClasses();
       if (typeof w.setAttribute === "function") w.setAttribute("data-aora-active", "true");
     }}
-    syncAoraVisual(lastState);
+    syncAoraVisual(lastState, thinkStage);
   }}
 
   function canBootAora() {{
@@ -487,7 +651,7 @@ def build_custom_html_orb_snippet(
   }}
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {{
-    window.addEventListener("resize", function () {{ syncAoraVisual(lastState); }});
+    window.addEventListener("resize", function () {{ syncAoraVisual(lastState, thinkStage); }});
   }}
 
   function applySnap(s) {{
@@ -497,11 +661,16 @@ def build_custom_html_orb_snippet(
     if (seq > 0) lastSeq = seq;
 
     var st = s.orb_state || "idle";
+    var nextStage = (st === "thinking") ? String(s.thinking_stage || "").trim() : "";
     var prev = lastState;
     lastState = st;
+    thinkStage = nextStage;
     ttsActive = !!s.tts_active;
     keepOrbActive = !!s.keep_orb;
-    if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+    if (s.phonebox && typeof s.phonebox === "object") {{
+      if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+      applyBackground(s.phonebox);
+    }}
     if (s.display && typeof s.display === "object") {{
       var d = s.display;
       if (d.aora_character) aoraCfg.character = String(d.aora_character);
@@ -510,9 +679,24 @@ def build_custom_html_orb_snippet(
       if (typeof d.aora_color === "string") aoraCfg.color = d.aora_color;
       if (typeof d.aora_face === "string") aoraCfg.face = d.aora_face;
     }}
-    w.className = "wrap st-" + st + (aoraReady ? " has-aora" : "");
-    w.setAttribute("data-orb-state", st);
-    syncAoraVisual(st);
+    if (prev !== st && pokeOverride) {{
+      pokeOverride = null;
+      clearTimeout(pokeTimer);
+      pokeTimer = null;
+    }}
+    syncWrapClasses();
+    if (statusText) {{
+      var lbl = LABELS[st] || st;
+      if (st === "thinking" && nextStage === "synthesizing") lbl = "合成语音…";
+      statusText.textContent = lbl;
+    }}
+    if (stopBtn) {{
+      var showStop = isProcessing();
+      if (stopBtn.classList) stopBtn.classList.toggle("is-visible", showStop);
+      if (showStop) stopBtn.removeAttribute("hidden");
+      else stopBtn.setAttribute("hidden", "");
+    }}
+    syncAoraVisual(st, nextStage);
 
     // Any active session state (or explicit keep_orb hold) MUST cancel pending auto-return home!
     if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive || keepOrbActive) {{
@@ -588,15 +772,19 @@ def build_custom_html_orb_snippet(
   }}
 
   window.Lx04CustomOrb = {{
+    pluginId: "aora-bot",
     applySnap: applySnap,
     goHome: goHome,
+    handlePoke: handlePoke,
+    stopTurn: stopTurn,
     mdToPlain: mdToPlain,
     getAoraState: function () {{
-      return {{ active: aoraReady, config: aoraCfg, state: (AORA_MAP[lastState] || AORA_MAP.idle).st }};
+      return {{ active: aoraReady, config: aoraCfg, state: pokeOverride || resolveAora(lastState, thinkStage).st, pokeCount: pokeCount, stopCount: stopCount, hasCustomBg: hasCustomBg }};
     }}
   }};
+  applyBackground(bgCfg);
   bootAora();
-  syncAoraVisual(lastState);
+  syncAoraVisual(lastState, thinkStage);
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applySnap(p.laoai); }});
   }}
@@ -619,6 +807,7 @@ def build_orb_page_config(
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
     display_config: dict[str, Any] | None = None,
+    background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page object hosting the LaoAi orb (custom-html-only default)."""
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
@@ -629,6 +818,7 @@ def build_orb_page_config(
         home_page=home_page,
         idle_return_seconds=idle_return_seconds,
         display_config=display_config,
+        background_config=background_config,
     )
     return {
         "id": (page_id or DEFAULT_ORB_PAGE_ID).strip() or DEFAULT_ORB_PAGE_ID,
@@ -717,6 +907,7 @@ def build_exportable_pages_bundle(
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
     display_config: dict[str, Any] | None = None,
+    background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox export/import bundle (`{"phonebox": "pages", "version": 1, "pages": [...]}`)."""
     return {
@@ -732,6 +923,7 @@ def build_exportable_pages_bundle(
                 idle_return_seconds=idle_return_seconds,
                 use_url_widget=use_url_widget,
                 display_config=display_config,
+                background_config=background_config,
             )
         ],
     }
@@ -765,8 +957,15 @@ def build_orb_push_payload(snap: dict[str, Any]) -> dict[str, Any]:
     if seq > 0:
         payload["state_seq"] = seq
     pb = snap.get("phonebox")
-    if isinstance(pb, dict) and pb.get("home_page"):
-        payload["phonebox"] = {"home_page": str(pb["home_page"])}
+    if isinstance(pb, dict):
+        pb_out: dict[str, Any] = {}
+        if pb.get("home_page"):
+            pb_out["home_page"] = str(pb["home_page"])
+        for bg_key in ("desktop_bg_type", "desktop_bg_color", "desktop_bg_gradient", "desktop_bg_image_url"):
+            if bg_key in pb and isinstance(pb[bg_key], str):
+                pb_out[bg_key] = pb[bg_key]
+        if pb_out:
+            payload["phonebox"] = pb_out
     disp = snap.get("display")
     if isinstance(disp, dict):
         payload["display"] = {
@@ -941,6 +1140,7 @@ class PhoneBoxClient:
         use_url_widget: bool = False,
         include_admin_page: bool = True,
         display_config: dict[str, Any] | None = None,
+        background_config: dict[str, Any] | None = None,
     ) -> PhoneBoxInstallResult:
         """Idempotently register/update LaoAi orb and/or dsh-pet pages in PhoneBox via PUT /api/settings.
 
@@ -964,6 +1164,7 @@ class PhoneBoxClient:
                     idle_return_seconds=idle_return_seconds,
                     use_url_widget=use_url_widget,
                     display_config=display_config,
+                    background_config=background_config,
                 )
             )
         if include_dsh_pet_page:
@@ -978,6 +1179,7 @@ class PhoneBoxClient:
                     idle_return_seconds=idle_return_seconds,
                     use_url_widget=use_url_widget,
                     include_caption_widget=include_dsh_pet_caption,
+                    background_config=background_config,
                 )
             )
 
@@ -1041,6 +1243,7 @@ class PhoneBoxClient:
         use_url_widget: bool = False,
         include_admin_page: bool = True,
         display_config: dict[str, Any] | None = None,
+        background_config: dict[str, Any] | None = None,
     ) -> PhoneBoxInstallResult:
         """Idempotently register/update the LaoAi orb page and PC settings shortcut in PhoneBox via PUT /api/settings."""
         return self.install_companion_pages(
@@ -1055,6 +1258,7 @@ class PhoneBoxClient:
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
             display_config=display_config,
+            background_config=background_config,
         )
 
     def install_dsh_pet_page(
@@ -1070,6 +1274,7 @@ class PhoneBoxClient:
         idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
         use_url_widget: bool = False,
         include_admin_page: bool = True,
+        background_config: dict[str, Any] | None = None,
     ) -> PhoneBoxInstallResult:
         """Idempotently register/update the LaoAi dsh-pet 12x6 grid page without touching laoai-orb or other pages."""
         return self.install_companion_pages(
@@ -1085,4 +1290,5 @@ class PhoneBoxClient:
             idle_return_seconds=idle_return_seconds,
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
+            background_config=background_config,
         )

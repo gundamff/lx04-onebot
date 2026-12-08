@@ -15,6 +15,9 @@ import asyncio
 import hashlib
 import io
 import logging
+import math
+import os
+import struct
 import time
 import uuid
 import wave
@@ -28,6 +31,10 @@ from lx04_onebot.tts.base import TTSProvider
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_PARALLEL = 3
+DEFAULT_TTS_LEADING_SILENCE_MS = max(
+    0,
+    min(500, int(os.environ.get("LX04_TTS_LEADING_SILENCE_MS", "180") or "180")),
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,126 @@ def _wav_params(data: bytes) -> tuple[int, int, int, bytes] | None:
             return wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.readframes(wf.getnframes())
     except Exception:
         return None
+
+
+def _pcm_chunk_rms_norm(chunk: bytes, sampwidth: int) -> float:
+    """Compute normalized [0, 1] RMS amplitude for a PCM byte slice (pure stdlib)."""
+    if not chunk or sampwidth not in (1, 2, 4):
+        return 0.0
+    n_samples = len(chunk) // sampwidth
+    if n_samples <= 0:
+        return 0.0
+    if sampwidth == 2:
+        samples = struct.unpack(f"<{n_samples}h", chunk[: n_samples * 2])
+        sq = sum(s * s for s in samples)
+        return math.sqrt(sq / n_samples) / 32768.0
+    if sampwidth == 1:
+        sq = sum((b - 128) * (b - 128) for b in chunk[:n_samples])
+        return math.sqrt(sq / n_samples) / 128.0
+    samples32 = struct.unpack(f"<{n_samples}i", chunk[: n_samples * 4])
+    sq = sum(s * s for s in samples32)
+    return math.sqrt(sq / n_samples) / 2147483648.0
+
+
+def measure_wav_leading_silence_ms(
+    raw_wav: bytes,
+    *,
+    rms_threshold: float = 0.008,
+    window_ms: int = 10,
+) -> int:
+    """Measure how many leading milliseconds of a PCM WAV are near-silent."""
+    parsed = _wav_params(raw_wav)
+    if parsed is None:
+        return 0
+    ch, sw, rate, pcm = parsed
+    if ch <= 0 or sw not in (1, 2, 4) or rate <= 0 or not pcm:
+        return 0
+    frame_bytes = ch * sw
+    total_frames = len(pcm) // frame_bytes
+    win_frames = max(1, int(rate * max(1, window_ms) / 1000))
+    silent_frames = 0
+    pos = 0
+    while pos < total_frames:
+        end = min(total_frames, pos + win_frames)
+        seg = pcm[pos * frame_bytes : end * frame_bytes]
+        if _pcm_chunk_rms_norm(seg, sw) > rms_threshold:
+            break
+        silent_frames = end
+        pos = end
+    return int(silent_frames * 1000 / rate)
+
+
+def prepend_wav_leading_silence_bytes(
+    raw_wav: bytes,
+    *,
+    min_lead_ms: int = DEFAULT_TTS_LEADING_SILENCE_MS,
+    rms_threshold: float = 0.008,
+) -> tuple[bytes, int]:
+    """Ensure a PCM WAV starts with at least ``min_lead_ms`` of silence without altering speech/tail.
+
+    Idempotent: if the WAV already starts with >= ``min_lead_ms`` of near-silence, returns
+    ``(raw_wav, 0)`` untouched. Never trims or modifies the speech payload or tail frames.
+    """
+    target_ms = max(0, int(min_lead_ms))
+    if target_ms <= 0:
+        return raw_wav, 0
+    parsed = _wav_params(raw_wav)
+    if parsed is None:
+        return raw_wav, 0
+    ch, sw, rate, pcm = parsed
+    if ch <= 0 or sw not in (1, 2, 3, 4) or rate <= 0:
+        return raw_wav, 0
+
+    existing_ms = measure_wav_leading_silence_ms(raw_wav, rms_threshold=rms_threshold) if sw in (1, 2, 4) else 0
+    if existing_ms >= target_ms:
+        return raw_wav, 0
+
+    pad_ms = target_ms - existing_ms
+    pad_frames = max(1, int(round(rate * pad_ms / 1000.0)))
+    silence_byte = b"\x80" if sw == 1 else b"\x00"
+    pad_bytes = silence_byte * (pad_frames * ch * sw)
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(ch)
+        wf.setsampwidth(sw)
+        wf.setframerate(rate)
+        wf.writeframes(pad_bytes + pcm)
+    return buf.getvalue(), pad_ms
+
+
+def ensure_wav_leading_silence(
+    wav_path: Path | str | None,
+    *,
+    min_lead_ms: int = DEFAULT_TTS_LEADING_SILENCE_MS,
+) -> int:
+    """Atomically ensure a disk WAV file has at least ``min_lead_ms`` of leading silence."""
+    if not wav_path or min_lead_ms <= 0:
+        return 0
+    path = Path(wav_path)
+    if not path.is_file() or path.suffix.lower() != ".wav":
+        return 0
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return 0
+    padded, added_ms = prepend_wav_leading_silence_bytes(raw, min_lead_ms=min_lead_ms)
+    if added_ms <= 0 or padded is raw:
+        return 0
+    tmp_path = path.with_name(f".tmp_pad_{uuid.uuid4().hex[:8]}_{path.name}")
+    try:
+        tmp_path.write_bytes(padded)
+        os.replace(tmp_path, path)
+        return added_ms
+    except OSError as exc:
+        logger.debug("Failed to apply leading silence pad to %s: %s", path, exc)
+        return 0
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def concat_wav_files(paths: list[Path], output: Path) -> bool:
@@ -127,22 +254,31 @@ async def speak_plain_segmented(
     output_dir: str | Path | None = None,
     max_parallel: int = DEFAULT_MAX_PARALLEL,
     enable_segmented: bool = True,
+    leading_silence_ms: int | None = None,
 ) -> TTSResult | None:
     """Speak plain text with optional sentence segmentation + WAV concat.
 
     Single-sentence / disabled / non-WAV or non-file providers fall back to one-shot ``tts.speak(text)``.
+    Applies a short idempotent leading silence safety margin on produced WAV files so hardware
+    DAC/HAL wake-up on LX04 STREAM_ALARM does not clip leading syllables (never touches the tail).
     """
     cleaned = (text or "").strip()
     if not cleaned:
         return None
+    eff_lead_ms = DEFAULT_TTS_LEADING_SILENCE_MS if leading_silence_ms is None else max(0, int(leading_silence_ms))
 
     if not enable_segmented:
-        return await tts.speak(cleaned)
+        res = await tts.speak(cleaned)
+        if res is not None and res.audio_path and eff_lead_ms > 0:
+            ensure_wav_leading_silence(res.audio_path, min_lead_ms=eff_lead_ms)
+        return res
 
     if not provider_supports_segmented_wav(tts):
         t0 = time.perf_counter()
         res = await tts.speak(cleaned)
         elapsed = int((time.perf_counter() - t0) * 1000)
+        if res is not None and res.audio_path and eff_lead_ms > 0:
+            ensure_wav_leading_silence(res.audio_path, min_lead_ms=eff_lead_ms)
         return _wrap_single_result(cleaned, res, elapsed)
 
     sentences = split_speaker_sentences(cleaned)
@@ -150,6 +286,8 @@ async def speak_plain_segmented(
         t0 = time.perf_counter()
         res = await tts.speak(cleaned)
         elapsed = int((time.perf_counter() - t0) * 1000)
+        if res is not None and res.audio_path and eff_lead_ms > 0:
+            ensure_wav_leading_silence(res.audio_path, min_lead_ms=eff_lead_ms)
         return _wrap_single_result(cleaned, res, elapsed)
 
     sem = asyncio.Semaphore(max(1, int(max_parallel or DEFAULT_MAX_PARALLEL)))
@@ -199,6 +337,8 @@ async def speak_plain_segmented(
         total_with_fallback = int((time.perf_counter() - t_all) * 1000)
         if one is None:
             return None
+        if one.audio_path and eff_lead_ms > 0:
+            ensure_wav_leading_silence(one.audio_path, min_lead_ms=eff_lead_ms)
         fallback_segs: tuple[TTSSegment, ...] = ()
         if one.audio_path:
             fallback_segs = (
@@ -256,6 +396,8 @@ async def speak_plain_segmented(
         one = await tts.speak(cleaned)
         total_with_fallback = int((time.perf_counter() - t_all) * 1000)
         if one is not None and one.audio_path:
+            if eff_lead_ms > 0:
+                ensure_wav_leading_silence(one.audio_path, min_lead_ms=eff_lead_ms)
             return TTSResult(
                 text=cleaned,
                 provider=one.provider or provider or "segmented",
@@ -272,6 +414,8 @@ async def speak_plain_segmented(
         final_path = str(ok_paths[0])
         final_mime = segments[0].mime_type or "audio/wav"
     else:
+        if eff_lead_ms > 0:
+            ensure_wav_leading_silence(concat_path, min_lead_ms=eff_lead_ms)
         final_path = str(concat_path)
         final_mime = "audio/wav"
 

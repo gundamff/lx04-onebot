@@ -30,6 +30,16 @@
       justify-content: center;
       padding: 0;
       background: #000000;
+      transition: background 0.25s ease;
+    }
+    .pet-page.has-custom-bg .pet-video {
+      background: transparent;
+    }
+    .pet-page.has-custom-bg .pet-shield {
+      background: transparent;
+    }
+    .pet-page.has-custom-bg .cap-pane {
+      background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(7, 11, 20, 0.78) 38%, rgba(7, 11, 20, 0.92) 100%);
     }
 
     .pet-pane {
@@ -270,17 +280,42 @@
       transform-origin: center center;
       transform: scaleY(0.18);
     }
-    .cap-home {
+    .cap-actions {
       position: absolute;
       top: 8px;
       right: 14px;
       z-index: 20;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: rgba(15, 23, 42, 0.52);
-      color: rgba(203, 213, 225, 0.78);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .cap-stop {
+      display: none;
+      border: 1px solid rgba(251, 113, 133, 0.56);
+      background: rgba(136, 19, 55, 0.72);
+      color: #ffe4e6;
       border-radius: 999px;
-      padding: 2px 9px;
+      padding: 2px 10px;
       font-size: 10.5px;
+      line-height: 1.35;
+      cursor: pointer;
+    }
+    .cap-stop.is-visible {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .cap-stop:active {
+      transform: scale(0.95);
+    }
+    .cap-home {
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.66);
+      color: rgba(226, 232, 240, 0.86);
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 10.5px;
+      line-height: 1.35;
       cursor: pointer;
     }
 
@@ -474,8 +509,11 @@
   </style>
 </head>
 <body>
-  <div class="pet-page st-idle" id="petPage" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
-    <button class="cap-home" id="chome" type="button">待机</button>
+  <div class="pet-page st-idle" id="petPage" data-orb-state="idle" data-desktop-plugin="dsh-pet" data-pet-mode="self-hosted" data-pet-fallback="false">
+    <div class="cap-actions">
+      <button class="cap-stop" id="cstop" type="button" hidden aria-hidden="true">停止</button>
+      <button class="cap-home" id="chome" type="button">待机</button>
+    </div>
     <div class="cap-top">
       <span class="cap-pill">
         <span class="pet-dot"></span>
@@ -494,7 +532,7 @@
     </div>
 
     <div class="pet-pane">
-      <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
+      <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动，处理中双击停止）">
         <div class="pet-actor" id="petActor">
           <div class="pet-shield" id="petShield" aria-hidden="true"></div>
           <video class="pet-video" id="petVideo" data-slot="a" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
@@ -532,9 +570,12 @@
     </div>
   </div>
 
+  <script src="/static/desktop-session-shell.js"></script>
   <script>
   (function () {
     "use strict";
+
+    var Shell = (typeof window !== "undefined" && window.Lx04DesktopShell) ? window.Lx04DesktopShell : null;
 
     function qs(name) {
       try {
@@ -594,10 +635,14 @@
     var caboxEl = document.getElementById("cabox");
     var caEl = document.getElementById("ca");
     var homeBtnEl = document.getElementById("chome");
+    var stopBtnEl = document.getElementById("cstop");
 
     var curOrbState = "idle";
     var curThinkStage = "";
     var curThinkDetail = "";
+    var hasCustomBg = false;
+    var pokeCount = 0;
+    var stopCount = 0;
     var activeIdx = 0;
     var hasFirstFrame = false;
     var activeClipFile = "";
@@ -689,12 +734,76 @@
     }
 
     function pickClipForState(orbState, thinkingStage) {
+      if (Shell && typeof Shell.resolvePluginState === "function") {
+        var resolved = Shell.resolvePluginState("dsh-pet", orbState, thinkingStage);
+        if (resolved && resolved.value && resolved.value.clip) {
+          return resolved.value.clip;
+        }
+      }
       var st = String(orbState || "idle").toLowerCase();
       var tg = String(thinkingStage || "").toLowerCase();
       if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {
         return STATE_CLIPS.synthesizing;
       }
       return STATE_CLIPS[st] || STATE_CLIPS.idle;
+    }
+
+    function syncPageClasses() {
+      if (!pageEl) return;
+      var fb = pageEl.classList.contains("is-fallback");
+      pageEl.className = "pet-page st-" + curOrbState
+        + (fb ? " is-fallback" : "")
+        + (hasCustomBg ? " has-custom-bg" : "");
+      pageEl.setAttribute("data-orb-state", curOrbState);
+    }
+
+    function applyBackground(pbCfg) {
+      if (!pageEl || !pbCfg) return;
+      if (Shell && typeof Shell.applyDesktopBackground === "function") {
+        var res = Shell.applyDesktopBackground(pageEl, pbCfg, { baseUrl: "" });
+        hasCustomBg = !!res.isCustom;
+        syncPageClasses();
+        return;
+      }
+      var bgColor = String(pbCfg.desktop_bg_color || "#000000");
+      var bgType = String(pbCfg.desktop_bg_type || "solid").toLowerCase();
+      var bgGrad = String(pbCfg.desktop_bg_gradient || "");
+      var bgImg = String(pbCfg.desktop_bg_image_url || "");
+      if (bgType === "gradient" && bgGrad) {
+        pageEl.style.background = bgGrad;
+        hasCustomBg = true;
+      } else if (bgType === "image" && bgImg) {
+        pageEl.style.background = bgColor + ' url("' + bgImg + '") center center / cover no-repeat';
+        hasCustomBg = true;
+      } else {
+        pageEl.style.background = bgColor;
+        hasCustomBg = (bgColor.toLowerCase() !== "#000000" && bgColor.toLowerCase() !== "#000");
+      }
+      syncPageClasses();
+    }
+
+    function isProcessingNow() {
+      if (Shell && typeof Shell.isProcessingState === "function") {
+        return Shell.isProcessingState(curOrbState, ttsActive);
+      }
+      return curOrbState === "listening" || curOrbState === "thinking" || curOrbState === "speaking" || !!ttsActive;
+    }
+
+    function stopTurn(reason) {
+      stopCount += 1;
+      clearTimeout(returnTimer);
+      returnTimer = null;
+      if (Shell && typeof Shell.requestStopTurn === "function") {
+        return Shell.requestStopTurn("", reason || "user_stop", applySnap);
+      }
+      return fetch("/api/orb/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason || "user_stop", push_phonebox: true, stop_speaker: true })
+      })
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (d) { if (d && d.orb) applySnap(d.orb); return d; })
+        .catch(function () { return null; });
     }
 
     function clipUrl(filename) {
@@ -954,6 +1063,7 @@
     });
 
     function handlePoke() {
+      pokeCount += 1;
       triggerSquash();
       if (!CLICK_CLIPS.length) return;
       var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
@@ -971,13 +1081,21 @@
     }
 
     if (stageEl) {
-      stageEl.addEventListener("click", handlePoke);
-      stageEl.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          handlePoke();
-        }
-      });
+      if (Shell && typeof Shell.bindStageInteractions === "function") {
+        Shell.bindStageInteractions(stageEl, {
+          isProcessing: isProcessingNow,
+          onPoke: handlePoke,
+          onStop: stopTurn
+        });
+      } else {
+        stageEl.addEventListener("click", handlePoke);
+        stageEl.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            handlePoke();
+          }
+        });
+      }
     }
 
     function goHome() {
@@ -1014,6 +1132,7 @@
     }
 
     if (homeBtnEl) homeBtnEl.addEventListener("click", goHome);
+    if (stopBtnEl) stopBtnEl.addEventListener("click", function () { stopTurn("stop_btn"); });
     if (caboxEl) {
       ["touchstart", "wheel", "pointerdown"].forEach(function (ev) {
         caboxEl.addEventListener(ev, function () {
@@ -1215,12 +1334,20 @@
       curThinkStage = tg;
       ttsActive = !!s.tts_active;
       keepOrbActive = !!s.keep_orb;
-      if (s.phonebox && s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+      if (s.phonebox && typeof s.phonebox === "object") {
+        if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
+        applyBackground(s.phonebox);
+      }
 
-      if (pageEl) {
-        var fb = pageEl.classList.contains("is-fallback");
-        pageEl.className = "pet-page st-" + st + (fb ? " is-fallback" : "");
-        pageEl.setAttribute("data-orb-state", st);
+      syncPageClasses();
+
+      if (Shell && typeof Shell.syncStopButton === "function") {
+        Shell.syncStopButton(stopBtnEl, st, ttsActive);
+      } else if (stopBtnEl) {
+        var _showStop = isProcessingNow();
+        stopBtnEl.classList.toggle("is-visible", _showStop);
+        if (_showStop) stopBtnEl.removeAttribute("hidden");
+        else stopBtnEl.setAttribute("hidden", "");
       }
 
       if (st === "listening" || st === "thinking" || st === "speaking" || ttsActive || keepOrbActive) {
@@ -1281,22 +1408,38 @@
       }
     }
 
+    if (Shell && typeof Shell.registerPlugin === "function") {
+      Shell.registerPlugin({
+        id: "dsh-pet",
+        title: "dsh-pet",
+        capabilities: Shell.BUILTIN_STATE_MAPS["dsh-pet"].capabilities,
+        resolveState: function (st, stage) { return Shell.resolvePluginState("dsh-pet", st, stage); },
+        onPoke: handlePoke
+      });
+    }
+
     window.Lx04StandalonePet = {
+      pluginId: "dsh-pet",
       applySnap: applySnap,
       pickClipForState: pickClipForState,
       handlePoke: handlePoke,
+      stopTurn: stopTurn,
       goHome: goHome,
       mdToPlain: mdToPlain,
       stateClips: STATE_CLIPS,
       clickClips: CLICK_CLIPS,
       getStatus: function () {
         return {
+          pluginId: "dsh-pet",
           orbState: curOrbState,
           hasFirstFrame: hasFirstFrame,
           activeSlot: activeIdx,
           activeClipFile: activeClipFile,
           pendingSwap: pendingSwap,
           oneShotPlaying: oneShotPlaying,
+          hasCustomBg: hasCustomBg,
+          pokeCount: pokeCount,
+          stopCount: stopCount,
           questionCollapsed: cqEl ? (cqEl.hasAttribute("hidden") || cqEl.classList.contains("is-collapsed")) : true,
           scrollable: caboxEl ? caboxEl.classList.contains("is-scrollable") : false,
           scrollTop: caboxEl ? caboxEl.scrollTop : 0

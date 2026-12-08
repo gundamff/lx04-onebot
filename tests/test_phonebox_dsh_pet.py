@@ -771,3 +771,19 @@ def test_dsh_pet_seamless_dual_video_and_centered_caption_scroll() -> None:
     assert 'actor.classList.remove("is-ready")' not in w_pet["options"]["html"]
     assert ".cap-a-box.is-scrollable" in w_cap["options"]["html"]
     assert "align-items: center" in w_cap["options"]["html"]
+
+    # 4) Unified desktop session shell, stop button, status badge, and background hooks across both pages
+    assert 'src="/static/desktop-session-shell.js"' in orb_html
+    assert 'src="/static/desktop-session-shell.js"' in pet_html
+    assert 'data-desktop-plugin="aora-bot"' in orb_html
+    assert 'data-desktop-plugin="dsh-pet"' in pet_html
+    assert 'id="pbStopBtn"' in orb_html
+    assert 'id="cstop"' in pet_html
+    assert 'id="pbBadge"' in orb_html
+    assert 'id="petBadge"' in pet_html
+    assert "has-custom-bg" in orb_html
+    assert "has-custom-bg" in pet_html
+    assert 'id="cstop"' in w_cap["options"]["html"]
+    assert "/api/orb/stop" in w_pet["options"]["html"]
+    assert "/api/orb/stop" in w_cap["options"]["html"]
+

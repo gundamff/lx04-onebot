@@ -8,6 +8,8 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -56,6 +58,25 @@ public final class LocalAudioGate {
 
     public void restoreAsync(final String reason) {
         io.execute(() -> restore(reason));
+    }
+
+    /**
+     * Synchronously drain any prior queued mute/restore ops on the single-thread gate executor
+     * and verify master_mute is OFF before MediaPlayer.start() begins playback.
+     *
+     * Must be called from a background thread (never main UI thread) to eliminate the race
+     * where MediaPlayer.onPrepared starts audio while restoreAsync() is still running
+     * `/system/bin/service call audio 7 i32 0`, which previously clipped leading TTS syllables.
+     */
+    public boolean ensureUnmutedForPlayback(final String reason) {
+        try {
+            Future<Boolean> fut = io.submit(() -> restore(reason));
+            Boolean changed = fut.get(1500L, TimeUnit.MILLISECONDS);
+            return Boolean.TRUE.equals(changed);
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureUnmutedForPlayback fallback reason=" + reason + " " + t);
+            return restore(reason + "_sync_fallback");
+        }
     }
 
     public void bumpAsync(final String reason) {

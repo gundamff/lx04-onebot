@@ -304,10 +304,84 @@
       justify-content: center;
       flex: 0 0 auto;
       overflow: hidden;
+      position: relative;
+      border: 1px solid rgba(148,163,184,.18);
+      transition: background .2s ease;
     }
     .orb-preview-stage aora-bot { display: none; }
     .orb-preview-stage.has-aora aora-bot { display: block; }
     .orb-preview-stage.has-aora .mini-fallback-orb { display: none; }
+    .dsh-preview-stage {
+      cursor: pointer;
+    }
+    .dsh-preview-stage.is-squashing {
+      animation: previewSquash .36s cubic-bezier(.22,1,.36,1);
+    }
+    .dsh-preview-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 40%;
+      transform: scale(1.25);
+      background: transparent;
+      display: block;
+      pointer-events: none;
+    }
+    .dsh-preview-stage.is-fallback .dsh-preview-video { display: none; }
+    .dsh-preview-stage .mini-fallback-orb { display: none; }
+    .dsh-preview-stage.is-fallback .mini-fallback-orb { display: block; }
+    @keyframes previewSquash {
+      0% { transform: scale(1, 1); }
+      28% { transform: scale(1.12, 0.88); }
+      62% { transform: scale(0.95, 1.06); }
+      100% { transform: scale(1, 1); }
+    }
+    .bg-swatch-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 6px;
+      align-items: center;
+    }
+    .bg-swatch {
+      appearance: none;
+      border: 1.5px solid rgba(148,163,184,.35);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      color: #e2e8f0;
+      background: rgba(15,23,42,.72);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .bg-swatch-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1px solid rgba(255,255,255,.32);
+      display: inline-block;
+    }
+    .bg-swatch.active {
+      border-color: var(--primary);
+      background: rgba(56,189,248,.16);
+    }
+    .color-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    input[type="color"] {
+      width: 42px;
+      height: 36px;
+      padding: 2px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
     .mini-fallback-orb {
       width: 58px;
       height: 58px;
@@ -491,7 +565,7 @@
             <div id="deliverySummaryBox" class="delivery-box is-live">
               <strong id="deliverySummaryTitle">当前推荐组合：</strong>
               <span id="deliverySummaryDesc">原生小爱同学唤醒 + 轮次对话 + OneBot（AstrBot 等助手）+ 语音主动播报。</span>
-              <div id="wizardFlowPreview" class="flow-preview">本组合共 5 步：能力组合 → 语音与播报 → OneBot 连接 → 核对与保存 → 音箱桌面配置</div>
+              <div id="wizardFlowPreview" class="flow-preview">本组合共 5 步：能力组合 → 语音与播报 → 助手后端 → 核对与保存 → 音箱桌面配置</div>
             </div>
           </section>
 
@@ -603,25 +677,61 @@
 
           <!-- Step: backend (only when axBackend === onebot) -->
           <section class="wizard-step hidden" data-step="backend" data-active="false" hidden>
-            <p class="step-hint">设置 OneBot 助手的连接方式；选择「原版小爱」或「实时语音服务」时会自动跳过本步。</p>
+            <p class="step-hint">先选择你要接入的助手后端，再按提示填写地址与鉴权信息；选择「原版小爱」或「实时语音服务」时会自动跳过本步。</p>
             <div id="backendOnebotPanel" class="nested">
-              <h3>OneBot 助手连接</h3>
-              <div class="grid-2">
-                <label class="field">
-                  <span>连接模式</span>
-                  <select id="obMode">
-                    <option value="reverse_ws">反向 WebSocket（连 AstrBot）</option>
-                    <option value="local_echo_ws">本机回声测试</option>
-                    <option value="mock">离线测试回复</option>
-                    <option value="forward_ws">正向 WebSocket</option>
-                  </select>
-                </label>
-                <label class="field" id="obUrlField">
-                  <span>连接地址</span>
-                  <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
-                </label>
+              <h3>选择助手后端</h3>
+              <label class="field">
+                <span>后端类型</span>
+                <select id="backendTypeSelect">
+                  <option value="astrbot">AstrBot（推荐 · 接入 AstrBot 助手）</option>
+                  <option value="dsh">DSH（接入 DSH 助手）</option>
+                  <option value="grok_bot">Grok Bot（接入 Grok Bot 助手）</option>
+                  <option value="hermes">Hermes（接入 Hermes 助手）</option>
+                  <option value="local_echo">本机回声测试（免外部助手快速自测）</option>
+                  <option value="offline_mock">离线模拟回复（不连网调试）</option>
+                  <option value="custom">自定义兼容助手</option>
+                </select>
+              </label>
+              <p id="backendTypeHint" class="hint" style="margin-top:0;margin-bottom:10px;">连接本机或局域网中的 AstrBot，填入服务地址即可使用。</p>
+
+              <div id="backendRemotePanel" class="nested" style="margin-top:8px;">
+                <h3 id="backendRemoteTitle">AstrBot 连接配置</h3>
+                <div class="grid-2">
+                  <label class="field" id="obUrlField">
+                    <span id="obUrlLabel">助手服务地址</span>
+                    <input id="obReverseUrl" type="text" placeholder="ws://127.0.0.1:6199/ws" />
+                  </label>
+                  <label class="field" id="obTokenField">
+                    <span>访问密钥 / Token（可选，保存在本机，不会上传）</span>
+                    <input id="obAccessToken" type="password" placeholder="留空表示保持已保存或无需鉴权" autocomplete="off" />
+                  </label>
+                </div>
+                <p id="obTokenHint" class="hint" style="margin-top:0;"></p>
+                <div id="obForwardPanel" class="grid-2 hidden" style="margin-top:10px;" hidden>
+                  <label class="field">
+                    <span>本机监听地址</span>
+                    <input id="obForwardHost" type="text" value="127.0.0.1" placeholder="127.0.0.1" />
+                  </label>
+                  <label class="field">
+                    <span>本机监听端口</span>
+                    <input id="obForwardPort" type="number" min="1" max="65535" value="8080" />
+                  </label>
+                </div>
+                <details class="advanced-fold" id="backendAdvancedDetails" style="margin-top:10px;">
+                  <summary>高级连接选项（一般无需修改）</summary>
+                  <label class="field" style="margin-bottom:4px;">
+                    <span>底层连接方式</span>
+                    <select id="obMode">
+                      <option value="reverse_ws">主动连接助手服务（推荐）</option>
+                      <option value="forward_ws">等待外部助手主动连入</option>
+                      <option value="local_echo_ws">本机回声测试</option>
+                      <option value="mock">离线模拟回复</option>
+                    </select>
+                  </label>
+                  <p id="obModeHint" class="hint">默认由本机主动连接助手服务地址；仅在特殊部署下才需要更改。</p>
+                </details>
               </div>
-              <p id="obModeHint" class="hint">反向 WebSocket 模式下，主动连接到 AstrBot 等 OneBot 助手。</p>
+
               <div class="btn-row">
                 <button type="button" id="pbTestConnBtnInline" class="btn">测试助手连通</button>
                 <span id="pbConnInlineFeedback" class="status-line" style="margin:0;"></span>
@@ -670,31 +780,31 @@
             <div class="pet-choice-grid" id="desktopPetPicker" role="radiogroup" aria-label="选择音箱桌面形象">
               <button type="button" class="pet-card is-selected" id="petCardOrb" data-pet-choice="laoai-orb" role="radio" aria-checked="true">
                 <div class="pet-card-top">
-                  <span class="pet-card-title">⚪ 表情球</span>
+                  <span class="pet-card-title">⚪ aora-bot</span>
                   <span class="pet-card-tag" id="petTagOrb">当前选择</span>
                 </div>
-                <span class="pet-card-desc">动态表情角色，可自由搭配角色造型、画风、变体、配色与脸型。</span>
+                <span class="pet-card-desc">动态表情角色，可自由搭配角色造型、画风、变体、配色与脸型，点按可触发互动动画。</span>
                 <span class="pet-card-credit">Powered by Aora Bot</span>
               </button>
               <button type="button" class="pet-card" id="petCardDshPet" data-pet-choice="laoai-dsh-pet" role="radio" aria-checked="false">
                 <div class="pet-card-top">
-                  <span class="pet-card-title">🐾 自托管桌宠</span>
+                  <span class="pet-card-title">🐾 dsh-pet</span>
                   <span class="pet-card-tag" id="petTagDshPet">可选</span>
                 </div>
-                <span class="pet-card-desc">内置动画桌宠，随待机/聆听/思考/播报切换动作，点按可触发互动。</span>
-                <span class="pet-card-credit">内置动画素材 · 开箱即用</span>
+                <span class="pet-card-desc">自托管动画桌宠，随待机/聆听/思考/播报切换动作，点按可触发随机互动与 Q 弹反馈。</span>
+                <span class="pet-card-credit">Powered by dsh-pet · 自托管动画素材</span>
               </button>
             </div>
 
             <div id="pbCustomPageNotice" class="delivery-box hidden" style="margin-top:0;margin-bottom:10px;">
               <strong>当前使用自定义桌面页：</strong>
-              <span id="pbCustomPageName"></span>（保留你的现有设置；点选上方卡片可切换为表情球或自托管桌宠）。
+              <span id="pbCustomPageName"></span>（保留你的现有设置；点选上方卡片可切换为 aora-bot 或 dsh-pet）。
             </div>
 
             <!-- Only expanded when laoai-orb is selected -->
             <div class="nested" id="pbOrbStylePanel">
               <div class="orb-custom-head">
-                <h3>表情球外观搭配</h3>
+                <h3>aora-bot 外观搭配</h3>
                 <span class="powered-mini">Powered by <a href="https://github.com/sam70361/aora-bot" target="_blank" rel="noopener noreferrer">Aora Bot</a></span>
               </div>
 
@@ -747,12 +857,94 @@
 
             <!-- Only expanded when laoai-dsh-pet is selected -->
             <div class="nested hidden" id="pbDshPetPanel" hidden>
-              <h3>自托管桌宠说明</h3>
-              <p class="hint" style="margin-top:0;margin-bottom:8px;">开箱即用，无需额外运行第三方程序。桌宠会根据待机、聆听、思考和播报自动切换动作，点按屏幕可触发随机互动与 Q 弹反馈（支持点击互动，暂不支持拖拽）。</p>
+              <div class="orb-custom-head">
+                <h3>dsh-pet 桌宠预览与说明</h3>
+                <span class="powered-mini">Powered by <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer">dsh-pet</a></span>
+              </div>
+
+              <div class="orb-preview-row">
+                <div class="orb-preview-stage dsh-preview-stage" id="pbDshPetPreviewStage" role="button" tabindex="0" aria-label="dsh-pet 桌宠实时预览（点击互动）" title="点击预览戳一下互动">
+                  <video id="pbDshPetPreviewVideo" class="dsh-preview-video" muted playsinline autoplay loop preload="metadata"></video>
+                  <div class="mini-fallback-orb" id="pbDshPetPreviewFallback" aria-hidden="true">
+                    <div class="mini-fallback-eye l"></div>
+                    <div class="mini-fallback-eye r"></div>
+                    <div class="mini-fallback-mouth"></div>
+                  </div>
+                </div>
+                <div class="orb-preview-info">
+                  <div class="orb-preview-title" id="pbDshPetPreviewTitle">dsh-pet · 待机状态</div>
+                  <p class="hint" id="pbDshPetPreviewHint" style="margin-top:3px;">点击下方状态切换动作，或直接点击预览画面测试戳一下互动。</p>
+                  <div class="orb-state-chips" id="pbDshPetStateChips" role="group" aria-label="dsh-pet 预览状态">
+                    <button type="button" class="mini-chip active" data-dsh-state="idle">待机</button>
+                    <button type="button" class="mini-chip" data-dsh-state="listening">聆听</button>
+                    <button type="button" class="mini-chip" data-dsh-state="thinking">思考</button>
+                    <button type="button" class="mini-chip" data-dsh-state="speaking">播报</button>
+                    <button type="button" class="mini-chip" data-dsh-state="error">出错</button>
+                    <button type="button" class="mini-chip" id="pbDshPetPokeBtn">戳一下</button>
+                  </div>
+                </div>
+              </div>
+
+              <p class="hint" style="margin-top:0;margin-bottom:8px;">开箱即用，无需额外运行第三方程序。桌宠与 aora-bot 共用同一套对话与点按流程：单击触发互动，处理中双击或点「停止」可中断当前回合。</p>
               <p class="hint" style="margin-top:0;margin-bottom:8px;">默认角色动画素材源自 <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">PC2005-cloud/dsh-pet</a>（大肥鱼社区二创，遵循 CC BY-NC-SA 4.0 非商用共享协议）。</p>
               <div class="btn-row" style="margin-top:8px;">
                 <button type="button" id="pbProbeDshPetBtn" class="btn">检查桌宠素材</button>
                 <span id="dshPetProbeBadge" class="pill warn">桌宠素材未检查</span>
+              </div>
+            </div>
+
+            <!-- Shared desktop background config for both aora-bot and dsh-pet -->
+            <div class="nested" id="pbBgPanel">
+              <h3>桌面背景（aora-bot 与 dsh-pet 共用）</h3>
+              <div class="grid-2">
+                <label class="field">
+                  <span>背景类型</span>
+                  <select id="pbBgType">
+                    <option value="solid">纯色背景</option>
+                    <option value="gradient">轻量渐变</option>
+                    <option value="image">图片链接</option>
+                  </select>
+                </label>
+                <div id="pbBgSolidPanel">
+                  <label class="field">
+                    <span>背景颜色</span>
+                    <div class="color-input-row">
+                      <input id="pbBgColorPicker" type="color" value="#000000" aria-label="选择背景色" />
+                      <input id="pbBgColor" type="text" value="#000000" placeholder="#000000" />
+                    </div>
+                  </label>
+                </div>
+              </div>
+              <div id="pbBgSolidSwatches" class="bg-swatch-row">
+                <button type="button" class="bg-swatch active" data-bg-color="#000000"><span class="bg-swatch-dot" style="background:#000000;"></span>纯黑</button>
+                <button type="button" class="bg-swatch" data-bg-color="#070b14"><span class="bg-swatch-dot" style="background:#070b14;"></span>深空蓝</button>
+                <button type="button" class="bg-swatch" data-bg-color="#0f172a"><span class="bg-swatch-dot" style="background:#0f172a;"></span>雾蓝灰</button>
+                <button type="button" class="bg-swatch" data-bg-color="#141022"><span class="bg-swatch-dot" style="background:#141022;"></span>夜幕紫</button>
+                <button type="button" class="bg-swatch" data-bg-color="#0a1a14"><span class="bg-swatch-dot" style="background:#0a1a14;"></span>森夜绿</button>
+                <button type="button" class="bg-swatch" data-bg-color="#1c1410"><span class="bg-swatch-dot" style="background:#1c1410;"></span>暖木棕</button>
+              </div>
+              <div id="pbBgGradientPanel" class="hidden" hidden>
+                <label class="field">
+                  <span>渐变预设</span>
+                  <select id="pbBgGradientPreset">
+                    <option value="linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)">深蓝夜空</option>
+                    <option value="linear-gradient(135deg, #0f172a 0%, #1e1b4b 55%, #090d16 100%)">极光靛紫</option>
+                    <option value="linear-gradient(135deg, #06131a 0%, #0d2b36 52%, #071418 100%)">幽海青蓝</option>
+                    <option value="linear-gradient(135deg, #1b1118 0%, #2b1826 52%, #0e0a12 100%)">暖霞暗玫</option>
+                    <option value="linear-gradient(135deg, #07140f 0%, #102a1f 52%, #060f0b 100%)">静谧松林</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>CSS 渐变（可选自定义）</span>
+                  <input id="pbBgGradient" type="text" value="linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)" />
+                </label>
+              </div>
+              <div id="pbBgImagePanel" class="hidden" hidden>
+                <label class="field">
+                  <span>背景图片地址（支持 /static/... 或 http(s)://...）</span>
+                  <input id="pbBgImageUrl" type="text" placeholder="例如：http://192.168.1.100:8875/static/wallpaper.jpg" />
+                </label>
+                <p class="hint" style="margin-top:0;">建议选用 800×480 左右的轻量深色图片，保证 4 寸屏流畅显示与字幕清晰可读。</p>
               </div>
             </div>
 
@@ -778,8 +970,8 @@
                 <label class="field">
                   <span>唤醒切入目标页</span>
                   <select id="pbWakePageSelect">
-                    <option value="laoai-orb">⚪ 表情球（laoai-orb）</option>
-                    <option value="laoai-dsh-pet">🐾 自托管桌宠（laoai-dsh-pet）</option>
+                    <option value="laoai-orb">⚪ aora-bot（laoai-orb）</option>
+                    <option value="laoai-dsh-pet">🐾 dsh-pet（laoai-dsh-pet）</option>
                     <option value="__custom__">自定义桌面页 ID…</option>
                   </select>
                 </label>
@@ -805,9 +997,9 @@
                 <label class="field">
                   <span>导出 / 预览目标</span>
                   <select id="pbPreviewPageKind">
-                    <option value="orb" selected>表情球（laoai-orb）</option>
-                    <option value="dsh_pet">自托管桌宠（laoai-dsh-pet）</option>
-                    <option value="all">两页打包（表情球 + 自托管桌宠）</option>
+                    <option value="orb" selected>aora-bot（laoai-orb）</option>
+                    <option value="dsh_pet">dsh-pet（laoai-dsh-pet）</option>
+                    <option value="all">两页打包（aora-bot + dsh-pet）</option>
                   </select>
                 </label>
               </div>
@@ -896,8 +1088,94 @@
       speaking: { aora: "dictating", emphasis: false, antics: false }
     };
 
+    var BACKEND_PRESETS = {
+      astrbot: {
+        label: "AstrBot",
+        defaultMode: "reverse_ws",
+        remote: true,
+        title: "AstrBot 连接配置",
+        urlLabel: "AstrBot 连接地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "连接本机或局域网中的 AstrBot，填入服务地址（通常端口 6199）与可选访问密钥即可。"
+      },
+      dsh: {
+        label: "DSH",
+        defaultMode: "reverse_ws",
+        remote: true,
+        title: "DSH 助手连接配置",
+        urlLabel: "DSH 连接地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "连接你的 DSH 助手服务，填入服务地址与可选鉴权 Token。"
+      },
+      grok_bot: {
+        label: "Grok Bot",
+        defaultMode: "reverse_ws",
+        remote: true,
+        title: "Grok Bot 连接配置",
+        urlLabel: "Grok Bot 连接地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "连接 Grok Bot 兼容助手服务，填入地址与可选访问密钥。"
+      },
+      hermes: {
+        label: "Hermes",
+        defaultMode: "reverse_ws",
+        remote: true,
+        title: "Hermes 助手连接配置",
+        urlLabel: "Hermes 连接地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "连接 Hermes 助手服务，填入地址与可选访问密钥。"
+      },
+      local_echo: {
+        label: "本机回声测试",
+        defaultMode: "local_echo_ws",
+        remote: false,
+        title: "本机回声测试",
+        urlLabel: "服务地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "免外部助手，本机启动模拟回声端快速自测完整语音与播报链路。"
+      },
+      offline_mock: {
+        label: "离线模拟回复",
+        defaultMode: "mock",
+        remote: false,
+        title: "离线模拟回复",
+        urlLabel: "服务地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "不连网，使用内置固定回复，适合离线验证音箱画面与播报。"
+      },
+      custom: {
+        label: "自定义兼容助手",
+        defaultMode: "reverse_ws",
+        remote: true,
+        title: "自定义兼容助手配置",
+        urlLabel: "兼容助手地址",
+        urlPlaceholder: "ws://127.0.0.1:6199/ws",
+        hint: "接入任何支持相同对话协议的外部助手，必要时可展开下方高级连接选项。"
+      }
+    };
+
+    var DSH_PET_PREVIEW_CLIPS = {
+      idle: { file: "待机呼吸休闲.webm", label: "待机状态" },
+      listening: { file: "工作状态-原地踱步张望.webm", label: "聆听状态" },
+      thinking: { file: "工作状态-思考冒泡.webm", label: "思考状态" },
+      speaking: { file: "工作状态-雀跃庆祝.webm", label: "播报状态" },
+      error: { file: "工作状态-垂头叹气冒汗.webm", label: "出错提示" }
+    };
+    var DSH_PET_POKE_CLIPS = [
+      "点击回应-开心跃动.webm",
+      "点击回应-挠痒咯咯笑.webm",
+      "点击回应-害羞惊讶.webm",
+      "点击回应-傲娇生气.webm",
+      "点击回应-元气挥手.webm",
+      "被吓一跳.webm",
+      "超大伸懒腰.webm"
+    ];
+
     var aoraCatalog = DEFAULT_AORA_CATALOG;
     var previewState = "idle";
+    var dshPreviewState = "idle";
+    var dshPreviewOneShotTimer = null;
+    var dshPreviewLastPoke = -1;
     var aoraPreviewLoaded = false;
     var aoraLoaderStarted = false;
     var currentStepKey = "axes";
@@ -932,7 +1210,7 @@
         steps.push({ key: "dialogue", label: "语音与播报", title: "语音与播报声音", sub: "按所选语音引擎设置音色与本机密钥" });
       }
       if (backend === "onebot") {
-        steps.push({ key: "backend", label: "OneBot 连接", title: "连接 OneBot 助手", sub: "对接 AstrBot 等助手并测试连通" });
+        steps.push({ key: "backend", label: "助手后端", title: "选择助手后端", sub: "先选后端类型，再填写对应地址与鉴权" });
       }
       steps.push({ key: "proactive", label: "核对与保存", title: "核对配置并保存", sub: "确认当前组合并保存到本机" });
       steps.push({ key: "phonebox", label: "音箱桌面配置", title: "音箱桌面配置", sub: "选择桌面形象并写入音箱桌面" });
@@ -1001,8 +1279,10 @@
       } else if (cur.key === "proactive") {
         footHint.textContent = "步骤 " + progressStr + " · 建议先保存配置，再进入音箱桌面配置";
       } else if (cur.key === "phonebox") {
-        footHint.textContent = "步骤 " + progressStr + " · 选好桌面形象并点击「写入音箱桌面」即可完成";
+        footHint.textContent = "步骤 " + progressStr + " · 选好桌面形象与背景并点击「写入音箱桌面」即可完成";
         ensureAoraPreviewBoot();
+        syncDshPetPreview();
+        applyBackgroundPreview();
         refreshSnippet();
       } else {
         footHint.textContent = "步骤 " + progressStr + " · " + cur.label;
@@ -1222,6 +1502,172 @@
       });
     }
 
+    /* ==================== Step 5: dsh-pet Live Preview & Desktop Background ==================== */
+    function dshClipUrl(filename) {
+      return "/static/dsh-pet-assets/webm/" + encodeURIComponent(filename);
+    }
+
+    function setDshPreviewFallback(on, reason) {
+      var stage = $("pbDshPetPreviewStage");
+      var hint = $("pbDshPetPreviewHint");
+      if (stage) stage.classList.toggle("is-fallback", !!on);
+      if (on && hint) {
+        hint.textContent = reason || "当前浏览器暂无法播放透明 WebM 预览，已降级为简洁占位，不影响保存与写入音箱。";
+      }
+    }
+
+    function playDshPreviewClip(filename, opts) {
+      opts = opts || {};
+      var vid = $("pbDshPetPreviewVideo");
+      if (!vid || !filename) return;
+      var src = dshClipUrl(filename);
+      vid.muted = true;
+      vid.loop = opts.loop !== false;
+      if (vid.getAttribute("data-src") !== src || opts.force) {
+        vid.setAttribute("data-src", src);
+        vid.src = src;
+      }
+      try {
+        var p = vid.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(function () {});
+        }
+      } catch (_) {}
+    }
+
+    function syncDshPetPreview() {
+      var info = DSH_PET_PREVIEW_CLIPS[dshPreviewState] || DSH_PET_PREVIEW_CLIPS.idle;
+      var titleEl = $("pbDshPetPreviewTitle");
+      if (titleEl) titleEl.textContent = "dsh-pet · " + info.label;
+      var hintEl = $("pbDshPetPreviewHint");
+      var stage = $("pbDshPetPreviewStage");
+      if (hintEl && (!stage || !stage.classList.contains("is-fallback"))) {
+        hintEl.textContent = "点击下方状态切换动作，或直接点击预览画面测试戳一下互动。";
+      }
+      playDshPreviewClip(info.file, { loop: true });
+    }
+
+    function pokeDshPetPreview() {
+      var stage = $("pbDshPetPreviewStage");
+      if (stage) {
+        stage.classList.remove("is-squashing");
+        void stage.offsetWidth;
+        stage.classList.add("is-squashing");
+      }
+      var idx = Math.floor(Math.random() * DSH_PET_POKE_CLIPS.length);
+      if (DSH_PET_POKE_CLIPS.length > 1 && idx === dshPreviewLastPoke) {
+        idx = (idx + 1) % DSH_PET_POKE_CLIPS.length;
+      }
+      dshPreviewLastPoke = idx;
+      var clip = DSH_PET_POKE_CLIPS[idx];
+      var titleEl = $("pbDshPetPreviewTitle");
+      if (titleEl) titleEl.textContent = "dsh-pet · 互动：" + clip.replace(/\.webm$/i, "");
+      clearTimeout(dshPreviewOneShotTimer);
+      playDshPreviewClip(clip, { loop: false, force: true });
+      dshPreviewOneShotTimer = setTimeout(function () {
+        dshPreviewOneShotTimer = null;
+        syncDshPetPreview();
+      }, 2800);
+    }
+
+    if ($("pbDshPetPreviewVideo")) {
+      $("pbDshPetPreviewVideo").addEventListener("loadeddata", function () { setDshPreviewFallback(false); });
+      $("pbDshPetPreviewVideo").addEventListener("error", function () { setDshPreviewFallback(true); });
+      $("pbDshPetPreviewVideo").addEventListener("ended", function () {
+        if (dshPreviewOneShotTimer) {
+          clearTimeout(dshPreviewOneShotTimer);
+          dshPreviewOneShotTimer = null;
+          syncDshPetPreview();
+        }
+      });
+    }
+    if ($("pbDshPetPreviewStage")) {
+      $("pbDshPetPreviewStage").addEventListener("click", pokeDshPetPreview);
+      $("pbDshPetPreviewStage").addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pokeDshPetPreview(); }
+      });
+    }
+    if ($("pbDshPetPokeBtn")) {
+      $("pbDshPetPokeBtn").addEventListener("click", pokeDshPetPreview);
+    }
+    var dshChips = document.querySelectorAll("#pbDshPetStateChips .mini-chip[data-dsh-state]");
+    for (var dci = 0; dci < dshChips.length; dci++) {
+      dshChips[dci].addEventListener("click", function (e) {
+        var btn = e.currentTarget;
+        dshPreviewState = btn.getAttribute("data-dsh-state") || "idle";
+        for (var k = 0; k < dshChips.length; k++) {
+          dshChips[k].classList.toggle("active", dshChips[k] === btn);
+        }
+        clearTimeout(dshPreviewOneShotTimer);
+        dshPreviewOneShotTimer = null;
+        syncDshPetPreview();
+      });
+    }
+
+    function getBackgroundPreviewCss() {
+      var t = ($("pbBgType") && $("pbBgType").value) || "solid";
+      var c = ($("pbBgColor") && $("pbBgColor").value.trim()) || "#000000";
+      var g = ($("pbBgGradient") && $("pbBgGradient").value.trim()) || "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)";
+      var img = ($("pbBgImageUrl") && $("pbBgImageUrl").value.trim()) || "";
+      if (t === "gradient" && g) return g;
+      if (t === "image" && img) return c + ' url("' + img + '") center center / cover no-repeat';
+      return c;
+    }
+
+    function applyBackgroundPreview() {
+      var bgCss = getBackgroundPreviewCss();
+      ["pbAoraPreviewStage", "pbDshPetPreviewStage"].forEach(function (id) {
+        var el = $(id);
+        if (el) el.style.background = bgCss;
+      });
+    }
+
+    function syncBackgroundPanels() {
+      var t = ($("pbBgType") && $("pbBgType").value) || "solid";
+      show($("pbBgSolidPanel"), t === "solid" || t === "image");
+      show($("pbBgSolidSwatches"), t === "solid");
+      show($("pbBgGradientPanel"), t === "gradient");
+      show($("pbBgImagePanel"), t === "image");
+      var curColor = (($("pbBgColor") && $("pbBgColor").value) || "#000000").trim().toLowerCase();
+      var swatches = document.querySelectorAll("#pbBgSolidSwatches .bg-swatch");
+      for (var i = 0; i < swatches.length; i++) {
+        swatches[i].classList.toggle("active", (swatches[i].getAttribute("data-bg-color") || "").toLowerCase() === curColor);
+      }
+      applyBackgroundPreview();
+    }
+
+    if ($("pbBgType")) $("pbBgType").addEventListener("change", syncBackgroundPanels);
+    if ($("pbBgColorPicker")) {
+      $("pbBgColorPicker").addEventListener("input", function () {
+        $("pbBgColor").value = $("pbBgColorPicker").value;
+        syncBackgroundPanels();
+      });
+    }
+    if ($("pbBgColor")) {
+      $("pbBgColor").addEventListener("input", function () {
+        var v = $("pbBgColor").value.trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(v) && $("pbBgColorPicker")) $("pbBgColorPicker").value = v;
+        syncBackgroundPanels();
+      });
+    }
+    var bgSwatchBtns = document.querySelectorAll("#pbBgSolidSwatches .bg-swatch");
+    for (var bsi = 0; bsi < bgSwatchBtns.length; bsi++) {
+      bgSwatchBtns[bsi].addEventListener("click", function (e) {
+        var col = e.currentTarget.getAttribute("data-bg-color") || "#000000";
+        $("pbBgColor").value = col;
+        if ($("pbBgColorPicker")) $("pbBgColorPicker").value = col;
+        syncBackgroundPanels();
+      });
+    }
+    if ($("pbBgGradientPreset")) {
+      $("pbBgGradientPreset").addEventListener("change", function () {
+        $("pbBgGradient").value = $("pbBgGradientPreset").value;
+        applyBackgroundPreview();
+      });
+    }
+    if ($("pbBgGradient")) $("pbBgGradient").addEventListener("input", applyBackgroundPreview);
+    if ($("pbBgImageUrl")) $("pbBgImageUrl").addEventListener("input", applyBackgroundPreview);
+
     /* ==================== Step 5: Desktop Pet Picker Sync ==================== */
     function getSelectedDesktopPageId() {
       return ($("pbOrbPageId").value || "laoai-orb").trim() || "laoai-orb";
@@ -1261,7 +1707,9 @@
         ensureAoraPreviewBoot();
       } else if (isDsh) {
         $("pbPreviewPageKind").value = "dsh_pet";
+        syncDshPetPreview();
       }
+      applyBackgroundPreview();
       syncWakePageSelectFromInput(curId);
     }
 
@@ -1335,18 +1783,54 @@
       show($("rtKeyPanel"), needsCloud);
     }
 
+    function inferBackendTypeFromMode(modeVal) {
+      var m = String(modeVal || "reverse_ws").toLowerCase();
+      if (m === "local_echo_ws") return "local_echo";
+      if (m === "mock") return "offline_mock";
+      if (m === "forward_ws") return "custom";
+      return "astrbot";
+    }
+
+    function applyBackendTypeDefaults() {
+      var sel = $("backendTypeSelect");
+      if (!sel) return;
+      var preset = BACKEND_PRESETS[sel.value] || BACKEND_PRESETS.astrbot;
+      if (sel.value === "local_echo") {
+        $("obMode").value = "local_echo_ws";
+      } else if (sel.value === "offline_mock") {
+        $("obMode").value = "mock";
+      } else if (sel.value !== "custom") {
+        $("obMode").value = preset.defaultMode || "reverse_ws";
+      } else if ($("obMode").value === "local_echo_ws" || $("obMode").value === "mock") {
+        $("obMode").value = "reverse_ws";
+      }
+      refreshOnebotPanels();
+      refreshComboReview();
+    }
+
     function refreshOnebotPanels() {
+      var bType = ($("backendTypeSelect") && $("backendTypeSelect").value) || "astrbot";
+      var preset = BACKEND_PRESETS[bType] || BACKEND_PRESETS.astrbot;
       var m = $("obMode").value;
-      show($("obUrlField"), m === "reverse_ws");
+      var showRemote = !!preset.remote;
+      show($("backendRemotePanel"), showRemote);
+      if ($("backendTypeHint")) $("backendTypeHint").textContent = preset.hint;
+      if ($("backendRemoteTitle")) $("backendRemoteTitle").textContent = preset.title;
+      if ($("obUrlLabel")) $("obUrlLabel").textContent = preset.urlLabel;
+      if ($("obReverseUrl")) $("obReverseUrl").placeholder = preset.urlPlaceholder;
+      show($("obUrlField"), showRemote && m !== "forward_ws");
+      show($("obForwardPanel"), showRemote && m === "forward_ws");
+
       var hint = $("obModeHint");
+      if (!hint) return;
       if (m === "reverse_ws") {
-        hint.textContent = "反向 WebSocket 模式下，主动连接到 AstrBot 等 OneBot 助手。";
+        hint.textContent = "默认由本机主动连接所选助手地址（" + preset.label + "），适用大多数部署。";
+      } else if (m === "forward_ws") {
+        hint.textContent = "由本机监听端口，等待外部助手主动连入。";
       } else if (m === "local_echo_ws") {
         hint.textContent = "本机回声测试：启动本地模拟服务快速自测对话链路，无需外部助手。";
-      } else if (m === "mock") {
-        hint.textContent = "离线测试回复：使用内置固定回复，不建立网络连接。";
       } else {
-        hint.textContent = "正向 WebSocket：等待外部客户端连入（地址与端口可在「高级设置」调整）。";
+        hint.textContent = "离线模拟回复：使用内置固定回复，不建立网络连接。";
       }
     }
 
@@ -1393,7 +1877,9 @@
     function refreshComboReview() {
       var wakeMap = { native_xiaoai: "原生小爱同学唤醒", custom_kws: "自定义唤醒词（即将推出）" };
       var dlgMap = { turn: "轮次对话", realtime: "实时全双工（即将推出）" };
-      var bkMap = { onebot: "OneBot 助手", stock: "原版小爱", realtime_adapter: "实时语音服务（即将推出）" };
+      var bType = ($("backendTypeSelect") && $("backendTypeSelect").value) || "astrbot";
+      var bPreset = BACKEND_PRESETS[bType] || BACKEND_PRESETS.astrbot;
+      var bkMap = { onebot: bPreset.label, stock: "原版小爱", realtime_adapter: "实时语音服务（即将推出）" };
       var proMap = { turn: "语音主动播报", realtime: "实时主动会话（即将推出）" };
       $("revWake").textContent = wakeMap[$("axWake").value] || $("axWake").value;
       $("revDialogue").textContent = dlgMap[$("axDialogue").value] || $("axDialogue").value;
@@ -1404,6 +1890,9 @@
     ["axWake","axDialogue","axBackend","axProactive","ttsProvider","rtProvider","obMode"].forEach(function (id) {
       $(id).addEventListener("change", refreshWizard);
     });
+    if ($("backendTypeSelect")) {
+      $("backendTypeSelect").addEventListener("change", applyBackendTypeDefaults);
+    }
 
     function loadAll() {
       api("/api/settings").then(function (payload) {
@@ -1421,7 +1910,21 @@
         if (s.wake && s.wake.asr_timeout_seconds != null) $("asrTimeout").value = s.wake.asr_timeout_seconds;
         if (s.connection) {
           $("obMode").value = s.connection.mode || "reverse_ws";
+          var bType = (s.connection.backend_type && BACKEND_PRESETS[s.connection.backend_type])
+            ? s.connection.backend_type
+            : inferBackendTypeFromMode(s.connection.mode);
+          if ($("backendTypeSelect")) $("backendTypeSelect").value = bType;
           $("obReverseUrl").value = s.connection.reverse_ws_url || "ws://127.0.0.1:6199/ws";
+          if ($("obForwardHost") && s.connection.forward_ws_host) $("obForwardHost").value = s.connection.forward_ws_host;
+          if ($("obForwardPort") && s.connection.forward_ws_port) $("obForwardPort").value = s.connection.forward_ws_port;
+          if ($("obTokenHint")) {
+            $("obTokenHint").textContent = s.connection.has_access_token
+              ? "本机已保存访问密钥（留空保持不变）。"
+              : "未设置访问密钥（若助手端未开启鉴权可留空）。";
+          }
+          if ($("backendAdvancedDetails") && s.connection.mode === "forward_ws") {
+            $("backendAdvancedDetails").open = true;
+          }
         }
         if (s.playback) {
           $("ttsProvider").value = s.playback.provider || "auto";
@@ -1456,6 +1959,24 @@
         $("pbOrbPageId").value = pb.orb_page_id || "laoai-orb";
         $("pbHomePage").value = pb.home_page || "home";
         $("pbIdleSec").value = pb.idle_return_seconds != null ? pb.idle_return_seconds : 300;
+        if ($("pbBgType")) $("pbBgType").value = pb.desktop_bg_type || "solid";
+        if ($("pbBgColor")) $("pbBgColor").value = pb.desktop_bg_color || "#000000";
+        if ($("pbBgColorPicker") && /^#[0-9a-fA-F]{6}$/.test(pb.desktop_bg_color || "")) {
+          $("pbBgColorPicker").value = pb.desktop_bg_color;
+        }
+        if ($("pbBgGradient") && pb.desktop_bg_gradient) {
+          $("pbBgGradient").value = pb.desktop_bg_gradient;
+          if ($("pbBgGradientPreset")) {
+            for (var gi = 0; gi < $("pbBgGradientPreset").options.length; gi++) {
+              if ($("pbBgGradientPreset").options[gi].value === pb.desktop_bg_gradient) {
+                $("pbBgGradientPreset").value = pb.desktop_bg_gradient;
+                break;
+              }
+            }
+          }
+        }
+        if ($("pbBgImageUrl")) $("pbBgImageUrl").value = pb.desktop_bg_image_url || "";
+        syncBackgroundPanels();
         syncDesktopPetUi();
         if (pb.orb_page_id && pb.orb_page_id !== "laoai-orb" && pb.orb_page_id !== "laoai-dsh-pet") {
           $("pbAdvancedDetails").open = true;
@@ -1616,8 +2137,12 @@
           asr_timeout_seconds: Number($("asrTimeout").value) || 10
         },
         connection: {
+          backend_type: ($("backendTypeSelect") && $("backendTypeSelect").value) || "astrbot",
           mode: $("obMode").value,
-          reverse_ws_url: $("obReverseUrl").value.trim()
+          reverse_ws_url: $("obReverseUrl").value.trim(),
+          forward_ws_host: ($("obForwardHost") && $("obForwardHost").value.trim()) || "127.0.0.1",
+          forward_ws_port: ($("obForwardPort") && Number($("obForwardPort").value)) || 8080,
+          access_token: ($("obAccessToken") && $("obAccessToken").value.trim()) || ""
         },
         playback: playback,
         display: {
@@ -1638,7 +2163,11 @@
           public_base_url: $("pbPublicBaseUrl").value.trim(),
           orb_page_id: getSelectedDesktopPageId(),
           home_page: $("pbHomePage").value.trim() || "home",
-          idle_return_seconds: $("pbIdleSec").value === "" ? 300 : Math.max(0, Number($("pbIdleSec").value) || 0)
+          idle_return_seconds: $("pbIdleSec").value === "" ? 300 : Math.max(0, Number($("pbIdleSec").value) || 0),
+          desktop_bg_type: ($("pbBgType") && $("pbBgType").value) || "solid",
+          desktop_bg_color: ($("pbBgColor") && $("pbBgColor").value.trim()) || "#000000",
+          desktop_bg_gradient: ($("pbBgGradient") && $("pbBgGradient").value.trim()) || "linear-gradient(135deg, #070b14 0%, #0f172a 55%, #111827 100%)",
+          desktop_bg_image_url: ($("pbBgImageUrl") && $("pbBgImageUrl").value.trim()) || ""
         },
         secrets: {}
       };
@@ -1648,8 +2177,8 @@
     }
 
     function desktopLabelForId(pageId) {
-      if (pageId === "laoai-orb") return "表情球";
-      if (pageId === "laoai-dsh-pet") return "自托管桌宠";
+      if (pageId === "laoai-orb") return "aora-bot";
+      if (pageId === "laoai-dsh-pet") return "dsh-pet";
       return pageId;
     }
 
@@ -1664,6 +2193,7 @@
       return api("/api/settings", { method: "POST", body: body }).then(function (res) {
         $("mimoKey").value = "";
         $("rtKey").value = "";
+        if ($("obAccessToken")) $("obAccessToken").value = "";
         if (!opts.silent) {
           fb.textContent = "已保存到本机配置（当前桌面：" + desktopLabelForId(body.phonebox.orb_page_id) + "）";
           fb.className = "status-line ok";
@@ -1810,6 +2340,7 @@
     });
 
     populateAoraControls({});
+    syncBackgroundPanels();
     syncDesktopPetUi();
     refreshWizard();
     loadAll();

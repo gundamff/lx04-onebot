@@ -68,6 +68,7 @@ class TurnBasedPipeline:
         bridge_config: DailyManagementBridgeConfig | None = None,
         conversation_config: ConversationConfig | None = None,
         on_state_change: StateCallback | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> None:
         self._cfg = pipeline_config
         self._onebot_cfg = onebot_config
@@ -77,6 +78,8 @@ class TurnBasedPipeline:
         self._bridge_cfg = bridge_config or DailyManagementBridgeConfig()
         self._conversation_cfg = conversation_config or ConversationConfig(mode="onebot")
         self._on_state_change = on_state_change
+        self._should_cancel = should_cancel
+        self._cancelled = False
 
         self._state: PipelineState = PipelineState.IDLE
         self._arbitration_won_at: datetime | None = None
@@ -95,7 +98,23 @@ class TurnBasedPipeline:
     def conversation_mode(self) -> ConversationMode:
         return ConversationMode(self._conversation_cfg.mode)
 
+    def _is_cancelled(self) -> bool:
+        if self._cancelled:
+            return True
+        if self._should_cancel is not None:
+            try:
+                return bool(self._should_cancel())
+            except Exception:
+                return False
+        return False
+
+    def cancel(self) -> None:
+        """Mark the active pipeline turn as cancelled."""
+        self._cancelled = True
+
     async def _set_state(self, new_state: PipelineState, subtitle: str = "") -> None:
+        if self._is_cancelled() and new_state != PipelineState.IDLE:
+            return
         self._state = new_state
         if self._on_state_change is not None:
             res = self._on_state_change(new_state, pipeline_to_orb_state(new_state), subtitle)
@@ -231,6 +250,11 @@ class TurnBasedPipeline:
             await self._reset_async("")
             raise
         onebot_ms = int((time.perf_counter() - t0) * 1000)
+
+        if self._is_cancelled():
+            logger.info("Turn cancelled before TTS synthesis for utterance %r", text)
+            await self._reset_async("")
+            return None
 
         spoken = False
         audio_path: str | None = None

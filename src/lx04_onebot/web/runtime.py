@@ -26,12 +26,15 @@ from lx04_onebot.asr import (
 )
 from lx04_onebot.bridge import DailyManagementBridgeStub
 from lx04_onebot.config import (
+    DEFAULT_DESKTOP_BG_COLOR,
+    DEFAULT_DESKTOP_BG_GRADIENT,
     EarlyFeedbackConfig,
     ProactiveConfig,
     AppConfig,
     ConfigError,
     PHONEBOX_RESERVED_PORT,
     config_to_basic_settings_dict,
+    infer_onebot_backend_type,
     legacy_mode_from_axes,
     derive_axes_from_legacy,
     load_config,
@@ -93,6 +96,7 @@ from lx04_onebot.realtime import (
     create_realtime_backend,
     pcm_chunks_from_wav_bytes,
 )
+from lx04_onebot.speaker_client import SpeakerApkClient
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices, speak_plain_segmented
 
@@ -341,6 +345,14 @@ class PreviewRuntime:
         self._thinking_started_at_ms: int = 0
         self._turn_complete: bool = True
         self._turn_complete_reason: str = ""
+        self._turn_cancel_seq: int = 0
+        self._last_stop_reason: str = ""
+        self._last_stop_at_ms: int = 0
+        self._active_turn_loop: asyncio.AbstractEventLoop | None = None
+        self._active_turn_task: asyncio.Task[Any] | None = None
+        self._active_turn_pipeline: TurnBasedPipeline | None = None
+        self._active_turn_tts: Any | None = None
+        self._speaker_stop_hook: Callable[[str], Any] | None = None
         self._state_seq: int = 0
         self._spectrum_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._last_connection_check: dict[str, Any] = {
@@ -679,6 +691,23 @@ class PreviewRuntime:
                 dsh_pet_sync_work_status=bool(
                     pb_in.get("dsh_pet_sync_work_status", cfg.phonebox.dsh_pet_sync_work_status)
                 ),
+                desktop_bg_type=str(
+                    pb_in.get("desktop_bg_type", cfg.phonebox.desktop_bg_type)
+                ).strip().lower()
+                or cfg.phonebox.desktop_bg_type,
+                desktop_bg_color=str(
+                    pb_in.get("desktop_bg_color", cfg.phonebox.desktop_bg_color)
+                ).strip()
+                or cfg.phonebox.desktop_bg_color,
+                desktop_bg_gradient=str(
+                    pb_in.get("desktop_bg_gradient", cfg.phonebox.desktop_bg_gradient)
+                ).strip()
+                or cfg.phonebox.desktop_bg_gradient,
+                desktop_bg_image_url=(
+                    str(pb_in["desktop_bg_image_url"]).strip()
+                    if "desktop_bg_image_url" in pb_in
+                    else cfg.phonebox.desktop_bg_image_url
+                ),
             )
             new_wake_word = (
                 "小爱同学"
@@ -705,6 +734,20 @@ class PreviewRuntime:
                     ef_in.get("realtime_speak_filler", cfg.early_feedback.realtime_speak_filler)
                 ),
             )
+            raw_backend_type = str(conn.get("backend_type", cfg.onebot.backend_type)).strip().lower()
+            if "mode" in conn and str(conn.get("mode") or "").strip():
+                new_onebot_mode = str(conn.get("mode")).strip()
+            elif "backend_type" in conn and raw_backend_type:
+                if raw_backend_type == "local_echo":
+                    new_onebot_mode = "local_echo_ws"
+                elif raw_backend_type == "offline_mock":
+                    new_onebot_mode = "mock"
+                elif raw_backend_type in {"astrbot", "dsh", "grok_bot", "hermes"}:
+                    new_onebot_mode = "reverse_ws"
+                else:
+                    new_onebot_mode = cfg.onebot.mode
+            else:
+                new_onebot_mode = cfg.onebot.mode
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -742,7 +785,8 @@ class PreviewRuntime:
                 ),
                 onebot=replace(
                     cfg.onebot,
-                    mode=str(conn.get("mode", cfg.onebot.mode)),
+                    mode=new_onebot_mode,
+                    backend_type=raw_backend_type,
                     host=str(conn.get("host", cfg.onebot.host)).strip() or "127.0.0.1",
                     port=int(conn.get("port", cfg.onebot.port)),
                     reverse_ws_url=str(conn.get("reverse_ws_url", cfg.onebot.reverse_ws_url)).strip(),
@@ -1131,6 +1175,135 @@ class PreviewRuntime:
         self._log("INFO", f"Agent 本轮结束信号（reason={self._turn_complete_reason}）")
         return self.get_orb_snapshot()
 
+    def set_speaker_stop_hook(self, hook: Callable[[str], Any] | None) -> None:
+        """Register an optional hook invoked when stop_active_turn() stops speaker playback."""
+        with self._lock:
+            self._speaker_stop_hook = hook
+
+    def stop_active_turn(
+        self,
+        *,
+        reason: str = "user_stop",
+        push_phonebox: bool = True,
+        stop_speaker: bool = True,
+    ) -> dict[str, Any]:
+        """Interrupt any in-flight thinking/waiting/speaking turn, stop speaker TTS, and return orb to idle."""
+        clean_reason = (reason or "user_stop").strip() or "user_stop"
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            prev_state = self._orb_state.value
+            self._turn_cancel_seq += 1
+            cancel_seq = self._turn_cancel_seq
+            self._last_stop_reason = clean_reason
+            self._last_stop_at_ms = now_ms
+
+            active_pipeline = self._active_turn_pipeline
+            active_task = self._active_turn_task
+            active_loop = self._active_turn_loop
+            active_tts = self._active_turn_tts
+            rt_session = self._realtime_session
+            speaker_hook = self._speaker_stop_hook
+            rt_stop_hook = self._realtime_speaker_stop_hook
+            speak_hint = (self.config.proactive.speak_base_url_hint or "").strip()
+            pb_enabled = bool(self.config.phonebox.enabled)
+            pb_agent_url = self.config.phonebox.agent_url
+
+            self._orb_state = OrbDisplayState.IDLE
+            self._tts_active = False
+            self._keep_orb = False
+            self._tts_started_at_ms = 0
+            self._thinking_text = ""
+            self._thinking_stage = ""
+            self._thinking_detail = ""
+            self._thinking_started_at_ms = 0
+            self._turn_complete = True
+            self._turn_complete_reason = clean_reason
+            self._state_seq += 1
+
+        if active_pipeline is not None:
+            try:
+                active_pipeline.cancel()
+            except Exception:
+                pass
+
+        if active_task is not None and active_loop is not None and not active_loop.is_closed():
+            try:
+                active_loop.call_soon_threadsafe(active_task.cancel)
+            except Exception:
+                pass
+
+        if active_tts is not None:
+            try:
+                stop_coro = active_tts.stop()
+                if asyncio.iscoroutine(stop_coro):
+                    if active_loop is not None and not active_loop.is_closed():
+                        asyncio.run_coroutine_threadsafe(stop_coro, active_loop)
+                    else:
+                        asyncio.run(stop_coro)
+            except Exception:
+                pass
+
+        realtime_interrupted = False
+        if rt_session is not None and rt_session.is_running:
+            try:
+                self._run_on_ws_loop(rt_session.interrupt(), timeout=3.0)
+                realtime_interrupted = True
+            except Exception as exc:
+                self._log("WARN", f"中断实时语音会话失败：{exc}")
+
+        speaker_stopped = False
+        speaker_stop_error = ""
+        if stop_speaker:
+            if callable(speaker_hook):
+                try:
+                    speaker_hook(clean_reason)
+                    speaker_stopped = True
+                except Exception as exc:
+                    speaker_stop_error = str(exc) or exc.__class__.__name__
+            elif callable(rt_stop_hook):
+                try:
+                    rt_stop_hook()
+                    speaker_stopped = True
+                except Exception as exc:
+                    speaker_stop_error = str(exc) or exc.__class__.__name__
+            elif (
+                speak_hint.startswith(("http://", "https://"))
+                and "<" not in speak_hint
+                and ">" not in speak_hint
+            ):
+                try:
+                    SpeakerApkClient(speak_hint, timeout=1.5).stop()
+                    speaker_stopped = True
+                except Exception as exc:
+                    speaker_stop_error = str(exc) or exc.__class__.__name__
+
+        self._log(
+            "INFO",
+            (
+                f"用户中断当前回合（reason={clean_reason}, prev={prev_state}, "
+                f"cancel_seq={cancel_seq}, speaker_stopped={speaker_stopped}）"
+            ),
+        )
+        snap = self.get_orb_snapshot()
+        self._schedule_dsh_pet_state_sync("idle")
+        if push_phonebox and pb_enabled:
+            try:
+                client = PhoneBoxClient(pb_agent_url, timeout=1.0)
+                client.push_value("laoai", build_orb_push_payload(snap), ttl=120)
+            except Exception as exc:
+                self._log("WARN", f"中断回合后推送 PhoneBox 状态失败：{exc}")
+        return {
+            "ok": True,
+            "stopped": True,
+            "reason": clean_reason,
+            "previous_state": prev_state,
+            "turn_cancel_seq": cancel_seq,
+            "realtime_interrupted": realtime_interrupted,
+            "speaker_stopped": speaker_stopped,
+            "speaker_stop_error": speaker_stop_error,
+            "orb": snap,
+        }
+
     def mark_tts_done(
         self,
         *,
@@ -1242,10 +1415,14 @@ class PreviewRuntime:
                 "thinking_started_at_ms": self._thinking_started_at_ms,
                 "turn_complete": self._turn_complete,
                 "turn_complete_reason": self._turn_complete_reason,
+                "turn_cancel_seq": self._turn_cancel_seq,
+                "last_stop_reason": self._last_stop_reason,
+                "last_stop_at_ms": self._last_stop_at_ms,
                 "state_seq": self._state_seq,
                 "conversation_mode": self.config.conversation.mode,
                 "wake_source": self.config.pipeline.wake_source,
                 "onebot_mode": self.config.onebot.mode,
+                "onebot_backend_type": infer_onebot_backend_type(self.config.onebot),
                 "tts_provider": self.config.tts.provider,
                 "realtime": {
                     "provider": self.config.realtime.provider,
@@ -1264,6 +1441,10 @@ class PreviewRuntime:
                     "dsh_pet_page_id": self.config.phonebox.dsh_pet_page_id,
                     "home_page": self.config.phonebox.home_page,
                     "idle_return_seconds": self.config.phonebox.idle_return_seconds,
+                    "desktop_bg_type": self.config.phonebox.desktop_bg_type,
+                    "desktop_bg_color": self.config.phonebox.desktop_bg_color,
+                    "desktop_bg_gradient": self.config.phonebox.desktop_bg_gradient,
+                    "desktop_bg_image_url": self.config.phonebox.desktop_bg_image_url,
                 },
                 "display": config_to_basic_settings_dict(
                     self.config,
@@ -1320,8 +1501,16 @@ class PreviewRuntime:
         ef_enabled = bool(cfg.early_feedback.enabled)
         think_label = self._thinking_label()
         turn_started_ms = int(time.time() * 1000)
+        with self._lock:
+            start_cancel_seq = self._turn_cancel_seq
+
+        def _is_turn_cancelled() -> bool:
+            with self._lock:
+                return self._turn_cancel_seq != start_cancel_seq
 
         def _on_state(p_state: PipelineState, o_state: OrbDisplayState, sub: str) -> None:
+            if _is_turn_cancelled():
+                return
             sync_state = o_state.value
             sync_sub = ""
             sync_stage = ""
@@ -1401,9 +1590,13 @@ class PreviewRuntime:
             )
 
         def _on_thinking(chunk: str, stage: str = "thinking_stream") -> None:
+            if _is_turn_cancelled():
+                return
             self.push_thinking_update(chunk, append=True, stage=stage, detail=think_label)
 
         def _on_turn_complete(info: dict[str, Any]) -> None:
+            if _is_turn_cancelled():
+                return
             self.mark_turn_complete(reason=str(info.get("reason") or "agent_done"))
 
         entered_early_thinking = False
@@ -1432,30 +1625,42 @@ class PreviewRuntime:
                 thinking_detail=think_label,
             )
 
+        cancelled = False
+        record: TurnRecord | None = None
         with self._turn_lock:
             if cfg.onebot.mode == "reverse_ws":
                 async def _execute_persistent() -> TurnRecord | None:
                     gateway = await self._get_persistent_reverse_ws_async(cfg)
                     gateway.set_thinking_callback(_on_thinking)
                     gateway.set_turn_complete_callback(_on_turn_complete)
+                    tts = create_tts_provider(tts_cfg)
+                    bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
+                    pipeline = TurnBasedPipeline(
+                        pipeline_config=cfg.pipeline,
+                        onebot_config=cfg.onebot,
+                        gateway=gateway,
+                        tts=tts,
+                        bridge=bridge,
+                        bridge_config=cfg.daily_management_bridge,
+                        conversation_config=cfg.conversation,
+                        on_state_change=_on_state,
+                        should_cancel=_is_turn_cancelled,
+                    )
+                    cur_loop = asyncio.get_running_loop()
+                    cur_task = asyncio.current_task()
+                    with self._lock:
+                        self._active_turn_loop = cur_loop
+                        self._active_turn_task = cur_task
+                        self._active_turn_pipeline = pipeline
+                        self._active_turn_tts = tts
                     try:
                         prev_connects = gateway.connect_count
                         await gateway.ensure_connected()
                         # Give AstrBot/aiocqhttp a short beat to register a brand-new WS session.
                         if gateway.connect_count != prev_connects:
                             await asyncio.sleep(0.15)
-                        tts = create_tts_provider(tts_cfg)
-                        bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
-                        pipeline = TurnBasedPipeline(
-                            pipeline_config=cfg.pipeline,
-                            onebot_config=cfg.onebot,
-                            gateway=gateway,
-                            tts=tts,
-                            bridge=bridge,
-                            bridge_config=cfg.daily_management_bridge,
-                            conversation_config=cfg.conversation,
-                            on_state_change=_on_state,
-                        )
+                        if _is_turn_cancelled():
+                            return None
                         if simulate_arbitration_lost:
                             await pipeline.handle_event(
                                 DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
@@ -1465,10 +1670,21 @@ class PreviewRuntime:
                             )
                         return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
                     finally:
+                        with self._lock:
+                            if self._active_turn_task is cur_task:
+                                self._active_turn_task = None
+                                self._active_turn_loop = None
+                            if self._active_turn_pipeline is pipeline:
+                                self._active_turn_pipeline = None
+                            if self._active_turn_tts is tts:
+                                self._active_turn_tts = None
                         gateway.set_thinking_callback(None)
                         gateway.set_turn_complete_callback(None)
 
-                record = self._run_on_ws_loop(_execute_persistent())
+                try:
+                    record = self._run_on_ws_loop(_execute_persistent())
+                except asyncio.CancelledError:
+                    cancelled = True
             else:
                 async def _execute() -> TurnRecord | None:
                     gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
@@ -1487,9 +1703,19 @@ class PreviewRuntime:
                         bridge_config=cfg.daily_management_bridge,
                         conversation_config=cfg.conversation,
                         on_state_change=_on_state,
+                        should_cancel=_is_turn_cancelled,
                     )
+                    cur_loop = asyncio.get_running_loop()
+                    cur_task = asyncio.current_task()
+                    with self._lock:
+                        self._active_turn_loop = cur_loop
+                        self._active_turn_task = cur_task
+                        self._active_turn_pipeline = pipeline
+                        self._active_turn_tts = tts
                     await gateway.start()
                     try:
+                        if _is_turn_cancelled():
+                            return None
                         if simulate_arbitration_lost:
                             await pipeline.handle_event(
                                 DeviceEvent(DeviceEventType.WAKE_HEARD, cfg.device.device_id)
@@ -1499,13 +1725,40 @@ class PreviewRuntime:
                             )
                         return await pipeline.submit_text_turn(cleaned, device_id=cfg.device.device_id)
                     finally:
+                        with self._lock:
+                            if self._active_turn_task is cur_task:
+                                self._active_turn_task = None
+                                self._active_turn_loop = None
+                            if self._active_turn_pipeline is pipeline:
+                                self._active_turn_pipeline = None
+                            if self._active_turn_tts is tts:
+                                self._active_turn_tts = None
                         if hasattr(gateway, "set_thinking_callback"):
                             gateway.set_thinking_callback(None)  # type: ignore[attr-defined]
                         if hasattr(gateway, "set_turn_complete_callback"):
                             gateway.set_turn_complete_callback(None)  # type: ignore[attr-defined]
                         await gateway.stop()
 
-                record = asyncio.run(_execute())
+                try:
+                    record = asyncio.run(_execute())
+                except asyncio.CancelledError:
+                    cancelled = True
+
+        if cancelled or _is_turn_cancelled():
+            self._log("INFO", f"[回合已中断] {cleaned}")
+            return {
+                "handled": False,
+                "cancelled": True,
+                "conversation_mode": mode.value,
+                "user_text": cleaned,
+                "reply_text": "",
+                "reply_source": "user_stopped",
+                "spoken": False,
+                "turn_complete": True,
+                "audio_url": None,
+                "tts_provider": "",
+                "orb_state": OrbDisplayState.IDLE.value,
+            }
         if record is None:
             self._log("INFO", f"[未获选/已忽略] {cleaned}")
             return {
@@ -2202,6 +2455,15 @@ class PreviewRuntime:
             "aora_face": disp.aora_face,
         }
 
+    def _current_desktop_background_dict(self) -> dict[str, str]:
+        pb = self.config.phonebox
+        return {
+            "desktop_bg_type": pb.desktop_bg_type or "solid",
+            "desktop_bg_color": pb.desktop_bg_color or DEFAULT_DESKTOP_BG_COLOR,
+            "desktop_bg_gradient": pb.desktop_bg_gradient or DEFAULT_DESKTOP_BG_GRADIENT,
+            "desktop_bg_image_url": pb.desktop_bg_image_url or "",
+        }
+
     def get_phonebox_page_bundle(
         self,
         *,
@@ -2212,6 +2474,7 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         aora_disp = self._current_aora_display_dict()
+        bg_cfg = self._current_desktop_background_dict()
         base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
         kind = (page_kind or "orb").strip().lower()
         orb_id = (
@@ -2230,6 +2493,7 @@ class PreviewRuntime:
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
             display_config=aora_disp,
+            background_config=bg_cfg,
         )
         dsh_page = build_dsh_pet_page_config(
             base,
@@ -2240,6 +2504,7 @@ class PreviewRuntime:
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
+            background_config=bg_cfg,
         )
 
         if kind in {"dsh_pet", "dsh-pet", "pet"}:
@@ -2248,11 +2513,13 @@ class PreviewRuntime:
                 base,
                 pet_id=pb.dsh_pet_pet_id,
                 home_page=pb.home_page,
+                background_config=bg_cfg,
             )
             caption_snippet = build_custom_html_caption_widget_snippet(
                 base,
                 home_page=pb.home_page,
                 idle_return_seconds=pb.idle_return_seconds,
+                background_config=bg_cfg,
             )
             return {
                 "page_kind": "dsh_pet",
@@ -2272,6 +2539,7 @@ class PreviewRuntime:
                 home_page=pb.home_page,
                 idle_return_seconds=pb.idle_return_seconds,
                 display_config=aora_disp,
+                background_config=bg_cfg,
             )
             return {
                 "page_kind": "all",
@@ -2292,12 +2560,14 @@ class PreviewRuntime:
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
             display_config=aora_disp,
+            background_config=bg_cfg,
         )
         snippet = build_custom_html_orb_snippet(
             base,
             home_page=pb.home_page,
             idle_return_seconds=pb.idle_return_seconds,
             display_config=aora_disp,
+            background_config=bg_cfg,
         )
         return {
             "page_kind": "orb",
@@ -2339,6 +2609,23 @@ class PreviewRuntime:
                 or pb.dsh_pet_pet_id,
                 dsh_pet_sync_work_status=bool(
                     payload.get("dsh_pet_sync_work_status", pb.dsh_pet_sync_work_status)
+                ),
+                desktop_bg_type=str(
+                    payload.get("desktop_bg_type", pb.desktop_bg_type)
+                ).strip().lower()
+                or pb.desktop_bg_type,
+                desktop_bg_color=str(
+                    payload.get("desktop_bg_color", pb.desktop_bg_color)
+                ).strip()
+                or pb.desktop_bg_color,
+                desktop_bg_gradient=str(
+                    payload.get("desktop_bg_gradient", pb.desktop_bg_gradient)
+                ).strip()
+                or pb.desktop_bg_gradient,
+                desktop_bg_image_url=(
+                    str(payload["desktop_bg_image_url"]).strip()
+                    if "desktop_bg_image_url" in payload
+                    else pb.desktop_bg_image_url
                 ),
             )
             new_cfg = replace(self.config, phonebox=new_pb)
@@ -2427,6 +2714,7 @@ class PreviewRuntime:
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
             display_config=self._current_aora_display_dict(),
+            background_config=self._current_desktop_background_dict(),
         )
         self._log("INFO", res.detail)
         data = asdict(res)
