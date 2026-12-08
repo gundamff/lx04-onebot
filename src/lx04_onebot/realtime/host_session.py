@@ -641,7 +641,19 @@ class RealtimeHostSession:
             # Silent frames must not keep a stuck session alive. Speech does,
             # otherwise a 30s idle armed at the previous turn cuts the user off.
             if speech:
-                self._arm_idle_timer(self._config.idle_timeout_seconds)
+                with self._state_lock:
+                    # Ambient noise above the VAD threshold is not a user turn: until a
+                    # transcript / reply exists, keep the no-input ceiling instead of
+                    # re-arming a fresh idle window on every noisy frame (stuck-session bug).
+                    noise_only = (
+                        self._config.defer_idle_until_user_audio
+                        and not self._user_text.strip()
+                        and not self._assistant_text.strip()
+                        and self._turns_completed == 0
+                        and self._audio_chunks_played == 0
+                    )
+                if not noise_only:
+                    self._arm_idle_timer(self._config.idle_timeout_seconds)
 
         # Local endpoint: after speech, a short stretch of quiet means the user
         # finished an utterance. Seeduplex server VAD often never fires on the
@@ -765,11 +777,11 @@ class RealtimeHostSession:
             if self._config.defer_idle_until_user_audio and not already_heard:
                 # Do not treat "session is up, user has not spoken" as a finished turn.
                 # Speech (or a transcript) replaces this with idle_timeout_seconds.
+                # no_input_timeout_seconds is the ceiling for "nobody spoke"; do not
+                # stretch it to idle_timeout_seconds (device MiVpm stays frozen meanwhile).
+                no_input = float(self._config.no_input_timeout_seconds)
                 self._arm_idle_timer(
-                    max(
-                        float(self._config.idle_timeout_seconds),
-                        float(self._config.no_input_timeout_seconds),
-                    )
+                    no_input if no_input > 0 else float(self._config.idle_timeout_seconds)
                 )
             else:
                 self._arm_idle_timer(self._config.idle_timeout_seconds)

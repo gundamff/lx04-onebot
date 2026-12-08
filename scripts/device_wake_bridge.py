@@ -13,6 +13,7 @@ Path B safety invariants:
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import re
@@ -131,7 +132,19 @@ REALTIME_START_READY_GRACE_SECONDS = float(
 )
 # No user audio yet: do not hang up just because the orb flickered to idle.
 REALTIME_EMPTY_HANGUP_SECONDS = float(
-    os.environ.get("LX04_REALTIME_EMPTY_HANGUP_SEC", "180")
+    os.environ.get("LX04_REALTIME_EMPTY_HANGUP_SEC", "60")
+)
+# Hard no-speech ceiling for a device handoff: no user audio / transcript / reply by
+# this point => force host stop + resume MiVpm + standby (never wait for a human).
+REALTIME_NO_SPEECH_SECONDS = float(
+    os.environ.get("LX04_REALTIME_NO_SPEECH_SEC", "50")
+)
+# Transcript/reply exists but nothing changed this long => end session (idle timer missed).
+REALTIME_STALL_SECONDS = float(os.environ.get("LX04_REALTIME_STALL_SEC", "120"))
+REALTIME_STALL_BUSY_SECONDS = float(os.environ.get("LX04_REALTIME_STALL_BUSY_SEC", "300"))
+# Host status endpoint unreachable this long => end the session (MiVpm must not stay frozen).
+REALTIME_POLL_ERROR_ABORT_SECONDS = float(
+    os.environ.get("LX04_REALTIME_POLL_ERROR_ABORT_SEC", "30")
 )
 # Speaker APK HTTP (in-process). adb forward avoids the main-looper service queue.
 DEVICE_MIC_HTTP_PORT = 8876
@@ -302,6 +315,12 @@ _mute_guard: AudioServiceMuteGuard | None = None
 _runtime_conversation_mode: str | None = None
 _runtime_realtime_handoff: bool | None = None
 _realtime_session_active: bool = False
+# True while this bridge owes a SIGCONT to MiVpmService (SIGSTOP'd for realtime mic).
+_mivpm_paused_for_realtime: bool = False
+_mivpm_lock = threading.RLock()
+_realtime_poll_error_since: float = 0.0
+_realtime_activity_sig: tuple | None = None
+_realtime_activity_at: float = 0.0
 _realtime_session_epoch: int = -1
 _realtime_session_started_at: float = 0.0
 _realtime_session_seen_non_idle: bool = False
@@ -750,6 +769,11 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     _realtime_downlink_unmuted = False
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
+    if _mivpm_paused_for_realtime:
+        try:
+            _resume_mivpm_after_realtime_mic(reason="reset_realtime_handoff_state")
+        except Exception as exc:
+            log(f"MiVpm resume failed (reset): {exc}")
     with _lock:
         _realtime_session_active = False
         _realtime_session_epoch = -1
@@ -1681,6 +1705,16 @@ def _restore_official_record_audio(reason: str) -> None:
 
 
 
+def _mivpm_proc_state(pid: str) -> str:
+    """Return the one-letter /proc state (``T`` = stopped) or ``""`` when unknown."""
+    try:
+        res = adb("shell", "cat", f"/proc/{pid}/status")
+    except Exception:
+        return ""
+    m = re.search(r"^State:\s*([A-Za-z])", res.stdout or "", re.MULTILINE)
+    return m.group(1).upper() if m else ""
+
+
 def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
     """SIGSTOP Xiaomi always-on VPM so continuous AudioRecord can hear the mic.
 
@@ -1703,6 +1737,8 @@ def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
         log(f"MiVpm not running ({reason})")
         return False
     pid = pid.split()[0]
+    # Mark BEFORE the STOP so any exit path owes a resume even if adb dies mid-call.
+    _set_mivpm_paused(True)
     try:
         res = adb("shell", "kill", "-STOP", str(pid))
         log(f"MiVpm SIGSTOP pid={pid} rc={res.returncode} ({reason})")
@@ -1712,30 +1748,71 @@ def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
         return False
 
 
-def _resume_mivpm_after_realtime_mic(*, reason: str = "") -> None:
-    """SIGCONT / start MiVpmService after realtime mic ends."""
+def _set_mivpm_paused(value: bool) -> None:
+    global _mivpm_paused_for_realtime
+    _mivpm_paused_for_realtime = bool(value)
+
+
+def is_mivpm_paused_for_realtime() -> bool:
+    return bool(_mivpm_paused_for_realtime)
+
+
+def _resume_mivpm_after_realtime_mic(*, reason: str = "", force: bool = False) -> bool:
+    """Idempotently SIGCONT / start MiVpmService after the realtime mic is released.
+
+    Runs when this bridge paused MiVpm (``_mivpm_paused_for_realtime``) or when
+    ``force`` is set (bridge exit / startup / hangup belt-and-suspenders). The
+    process is verified via /proc state: if it is still ``T`` after SIGCONT, or the
+    pid is missing, ``start MiVpmService`` is issued. Returns True when MiVpm is
+    running and not stopped (or when there is nothing to do).
+    """
     if not SERIAL:
-        return
-    pid = ""
-    try:
-        res = adb("shell", "pidof", "MiVpmService")
-        pid = (res.stdout or "").strip()
-    except Exception:
+        return True
+    with _mivpm_lock:
+        if not _mivpm_paused_for_realtime and not force:
+            return True
         pid = ""
-    if pid:
-        pid = pid.split()[0]
         try:
-            res = adb("shell", "kill", "-CONT", str(pid))
-            log(f"MiVpm SIGCONT pid={pid} rc={res.returncode} ({reason})")
-            if res.returncode == 0:
-                return
+            res = adb("shell", "pidof", "MiVpmService")
+            pid = (res.stdout or "").strip()
         except Exception as exc:
-            log(f"MiVpm SIGCONT failed pid={pid} ({reason}): {exc}")
-    try:
-        adb("shell", "start", "MiVpmService")
-        log(f"MiVpm start service ({reason})")
-    except Exception as exc:
-        log(f"MiVpm start failed ({reason}): {exc}")
+            log(f"MiVpm pidof failed ({reason}): {exc}")
+        ok = False
+        if pid:
+            pid = pid.split()[0]
+            for attempt in (1, 2):
+                try:
+                    res = adb("shell", "kill", "-CONT", str(pid))
+                    log(f"MiVpm SIGCONT pid={pid} rc={res.returncode} try={attempt} ({reason})")
+                except Exception as exc:
+                    log(f"MiVpm SIGCONT failed pid={pid} ({reason}): {exc}")
+                state = _mivpm_proc_state(pid)
+                if state != "T":
+                    ok = True
+                    break
+                log(f"MiVpm still State: T after SIGCONT pid={pid} ({reason})")
+        if not ok:
+            try:
+                adb("shell", "start", "MiVpmService")
+                log(f"MiVpm start service ({reason}; pid={pid or 'missing'})")
+                time.sleep(0.4)
+                new_pid = ((adb("shell", "pidof", "MiVpmService").stdout or "").strip().split() or [""])[0]
+                ok = bool(new_pid) and _mivpm_proc_state(new_pid) != "T"
+                log(f"MiVpm after start pid={new_pid or 'missing'} ok={ok} ({reason})")
+            except Exception as exc:
+                log(f"MiVpm start failed ({reason}): {exc}")
+        if ok:
+            _set_mivpm_paused(False)
+        # On failure keep the owed-resume flag so the next release path retries.
+        return ok
+
+
+def _atexit_resume_mivpm() -> None:
+    if _mivpm_paused_for_realtime:
+        try:
+            _resume_mivpm_after_realtime_mic(reason="atexit", force=True)
+        except Exception:
+            pass
 
 
 def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_adb: bool = True) -> None:
@@ -1907,6 +1984,19 @@ def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = 
         return False
 
 
+def _realtime_turn_has_content(st: dict[str, Any]) -> bool:
+    """True once there is a transcript or model reply. Ignores ``user_speech_seen``.
+
+    Ambient noise flips ``user_speech_seen`` on a quiet-room mic, so it cannot gate
+    the no-input ceiling (that was the stuck-listening bug: MiVpm frozen forever).
+    """
+    if str(st.get("user_text") or "").strip() or str(st.get("assistant_text") or "").strip():
+        return True
+    if int(st.get("audio_bytes_played") or 0) > 0:
+        return True
+    return int(st.get("turns_completed") or 0) > 0
+
+
 def _realtime_turn_has_audio(st: dict[str, Any]) -> bool:
     """True once the model side has user speech or a downlink, not mere silence frames."""
     if str(st.get("user_text") or "").strip():
@@ -2076,6 +2166,13 @@ def _stop_realtime_mic_uplink(*, use_adb: bool = True, epoch: int | None = None)
             uplink.stop(use_adb=use_adb, epoch=ep)
         except Exception as exc:
             log(f"realtime mic uplink stop error: {exc}")
+    # Device-touching stop owns the mic release: never leave MiVpm frozen behind it.
+    # (use_adb=False is the between-wakes soft stop; a new session re-pauses itself.)
+    if use_adb and _mivpm_paused_for_realtime:
+        try:
+            _resume_mivpm_after_realtime_mic(reason="mic_uplink_stop")
+        except Exception as exc:
+            log(f"MiVpm resume failed (mic_uplink_stop): {exc}")
 
 
 def _stop_realtime_session_monitor() -> None:
@@ -2105,6 +2202,16 @@ def _finish_realtime_handoff_to_standby(
     global _realtime_session_seen_non_idle, _realtime_monitor_stop
     global _realtime_downlink_unmuted
     with _lock:
+        inactive = not _realtime_session_active
+    if inactive:
+        # Ownership already released elsewhere; MiVpm must still not stay frozen.
+        if _mivpm_paused_for_realtime:
+            try:
+                _resume_mivpm_after_realtime_mic(reason=f"finish_inactive_{reason}")
+            except Exception as exc:
+                log(f"MiVpm resume failed: {exc}")
+        return False
+    with _lock:
         if not _realtime_session_active:
             return False
         if epoch is not None and epoch != _realtime_session_epoch:
@@ -2120,7 +2227,7 @@ def _finish_realtime_handoff_to_standby(
         stop_ev.set()
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
     try:
-        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_owned")
+        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_owned", force=True)
     except Exception as exc:
         log(f"MiVpm resume failed: {exc}")
     with _lock:
@@ -2152,7 +2259,7 @@ def poll_realtime_session_status(
     asr_mode: str | None = None,
 ) -> str:
     """Poll host /api/realtime/session/status once and hang up to standby when session stops or goes idle."""
-    global _realtime_session_seen_non_idle
+    global _realtime_session_seen_non_idle, _realtime_poll_error_since
     with _lock:
         if not _realtime_session_active:
             return "inactive"
@@ -2163,7 +2270,23 @@ def poll_realtime_session_status(
         st = api_json("/api/realtime/session/status", api_base=api_base, timeout=5.0)
     except Exception as exc:
         log(f"realtime session status poll error: {exc}")
+        now = time.monotonic()
+        if not _realtime_poll_error_since:
+            _realtime_poll_error_since = now
+        if now - _realtime_poll_error_since >= REALTIME_POLL_ERROR_ABORT_SECONDS:
+            log("realtime host unreachable too long -> end session + resume MiVpm")
+            _realtime_poll_error_since = 0.0
+            _finish_realtime_handoff_to_standby(
+                reason="host_unreachable",
+                epoch=epoch,
+                use_adb=use_adb,
+                api_base=api_base,
+                ui_mode=ui_mode,
+                asr_mode=asr_mode,
+            )
+            return "standby_host_unreachable"
         return "poll_error"
+    _realtime_poll_error_since = 0.0
 
     _sync_runtime_mode_from_snapshot(st)
     running = bool(st.get("running", False))
@@ -2210,6 +2333,69 @@ def poll_realtime_session_status(
         return "standby_stopped"
 
     elapsed = time.monotonic() - started_at
+    # Hard no-speech ceiling: nobody spoke, no transcript, no reply. End the session
+    # (resumes MiVpm) instead of idling with the wake word frozen.
+    if (
+        not _realtime_turn_has_content(st)
+        and REALTIME_NO_SPEECH_SECONDS > 0
+        and elapsed >= REALTIME_NO_SPEECH_SECONDS
+    ):
+        log(
+            f"realtime no-speech ceiling hit elapsed={elapsed:.1f}s "
+            f"(speech_seen={st.get('user_speech_seen')} idle_waiting={st.get('idle_waiting_for_user_audio')} "
+            f"orb={orb_state}) -> stop host + standby"
+        )
+        try:
+            api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
+        except Exception:
+            pass
+        _finish_realtime_handoff_to_standby(
+            reason="no_speech_timeout",
+            epoch=epoch,
+            use_adb=use_adb,
+            api_base=api_base,
+            ui_mode=ui_mode,
+            asr_mode=asr_mode,
+        )
+        return "standby_no_speech"
+
+    # Stall watchdog: transcript/reply exists but nothing has changed for a long time
+    # (host idle timer missed / mic noise re-arming). End so MiVpm is never frozen forever.
+    global _realtime_activity_sig, _realtime_activity_at
+    sig = (
+        int(st.get("events_processed") or 0),
+        len(str(st.get("user_text") or "")),
+        len(str(st.get("assistant_text") or "")),
+        int(st.get("audio_bytes_played") or 0),
+        int(st.get("turns_completed") or 0),
+        orb_state,
+    )
+    now_m = time.monotonic()
+    if sig != _realtime_activity_sig or not _realtime_activity_at:
+        _realtime_activity_sig = sig
+        _realtime_activity_at = now_m
+    else:
+        stall_limit = (
+            REALTIME_STALL_BUSY_SECONDS
+            if orb_state in {"speaking", "thinking"}
+            else REALTIME_STALL_SECONDS
+        )
+        if stall_limit > 0 and now_m - _realtime_activity_at >= stall_limit:
+            log(f"realtime stall watchdog: no activity {now_m - _realtime_activity_at:.0f}s orb={orb_state} -> stop host + standby")
+            try:
+                api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
+            except Exception:
+                pass
+            _finish_realtime_handoff_to_standby(
+                reason="stall_watchdog",
+                epoch=epoch,
+                use_adb=use_adb,
+                api_base=api_base,
+                ui_mode=ui_mode,
+                asr_mode=asr_mode,
+            )
+            return "standby_stall"
+
     # Silence frames are not a user turn. Do not orb_idle-hangup until the
     # no-input ceiling; a real reply or user_speech_seen still ends the session.
     if (
@@ -2277,12 +2463,36 @@ def _start_realtime_session_monitor(
             with _lock:
                 if not _realtime_session_active or epoch != _realtime_session_epoch:
                     break
-            outcome = poll_realtime_session_status(
-                api_base=api_base,
-                use_adb=use_adb,
-                ui_mode=ui_mode,
-                asr_mode=asr_mode,
-            )
+            try:
+                outcome = poll_realtime_session_status(
+                    api_base=api_base,
+                    use_adb=use_adb,
+                    ui_mode=ui_mode,
+                    asr_mode=asr_mode,
+                )
+            except Exception as exc:
+                # A crashing poll must not leave the session (and MiVpm) orphaned.
+                log(f"realtime watchdog poll exception: {exc!r}")
+                outcome = "poll_error"
+                now = time.monotonic()
+                global _realtime_poll_error_since
+                if not _realtime_poll_error_since:
+                    _realtime_poll_error_since = now
+                if now - _realtime_poll_error_since >= REALTIME_POLL_ERROR_ABORT_SECONDS:
+                    _realtime_poll_error_since = 0.0
+                    try:
+                        _finish_realtime_handoff_to_standby(
+                            reason="watchdog_exception",
+                            epoch=epoch,
+                            use_adb=use_adb,
+                            api_base=api_base,
+                            ui_mode=ui_mode,
+                            asr_mode=asr_mode,
+                        )
+                    except Exception as exc2:
+                        log(f"realtime watchdog finish failed: {exc2!r}")
+                        _resume_mivpm_after_realtime_mic(reason="watchdog_exception", force=True)
+                    break
             if outcome != "running" and outcome != "poll_error":
                 break
 
@@ -2293,7 +2503,30 @@ def _start_realtime_session_monitor(
     thread.start()
 
 
-def start_realtime_handoff_session(
+def start_realtime_handoff_session(**kwargs: Any) -> dict[str, Any] | None:
+    """Start the realtime handoff; guarantee MiVpm is resumed if the start fails.
+
+    ``_start_realtime_handoff_session_impl`` SIGSTOPs MiVpmService early. Any
+    failure after that (HTTP start error, exception) is an ownership release with
+    no later session end, so resume here instead of waiting for a hangup that may
+    never reach this code.
+    """
+    try:
+        res = _start_realtime_handoff_session_impl(**kwargs)
+    except BaseException:
+        log("realtime handoff start raised -> resume MiVpm")
+        try:
+            _stop_realtime_mic_uplink(use_adb=bool(kwargs.get("use_adb", True)))
+        except Exception:
+            pass
+        _resume_mivpm_after_realtime_mic(reason="start_exception", force=True)
+        raise
+    if res is None:
+        _resume_mivpm_after_realtime_mic(reason="start_failed", force=True)
+    return res
+
+
+def _start_realtime_handoff_session_impl(
     *,
     epoch: int,
     api_base: str | None = None,
@@ -2312,6 +2545,9 @@ def start_realtime_handoff_session(
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
     global _realtime_mic_epoch, _realtime_downlink_unmuted
+    global _realtime_activity_sig, _realtime_activity_at
+    _realtime_activity_sig = None
+    _realtime_activity_at = 0.0
     _stop_realtime_session_monitor()
     # Keep the capture thread across a second wake. Sending STOP here queues an
     # intent that the main looper runs later, in front of the new START.
@@ -2356,6 +2592,8 @@ def start_realtime_handoff_session(
         # Continuous mic is the user turn. Idle covers a real reply and a pause,
         # not an official-ASR text bypass or an empty commit.
         "idle_timeout_seconds": 60,
+        # Shorter than the host default (180s): no speech => host closes, bridge resumes MiVpm.
+        "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
         "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
     }
     if use_adb and SERIAL:
@@ -2843,15 +3081,22 @@ def on_arbitration_won(
             ui_mode=eff_ui,
             asr_mode=eff_mode,
         )
-    elif eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
-        _schedule_no_asr_hangup(
-            WAKE_NO_ASR_TIMEOUT_SECONDS,
-            epoch=epoch,
-            use_adb=use_adb,
-            api_base=api_base,
-            ui_mode=eff_ui,
-            asr_mode=eff_mode,
-        )
+    else:
+        # Not a realtime handoff: any MiVpm freeze left from a prior session ends now.
+        if _mivpm_paused_for_realtime and use_adb:
+            try:
+                _resume_mivpm_after_realtime_mic(reason="arb_won_no_handoff")
+            except Exception as exc:
+                log(f"MiVpm resume failed (arb_won): {exc}")
+        if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
+            _schedule_no_asr_hangup(
+                WAKE_NO_ASR_TIMEOUT_SECONDS,
+                epoch=epoch,
+                use_adb=use_adb,
+                api_base=api_base,
+                ui_mode=eff_ui,
+                asr_mode=eff_mode,
+            )
 
     if use_adb:
         try:
@@ -4206,6 +4451,15 @@ def main(argv: list[str] | None = None) -> int:
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
+    # Orphan recovery: a previous bridge killed mid-session (taskkill / crash) leaves
+    # MiVpmService SIGSTOPped. Unfreeze it on every bridge start, and on any exit.
+    if not args.no_adb:
+        try:
+            _resume_mivpm_after_realtime_mic(reason="bridge_startup", force=True)
+        except Exception as exc:
+            log(f"MiVpm startup recovery failed: {exc}")
+        atexit.register(_atexit_resume_mivpm)
+
     # Path B mutes stock Speak after arb/ASR, then UNMUTES before our STREAM_ALARM
     # reply — on LX04 master_mute also silences ALARM (keep-mute-during-TTS is silent).
     mute_backend = args.mute_backend
@@ -4318,6 +4572,11 @@ def main(argv: list[str] | None = None) -> int:
             with _lock:
                 _realtime_session_active = False
                 _realtime_session_epoch = -1
+        # Bridge exit must never leave Xiaomi wake-word frozen (belt and suspenders).
+        try:
+            _resume_mivpm_after_realtime_mic(reason="bridge_exit", force=not args.no_adb)
+        except Exception as exc:
+            log(f"MiVpm resume failed (bridge_exit): {exc}")
         if _mute_guard is not None:
             _release_mute_guard("bridge_exit", force=True)
         if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or was_rt:

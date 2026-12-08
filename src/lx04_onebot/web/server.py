@@ -660,6 +660,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 device_serial = body.get("device_serial")
                 service_origin = body.get("service_origin")
                 close_on_idle = body.get("close_on_idle_timeout")
+                no_input_sec = body.get("no_input_timeout_seconds")
                 res = rt.start_realtime_host_session(
                     idle_timeout_seconds=float(idle_sec) if isinstance(idle_sec, (int, float)) else None,
                     thinking_delay_seconds=float(think_sec) if isinstance(think_sec, (int, float)) else None,
@@ -669,6 +670,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     device_serial=device_serial if isinstance(device_serial, str) else None,
                     service_origin=service_origin if isinstance(service_origin, str) else None,
                     close_on_idle_timeout=close_on_idle if isinstance(close_on_idle, bool) else None,
+                    no_input_timeout_seconds=(
+                        float(no_input_sec)
+                        if isinstance(no_input_sec, (int, float)) and not isinstance(no_input_sec, bool)
+                        else None
+                    ),
                     request_host=self.headers.get("Host"),
                 )
                 self._send_json(HTTPStatus.OK, res)
