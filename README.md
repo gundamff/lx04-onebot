@@ -2,7 +2,7 @@
 
 **老爱桌面** —— 把 **小米小爱触屏音箱 LX04** 打造成以**最佳体验**为目标的桌面 AI 语音助手。
 
-> 我个人的需求场景是这样的： 要在主力机在玩游戏，副屏在刷B站，其他机器在干活的时候 我可以不中断游戏甚至拿起手机的情况 跟agent交互 让它继续干
+> 我个人的需求场景是这样的： 要在主力机在玩游戏，副屏在刷B站，其他机器或者后台的agent在干活的时候 我可以不中断游戏甚至不拿起手机的情况 跟agent交互 让它继续干
 
 设备底座采用通过 [`lx04-flash`](https://github.com/gundamff/lx04-flash) 刷入的 **社区官改 SP5.5**；日常待机桌面由官方 **PhoneBox**（[`ersinkoc/phonebox`](https://github.com/ersinkoc/phonebox)）承载，语音唤醒后切入表情球（`laoai-orb`）或自托管桌宠（`laoai-dsh-pet`）；本仓库提供宿主机运行时、OneBot v11 通道、TTS 语音播报与音箱端后台服务。
 
