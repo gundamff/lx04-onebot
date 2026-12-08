@@ -759,8 +759,8 @@ def build_custom_html_dsh_pet_widget_snippet(
   .pet-video::-webkit-media-controls, .pet-video::-webkit-media-controls-enclosure, .pet-video::-webkit-media-controls-panel, .pet-video::-webkit-media-controls-overlay-play-button, .pet-video::-webkit-media-controls-start-playback-button {{ display: none !important; -webkit-appearance: none; opacity: 0 !important; width: 0 !important; height: 0 !important; pointer-events: none; }}
   .pet-shield {{ position: absolute; inset: 0; z-index: 4; background: #000; pointer-events: none; }}
   .pet-actor.is-ready .pet-shield, .pet-wrap.is-fallback .pet-shield {{ display: none; }}
-  .pet-badge {{ position: absolute; left: 8px; top: 6px; z-index: 7; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.3; background: rgba(15,23,42,.66); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }}
-  .pet-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: #94a3b8; }}
+  .pet-badge {{ position: absolute; left: 12px; top: 8px; z-index: 7; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.3; background: rgba(15,23,42,.72); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }}
+  .pet-dot {{ width: 6.5px; height: 6.5px; border-radius: 50%; flex: 0 0 auto; background: #94a3b8; }}
   .pet-wrap.st-listening .pet-dot {{ background: #34d399; }}
   .pet-wrap.st-thinking .pet-dot {{ background: #a78bfa; }}
   .pet-wrap.st-speaking .pet-dot {{ background: #38bdf8; }}
@@ -869,9 +869,33 @@ def build_custom_html_dsh_pet_widget_snippet(
     actor.classList.add("is-squashing");
   }}
 
-  function pickClipForState(orbState, thinkingStage) {{
+  /* Rich host expressions degrade onto the locked 12-clip subset (dsh-pet has fewer clips than aora-bot). */
+  var EXPRESSION_CLIPS = {{
+    "thinking:waiting_agent": "工作状态-思考冒泡.webm", "thinking:soft_wait": "工作状态-思考冒泡.webm",
+    "sleeping": "待机呼吸休闲.webm", "drowsy": "待机呼吸休闲.webm", "bored": "超大伸懒腰.webm", "waking": "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
+    "searching": "工作状态-思考冒泡.webm", "reading": "工作状态-思考冒泡.webm", "writing": "工作状态-思考冒泡.webm", "working": "工作状态-思考冒泡.webm",
+    "loading": "工作状态-思考冒泡.webm", "progress": "工作状态-思考冒泡.webm", "radar": "工作状态-原地踱步张望.webm", "orbit": "工作状态-思考冒泡.webm",
+    "dictating": "工作状态-雀跃庆祝.webm", "uploading": "工作状态-思考冒泡.webm", "sending": "工作状态-思考冒泡.webm", "receiving": "工作状态-原地踱步张望.webm",
+    "messaging": "工作状态-思考冒泡.webm", "waiting": "工作状态-思考冒泡.webm", "spawning": "待机呼吸休闲.webm", "composing": "工作状态-思考冒泡.webm", "dragging": "工作状态-原地踱步张望.webm",
+    "happy": "工作状态-雀跃庆祝.webm", "excited": "工作状态-雀跃庆祝.webm", "laughing": "点击回应-挠痒咯咯笑.webm", "playful": "点击回应-挠痒咯咯笑.webm",
+    "proud": "点击回应-开心跃动.webm", "celebrate": "工作状态-雀跃庆祝.webm", "bouncing": "点击回应-开心跃动.webm", "shy": "点击回应-害羞惊讶.webm",
+    "sad": "工作状态-垂头叹气冒汗.webm", "angry": "点击回应-傲娇生气.webm", "confused": "工作状态-垂头叹气冒汗.webm", "suspicious": "工作状态-原地踱步张望.webm",
+    "surprised": "被吓一跳.webm", "scared": "被吓一跳.webm", "curious": "工作状态-原地踱步张望.webm", "humming": "点击回应-元气挥手.webm",
+    "alerting": "被吓一跳.webm", "notifying": "工作状态-原地踱步张望.webm", "refusing": "点击回应-傲娇生气.webm"
+  }};
+  var curExpression = "";
+
+  function pickClipForState(orbState, thinkingStage, expression) {{
     var st = String(orbState || "idle").toLowerCase();
     var tg = String(thinkingStage || "").toLowerCase();
+    var ex = String(expression || "").toLowerCase();
+    if (ex && EXPRESSION_CLIPS[ex]) {{
+      return EXPRESSION_CLIPS[ex];
+    }}
+    var comp = tg ? (st + ":" + tg) : "";
+    if (comp && EXPRESSION_CLIPS[comp]) {{
+      return EXPRESSION_CLIPS[comp];
+    }}
     if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {{
       return STATE_CLIPS.synthesizing;
     }}
@@ -1084,7 +1108,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     }}
     if (!oneShotPlaying) return;
     oneShotPlaying = false;
-    playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true }});
+    playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true }});
   }}
 
   videos.forEach(function (vid) {{
@@ -1173,6 +1197,7 @@ def build_custom_html_dsh_pet_widget_snippet(
 
     var st = String(s.orb_state || "idle").toLowerCase();
     var tg = String(s.thinking_stage || "").toLowerCase();
+    curExpression = String(s.expression || "").toLowerCase();
     curOrbState = st;
     curThinkStage = tg;
     ttsActive = !!s.tts_active;
@@ -1184,7 +1209,7 @@ def build_custom_html_dsh_pet_widget_snippet(
       statusText.textContent = lbl;
     }}
     if (!oneShotPlaying) {{
-      playClip(pickClipForState(st, tg), {{ loop: true }});
+      playClip(pickClipForState(st, tg, curExpression), {{ loop: true }});
     }}
   }}
 
@@ -1257,12 +1282,79 @@ def build_custom_html_dsh_pet_widget_snippet(
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applyOrbSnap(p.laoai); }});
   }}
 
-  playClip(pickClipForState(curOrbState, curThinkStage), {{ loop: true, force: true }});
+  playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true, force: true }});
   pollOrb();
   setInterval(pollOrb, 450);
 }})();
 </script>"""
 
+
+
+_OVERLAY_ACTIONS_HTML = (
+    '<div class="pet-actions" id="petActions">'
+    '<button class="cap-stop" id="cstop" type="button" hidden aria-hidden="true">停止</button>'
+    '<button class="cap-home" id="chome" type="button">待机</button>'
+    '</div>'
+)
+
+_OVERLAY_CSS = """<style>
+  /* Unified single-widget desktop-pet page: caption dock overlaid at the bottom (same as laoai-orb),
+     "待机"/"停止" pills at the top-right.  Removes the PhoneBox 6px grid gap (white line) that appeared
+     between the separate pet (h=5) and caption (h=1) widgets. */
+  .pet-actions { position: absolute; top: 8px; right: 14px; z-index: 20; display: inline-flex; align-items: center; gap: 6px; }
+  .pet-actions .cap-stop { padding: 2px 10px; line-height: 1.35; }
+  .pet-actions .cap-home { padding: 2px 10px; line-height: 1.35; }
+  .pet-wrap > .cap-wrap { position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; height: auto; max-height: 64px; padding: 2px 6px 0; background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.65) 45%, rgba(0,0,0,.88) 100%); border-radius: 8px 8px 0 0; }
+  .pet-wrap.has-custom-bg > .cap-wrap { background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(7,11,20,.78) 38%, rgba(7,11,20,.92) 100%); }
+  .pet-wrap > .cap-wrap .cap-top { display: none; }
+  .cap-q { padding: 0 8px; }
+</style>"""
+
+
+def embed_caption_overlay_into_pet_widget(pet_html: str, caption_html: str) -> str:
+    """Merge the companion caption widget into the pet widget as a bottom overlay dock.
+
+    The result is one self-contained Custom HTML document: pet stage + status pill + top-right
+    待机/停止 buttons + bottom caption dock, matching the single-widget laoai-orb layout.
+    """
+    style_start = caption_html.find("<style>")
+    style_end = caption_html.find("</style>")
+    if style_start < 0 or style_end < 0:
+        return pet_html
+    cap_style = caption_html[style_start:style_end + len("</style>")]
+    # Drop the caption widget's own page-level resets that would fight the pet page.
+    cap_style = cap_style.replace(
+        'html, body { width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }',
+        "",
+    )
+    cap_style = cap_style.replace("  * { box-sizing: border-box; margin: 0; padding: 0; }\n", "")
+    rest = caption_html[style_end + len("</style>"):]
+    body_start = rest.find('<div class="cap-wrap')
+    script_start = rest.find("<script>")
+    if body_start < 0 or script_start < 0:
+        return pet_html
+    cap_body = rest[body_start:script_start]
+    cap_script = rest[script_start:]
+    # Move the 待机 / 停止 buttons out of the bottom strip into a top-right actions group.
+    btn_stop = '<button class="cap-stop" id="cstop" type="button" hidden aria-hidden="true">停止</button>'
+    btn_home = '<button class="cap-home" id="chome" type="button">待机</button>'
+    cap_body = cap_body.replace(btn_stop, "").replace(btn_home, "")
+
+    pet_style_end = pet_html.find("</style>")
+    if pet_style_end < 0:
+        return pet_html
+    insert_at = pet_style_end + len("</style>")
+    merged = pet_html[:insert_at] + "\n" + cap_style + "\n" + _OVERLAY_CSS + pet_html[insert_at:]
+
+    badge_marker = '<div class="pet-badge" id="petBadge">'
+    idx = merged.find(badge_marker)
+    if idx < 0:
+        return pet_html
+    badge_close = merged.find("</div>", idx) + len("</div>")
+    close_idx = merged.rfind("</div>", 0, merged.find("<script>", badge_close))  # closing </div> of .pet-wrap
+    merged = merged[:close_idx] + "\n  " + _OVERLAY_ACTIONS_HTML + "\n  " + cap_body.strip() + merged[close_idx:]
+    merged = merged.rstrip() + "\n" + cap_script.strip() + "\n"
+    return merged
 
 def build_custom_html_caption_widget_snippet(
     lx04_base_url: str,
@@ -1669,7 +1761,7 @@ def build_dsh_pet_page_config(
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
-    include_caption_widget: bool = True,
+    include_caption_widget: bool = False,
     background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page with self-hosted desktop-pet + caption/spectrum widgets.
@@ -1692,6 +1784,17 @@ def build_dsh_pet_page_config(
         home_page=home_page,
         background_config=background_config,
     )
+    if not include_caption_widget:
+        # Default: one full-height (12x6) widget, caption dock overlaid at the bottom like laoai-orb.
+        pet_html = embed_caption_overlay_into_pet_widget(
+            pet_html,
+            build_custom_html_caption_widget_snippet(
+                base,
+                home_page=home_page,
+                idle_return_seconds=idle_return_seconds,
+                background_config=background_config,
+            ),
+        )
     widgets: list[dict[str, Any]] = [
         {
             "id": f"{eff_page_id}-pet",
@@ -1699,7 +1802,7 @@ def build_dsh_pet_page_config(
             "x": 0,
             "y": 0,
             "w": 12,
-            "h": 5,
+            "h": 5 if include_caption_widget else 6,
             "options": {
                 "url": pet_widget_url if use_url_widget else "",
                 "html": pet_html,
@@ -1750,7 +1853,7 @@ def build_dsh_pet_exportable_pages_bundle(
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
     use_url_widget: bool = False,
-    include_caption_widget: bool = True,
+    include_caption_widget: bool = False,
     background_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox import/export bundle for the 12x6 dsh-pet page."""

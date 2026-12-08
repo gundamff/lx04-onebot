@@ -98,6 +98,7 @@ from lx04_onebot.realtime import (
 )
 from lx04_onebot.speaker_client import SpeakerApkClient
 from lx04_onebot.text import markdown_to_speaker_plain
+from lx04_onebot.web.expressions import derive_expression, normalize_expression
 from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices, speak_plain_segmented
 
 logger = logging.getLogger(__name__)
@@ -347,6 +348,9 @@ class PreviewRuntime:
         self._thinking_stage: str = ""
         self._thinking_detail: str = ""
         self._thinking_started_at_ms: int = 0
+        # Rich visual expression override (aora-bot animation id); expires at _expression_until_ms.
+        self._expression: str = ""
+        self._expression_until_ms: int = 0
         self._turn_complete: bool = True
         self._turn_complete_reason: str = ""
         self._turn_cancel_seq: int = 0
@@ -1397,6 +1401,37 @@ class PreviewRuntime:
             self._spectrum_cache[cache_key] = (sig, spec)
         return spec
 
+    def _explicit_expression_locked(self) -> str:
+        if not self._expression:
+            return ""
+        if self._expression_until_ms and int(time.time() * 1000) >= self._expression_until_ms:
+            self._expression = ""
+            self._expression_until_ms = 0
+            return ""
+        return self._expression
+
+    def _effective_expression_locked(self) -> str:
+        return derive_expression(
+            self._orb_state.value,
+            self._thinking_stage,
+            self._explicit_expression_locked(),
+        )
+
+    def set_expression(self, expression: str, *, hold_ms: int | None = None) -> dict[str, Any]:
+        """Set (or clear with '') a rich visual expression without touching the session state."""
+        raw = str(expression or "").strip()
+        ex = normalize_expression(raw)
+        if raw and not ex:
+            raise ValueError(f"unknown expression: {raw}")
+        with self._lock:
+            self._expression = ex
+            if ex and hold_ms and int(hold_ms) > 0:
+                self._expression_until_ms = int(time.time() * 1000) + int(hold_ms)
+            else:
+                self._expression_until_ms = 0
+            self._state_seq += 1
+        return self.get_orb_snapshot()
+
     def get_orb_snapshot(self) -> dict[str, Any]:
         with self._lock:
             audio_spectrum_url = (
@@ -1422,6 +1457,8 @@ class PreviewRuntime:
                 "thinking_stage": self._thinking_stage,
                 "thinking_detail": self._thinking_detail,
                 "thinking_started_at_ms": self._thinking_started_at_ms,
+                "expression": self._effective_expression_locked(),
+                "expression_explicit": self._explicit_expression_locked(),
                 "turn_complete": self._turn_complete,
                 "turn_complete_reason": self._turn_complete_reason,
                 "turn_cancel_seq": self._turn_cancel_seq,
@@ -2667,7 +2704,7 @@ class PreviewRuntime:
         dsh_pet_title: str | None = None,
         dsh_pet_icon: str | None = None,
         dsh_pet_pet_id: str | None = None,
-        include_dsh_pet_caption: bool = True,
+        include_dsh_pet_caption: bool = False,
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")

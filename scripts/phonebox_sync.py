@@ -135,7 +135,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-dsh-pet-caption",
         action="store_true",
-        help="Place only the resizable dsh-pet widget on laoai-dsh-pet (omit the companion caption widget)",
+        help="Deprecated no-op: the single full-height dsh-pet widget (caption dock overlaid) is now the default",
+    )
+    parser.add_argument(
+        "--split-dsh-pet-caption",
+        action="store_true",
+        help="Legacy layout: separate dsh-pet widget (h=5) + companion caption widget (h=1); shows the grid-gap line",
     )
     parser.add_argument("--home-page", default="home", help="PhoneBox home page id/number (default: home)")
     parser.add_argument(
@@ -163,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     use_url_widget = bool(args.use_url_widget and not args.custom_html_only)
     include_dsh_pet = bool(args.dsh_pet or args.all_pages or args.dsh_pet_only)
     include_orb = not bool(args.dsh_pet_only) or bool(args.all_pages)
-    include_dsh_pet_caption = not bool(args.no_dsh_pet_caption)
+    include_dsh_pet_caption = bool(args.split_dsh_pet_caption)
 
     if args.export_json:
         bundle = _build_bundle(

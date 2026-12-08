@@ -175,7 +175,7 @@ def build_custom_html_orb_snippet(
   .wing.left .wbar:nth-child(4), .wing.right .wbar:nth-child(2) {{ height: 76px; }}
   .wing.left .wbar:nth-child(5), .wing.right .wbar:nth-child(1) {{ height: 54px; }}
   .wing.is-sounding .wbar {{ box-shadow: 0 0 14px rgba(74,222,128,.75), 0 0 6px rgba(56,189,248,.65); }}
-  .orb-shell {{ position: relative; width: 172px; height: 172px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }}
+  .orb-shell {{ position: relative; width: min(86vh, 410px); height: min(86vh, 410px); flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }}
   .orb-ring {{ position: absolute; top: -7px; right: -7px; bottom: -7px; left: -7px; border-radius: 50%; border: 2px solid transparent; opacity: 0; pointer-events: none; transition: opacity .24s ease, border-color .24s ease; }}
   .orb {{ position: relative; width: 100%; height: 100%; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #ffffff 0%, #f1f5f9 70%, #dbe4f0 100%); box-shadow: 0 0 28px rgba(255,255,255,0.13), inset 0 -6px 14px rgba(15,23,42,0.08); animation: breathe 3.2s ease-in-out infinite; cursor: pointer; transition: box-shadow .2s ease; }}
   .aora-bot-el {{ display: none; width: 100%; height: 100%; pointer-events: none; }}
@@ -229,7 +229,7 @@ def build_custom_html_orb_snippet(
   .home-btn {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.66); color: rgba(226,232,240,.86); border-radius: 999px; padding: 2px 10px; font-size: 10.5px; line-height: 1.35; cursor: pointer; }}
   @media (max-height: 360px) {{
     .wrap {{ padding: 0; }}
-    .orb-shell {{ width: 132px; height: 132px; }}
+    .orb-shell {{ width: min(72vh, 250px); height: min(72vh, 250px); }}
     .wing {{ height: 82px; }}
     .wing.left {{ margin-right: 14px; }}
     .wing.right {{ margin-left: 14px; }}
@@ -273,7 +273,7 @@ def build_custom_html_orb_snippet(
     <div class="orb-shell" id="orbShell">
       <div class="orb-ring" id="orbRing"></div>
       <div class="orb" id="orb" title="点按互动，处理中双击停止">
-        <aora-bot class="aora-bot-el" id="aoraEl" {aora_attrs} state="idle" size="164" antics></aora-bot>
+        <aora-bot class="aora-bot-el" id="aoraEl" {aora_attrs} state="idle" size="410" antics></aora-bot>
         <div class="face">
           <div class="eye l"></div>
           <div class="eye r"></div>
@@ -304,19 +304,58 @@ def build_custom_html_orb_snippet(
     idle: {{ st: "idle", emph: false, antics: true }},
     listening: {{ st: "listening", emph: true, antics: false }},
     thinking: {{ st: "thinking", emph: false, antics: false }},
-    "thinking:waiting_agent": {{ st: "thinking", emph: false, antics: false }},
+    "thinking:waiting_agent": {{ st: "waiting", emph: false, antics: false }},
     "thinking:thinking_stream": {{ st: "thinking", emph: false, antics: false }},
     "thinking:synthesizing": {{ st: "composing", emph: false, antics: false }},
-    "thinking:soft_wait": {{ st: "waiting", emph: false, antics: false }},
+    "thinking:soft_wait": {{ st: "loading", emph: false, antics: false }},
     speaking: {{ st: "dictating", emph: false, antics: false }},
     error: {{ st: "confused", emph: false, antics: false }},
+    dictating: {{ st: "dictating", emph: false, antics: false }},
     stopped: {{ st: "shy", emph: false, antics: false }},
     interrupted: {{ st: "shy", emph: false, antics: false }},
     searching: {{ st: "searching", emph: false, antics: false }},
     working: {{ st: "working", emph: false, antics: false }},
     happy: {{ st: "happy", emph: false, antics: false }},
-    excited: {{ st: "excited", emph: true, antics: false }}
+    excited: {{ st: "excited", emph: true, antics: false }},
+    "sleeping": {{ st: "sleeping", emph: false, antics: false }},
+    "drowsy": {{ st: "drowsy", emph: false, antics: false }},
+    "bored": {{ st: "bored", emph: false, antics: false }},
+    "waking": {{ st: "waking", emph: false, antics: false }},
+    "powering-down": {{ st: "powering-down", emph: false, antics: false }},
+    "reading": {{ st: "reading", emph: false, antics: false }},
+    "writing": {{ st: "writing", emph: false, antics: false }},
+    "loading": {{ st: "loading", emph: false, antics: false }},
+    "progress": {{ st: "progress", emph: false, antics: false }},
+    "radar": {{ st: "radar", emph: false, antics: false }},
+    "orbit": {{ st: "orbit", emph: false, antics: false }},
+    "uploading": {{ st: "uploading", emph: false, antics: false }},
+    "sending": {{ st: "sending", emph: false, antics: false }},
+    "receiving": {{ st: "receiving", emph: false, antics: false }},
+    "messaging": {{ st: "messaging", emph: false, antics: false }},
+    "waiting": {{ st: "waiting", emph: false, antics: false }},
+    "spawning": {{ st: "spawning", emph: false, antics: false }},
+    "composing": {{ st: "composing", emph: false, antics: false }},
+    "dragging": {{ st: "dragging", emph: false, antics: false }},
+    "laughing": {{ st: "laughing", emph: false, antics: false }},
+    "playful": {{ st: "playful", emph: false, antics: false }},
+    "proud": {{ st: "proud", emph: false, antics: false }},
+    "celebrate": {{ st: "celebrate", emph: true, antics: false }},
+    "bouncing": {{ st: "bouncing", emph: false, antics: false }},
+    "shy": {{ st: "shy", emph: false, antics: false }},
+    "sad": {{ st: "sad", emph: false, antics: false }},
+    "angry": {{ st: "angry", emph: false, antics: false }},
+    "confused": {{ st: "confused", emph: false, antics: false }},
+    "suspicious": {{ st: "suspicious", emph: false, antics: false }},
+    "surprised": {{ st: "surprised", emph: false, antics: false }},
+    "scared": {{ st: "scared", emph: false, antics: false }},
+    "curious": {{ st: "curious", emph: false, antics: false }},
+    "humming": {{ st: "humming", emph: false, antics: false }},
+    "alerting": {{ st: "alerting", emph: true, antics: false }},
+    "notifying": {{ st: "notifying", emph: false, antics: false }},
+    "refusing": {{ st: "refusing", emph: false, antics: false }}
   }};
+  var lastExpression = "";
+
   var POKE_REACTIONS = [
     {{ st: "happy", method: "bounce" }},
     {{ st: "playful", method: "burst" }},
@@ -344,7 +383,9 @@ def build_custom_html_orb_snippet(
   var qTimer = null, returnTimer = null, userScrollUntil = 0, thinkScrollUntil = 0;
   var scrollStartAt = 0, scrollLastTick = 0;
 
-  function resolveAora(st, stage) {{
+  function resolveAora(st, stage, expression) {{
+    var ex = String(expression || "").toLowerCase();
+    if (ex && AORA_MAP[ex]) return AORA_MAP[ex];
     var k = String(st || "idle").toLowerCase();
     var tg = String(stage || "").toLowerCase();
     var comp = tg ? (k + ":" + tg) : "";
@@ -596,7 +637,7 @@ def build_custom_html_orb_snippet(
 
   function syncAoraVisual(st, stage) {{
     if (!aoraEl) return;
-    var m = resolveAora(st, stage);
+    var m = resolveAora(st, stage, lastExpression);
     setAttrSafe(aoraEl, "character", aoraCfg.character || "dot");
     setAttrSafe(aoraEl, "style-id", aoraCfg.style_id || "vector");
     setAttrSafe(aoraEl, "variant", aoraCfg.variant || "solid");
@@ -606,7 +647,9 @@ def build_custom_html_orb_snippet(
     setAttrSafe(aoraEl, "emphasis", !!m.emph);
     setAttrSafe(aoraEl, "antics", !!m.antics);
     var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 480;
-    setAttrSafe(aoraEl, "size", vh <= 360 ? "128" : "164");
+    var orbPx = Math.round(Math.min(vh * 0.86, vh <= 360 ? 300 : 410));
+    if (orbShell && orbShell.clientHeight) orbPx = Math.min(orbPx, orbShell.clientHeight);
+    setAttrSafe(aoraEl, "size", String(orbPx));
   }}
 
   function markAoraReady() {{
@@ -662,6 +705,8 @@ def build_custom_html_orb_snippet(
 
     var st = s.orb_state || "idle";
     var nextStage = (st === "thinking") ? String(s.thinking_stage || "").trim() : "";
+    lastExpression = String(s.expression || "").toLowerCase();
+    if (aoraEl && typeof aoraEl.setAttribute === "function") aoraEl.setAttribute("data-expression", lastExpression);
     var prev = lastState;
     lastState = st;
     thinkStage = nextStage;
@@ -1134,7 +1179,7 @@ class PhoneBoxClient:
         dsh_pet_title: str = "老爱桌宠",
         dsh_pet_icon: str = "🐾",
         dsh_pet_pet_id: str = "main",
-        include_dsh_pet_caption: bool = True,
+        include_dsh_pet_caption: bool = False,
         home_page: str = "home",
         idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
         use_url_widget: bool = False,

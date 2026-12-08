@@ -180,8 +180,8 @@
 
     .pb-orb-shell {
       position: relative;
-      width: 172px;
-      height: 172px;
+      width: min(86vh, 410px);
+      height: min(86vh, 410px);
       flex: 0 0 auto;
       display: flex;
       align-items: center;
@@ -519,7 +519,7 @@
 
     @media (max-height: 360px) {
       .pb-stage { padding: 0; }
-      .pb-orb-shell { width: 132px; height: 132px; }
+      .pb-orb-shell { width: min(72vh, 250px); height: min(72vh, 250px); }
       .pb-wave, .pb-wave-mirror { height: 82px; }
       .pb-wave { margin-right: 14px; }
       .pb-wave-mirror { margin-left: 14px; }
@@ -579,7 +579,7 @@
       <div class="pb-orb-shell" id="pbOrbShell">
         <div id="pbOrbRing" class="pb-orb-ring"></div>
         <div id="pbOrb" class="pb-orb" role="button" tabindex="0" aria-label="老爱表情球（点按互动，处理中双击停止）">
-          <aora-bot id="pbAoraEl" class="pb-aora-el" character="dot" style-id="vector" variant="solid" state="idle" size="164" antics></aora-bot>
+          <aora-bot id="pbAoraEl" class="pb-aora-el" character="dot" style-id="vector" variant="solid" state="idle" size="410" antics></aora-bot>
           <div class="pb-orb-face">
             <div class="pb-eye left"></div>
             <div class="pb-eye right"></div>
@@ -672,6 +672,15 @@
       ];
 
       function resolveAoraState(st, stage) {
+        var ex = String(state.expression || "").toLowerCase();
+        if (ex) {
+          if (Shell && Shell.resolvePluginState) {
+            var r = Shell.resolvePluginState("aora-bot", ex, "");
+            if (r && !r.degraded) return r;
+          } else if (BASE_AORA_MAP[ex]) {
+            return { hostState: ex, stage: "", mappedKey: ex, degraded: false, value: BASE_AORA_MAP[ex] };
+          }
+        }
         if (Shell && Shell.resolvePluginState) return Shell.resolvePluginState("aora-bot", st, stage);
         var key = String(st || "idle").toLowerCase();
         var v = BASE_AORA_MAP[key] || BASE_AORA_MAP.idle;
@@ -1007,7 +1016,9 @@
         setAttrSafe(aoraEl, "emphasis", !!m.emph);
         setAttrSafe(aoraEl, "antics", !!m.antics);
         var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 480;
-        setAttrSafe(aoraEl, "size", vh <= 360 ? "128" : "164");
+        var orbPx = Math.round(Math.min(vh * 0.86, vh <= 360 ? 300 : 410));
+        if (orbShellEl && orbShellEl.clientHeight) orbPx = Math.min(orbPx, orbShellEl.clientHeight);
+        setAttrSafe(aoraEl, "size", String(orbPx));
       }
 
       function markAoraReady() {
@@ -1063,6 +1074,7 @@
         var prev = state.orbState;
         var next = snap.orb_state || "idle";
         var nextStage = (next === "thinking") ? String(snap.thinking_stage || "").trim() : "";
+        state.expression = String(snap.expression || "").toLowerCase();
         state.orbState = next;
         state.thinkStage = nextStage;
         state.ttsActive = !!snap.tts_active;

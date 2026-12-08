@@ -423,6 +423,12 @@
       font-size: 11.5px;
       cursor: pointer;
     }
+    .expr-rich { margin-top: 8px; }
+    .expr-rich > summary { cursor: pointer; font-size: 12px; color: #cbd5e1; }
+    .expr-group { margin-top: 6px; }
+    .expr-group-label { font-size: 11px; color: #94a3b8; margin-bottom: 3px; }
+    .expr-push-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+    .expr-push-status { font-size: 11px; color: #94a3b8; }
     .mini-chip.active {
       border-color: var(--border-strong);
       background: rgba(56,189,248,.16);
@@ -826,6 +832,15 @@
                     <button type="button" class="mini-chip" data-preview-state="thinking">思考</button>
                     <button type="button" class="mini-chip" data-preview-state="speaking">说话</button>
                   </div>
+                  <details class="expr-rich" id="pbAoraRichExpr">
+                    <summary>丰富表情动画（静息 6 · 处理中 19 · 情绪 16 · 提示 3）</summary>
+                    <div class="expr-groups" id="pbAoraExprGroups" data-expr-target="aora"></div>
+                    <div class="expr-push-row">
+                      <button type="button" class="mini-chip" id="pbAoraExprPushBtn" title="把当前选中的表情通过 POST /api/orb/expression 推到音箱桌面">推送到音箱</button>
+                      <button type="button" class="mini-chip" id="pbAoraExprClearBtn" title="清除主机表情，回到按会话状态自动推导">清除表情</button>
+                      <span class="expr-push-status" id="pbAoraExprPushStatus"></span>
+                    </div>
+                  </details>
                 </div>
               </div>
 
@@ -882,6 +897,15 @@
                     <button type="button" class="mini-chip" data-dsh-state="error">出错</button>
                     <button type="button" class="mini-chip" id="pbDshPetPokeBtn">戳一下</button>
                   </div>
+                  <details class="expr-rich" id="pbDshRichExpr">
+                    <summary>丰富表情动画（按桌宠 12 段素材就近降级）</summary>
+                    <div class="expr-groups" id="pbDshExprGroups" data-expr-target="dsh"></div>
+                    <div class="expr-push-row">
+                      <button type="button" class="mini-chip" id="pbDshExprPushBtn" title="把当前选中的表情通过 POST /api/orb/expression 推到音箱桌面">推送到音箱</button>
+                      <button type="button" class="mini-chip" id="pbDshExprClearBtn" title="清除主机表情，回到按会话状态自动推导">清除表情</button>
+                      <span class="expr-push-status" id="pbDshExprPushStatus"></span>
+                    </div>
+                  </details>
                 </div>
               </div>
 
@@ -1498,6 +1522,8 @@
         for (var k = 0; k < stateChips.length; k++) {
           stateChips[k].classList.toggle("active", stateChips[k] === btn);
         }
+        aoraPreviewExpression = "";
+        markExprChips("pbAoraExprGroups", "");
         syncAoraPreview();
       });
     }
@@ -1598,11 +1624,178 @@
         for (var k = 0; k < dshChips.length; k++) {
           dshChips[k].classList.toggle("active", dshChips[k] === btn);
         }
+        dshPreviewExpression = "";
+        markExprChips("pbDshExprGroups", "");
         clearTimeout(dshPreviewOneShotTimer);
         dshPreviewOneShotTimer = null;
         syncDshPetPreview();
       });
     }
+
+    /* ==================== Rich expression preview (处理中 / 情绪 / 提示 / 静息) ==================== */
+    var EXPR_CATALOG_FALLBACK = [
+      { id: "resting", label: "静息", states: [
+        { id: "idle", label: "待机" }, { id: "sleeping", label: "睡眠" }, { id: "drowsy", label: "困倦" },
+        { id: "bored", label: "无聊" }, { id: "waking", label: "醒来" }, { id: "powering-down", label: "关机" }] },
+      { id: "attending", label: "处理中", states: [
+        { id: "listening", label: "聆听" }, { id: "thinking", label: "思考" }, { id: "searching", label: "检索" },
+        { id: "reading", label: "阅读" }, { id: "writing", label: "写入" }, { id: "working", label: "工作中" },
+        { id: "loading", label: "加载" }, { id: "progress", label: "进度" }, { id: "radar", label: "扫描" },
+        { id: "orbit", label: "环绕" }, { id: "dictating", label: "语音播报" }, { id: "uploading", label: "上传" },
+        { id: "sending", label: "发送" }, { id: "receiving", label: "接收" }, { id: "messaging", label: "消息" },
+        { id: "waiting", label: "等待" }, { id: "spawning", label: "启动" }, { id: "composing", label: "组织回复" },
+        { id: "dragging", label: "拖动" }] },
+      { id: "feeling", label: "情绪", states: [
+        { id: "happy", label: "开心" }, { id: "excited", label: "兴奋" }, { id: "laughing", label: "大笑" },
+        { id: "playful", label: "俏皮" }, { id: "proud", label: "得意" }, { id: "celebrate", label: "庆祝" },
+        { id: "bouncing", label: "雀跃" }, { id: "shy", label: "害羞" }, { id: "sad", label: "难过" },
+        { id: "angry", label: "生气" }, { id: "confused", label: "困惑" }, { id: "suspicious", label: "疑惑" },
+        { id: "surprised", label: "惊讶" }, { id: "scared", label: "害怕" }, { id: "curious", label: "好奇" },
+        { id: "humming", label: "哼歌" }] },
+      { id: "signalling", label: "提示", states: [
+        { id: "alerting", label: "警报" }, { id: "notifying", label: "通知" }, { id: "refusing", label: "拒绝" }] }
+    ];
+    /* dsh-pet locked 12-clip subset: rich expressions degrade onto the nearest clip (mirrors dsh_pet.py). */
+    var DSH_EXPR_CLIPS = {
+      idle: "待机呼吸休闲.webm", listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm",
+      speaking: "工作状态-雀跃庆祝.webm", error: "工作状态-垂头叹气冒汗.webm",
+      sleeping: "待机呼吸休闲.webm", drowsy: "待机呼吸休闲.webm", bored: "超大伸懒腰.webm",
+      waking: "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
+      searching: "工作状态-思考冒泡.webm", reading: "工作状态-思考冒泡.webm", writing: "工作状态-思考冒泡.webm",
+      working: "工作状态-思考冒泡.webm", loading: "工作状态-思考冒泡.webm", progress: "工作状态-思考冒泡.webm",
+      radar: "工作状态-原地踱步张望.webm", orbit: "工作状态-思考冒泡.webm", dictating: "工作状态-雀跃庆祝.webm",
+      uploading: "工作状态-思考冒泡.webm", sending: "工作状态-思考冒泡.webm", receiving: "工作状态-原地踱步张望.webm",
+      messaging: "工作状态-思考冒泡.webm", waiting: "工作状态-思考冒泡.webm", spawning: "待机呼吸休闲.webm",
+      composing: "工作状态-思考冒泡.webm", dragging: "工作状态-原地踱步张望.webm",
+      happy: "工作状态-雀跃庆祝.webm", excited: "工作状态-雀跃庆祝.webm", laughing: "点击回应-挠痒咯咯笑.webm",
+      playful: "点击回应-挠痒咯咯笑.webm", proud: "点击回应-开心跃动.webm", celebrate: "工作状态-雀跃庆祝.webm",
+      bouncing: "点击回应-开心跃动.webm", shy: "点击回应-害羞惊讶.webm", sad: "工作状态-垂头叹气冒汗.webm",
+      angry: "点击回应-傲娇生气.webm", confused: "工作状态-垂头叹气冒汗.webm", suspicious: "工作状态-原地踱步张望.webm",
+      surprised: "被吓一跳.webm", scared: "被吓一跳.webm", curious: "工作状态-原地踱步张望.webm",
+      humming: "点击回应-元气挥手.webm", alerting: "被吓一跳.webm", notifying: "工作状态-原地踱步张望.webm",
+      refusing: "点击回应-傲娇生气.webm"
+    };
+    var aoraPreviewExpression = "";
+    var dshPreviewExpression = "";
+
+    function renderExprGroups(containerId, target) {
+      var box = $(containerId);
+      if (!box) return;
+      box.textContent = "";
+      EXPR_CATALOG_FALLBACK.forEach(function (g) {
+        var wrap = document.createElement("div");
+        wrap.className = "expr-group";
+        var lab = document.createElement("div");
+        lab.className = "expr-group-label";
+        lab.textContent = g.label + "（" + g.states.length + "）";
+        wrap.appendChild(lab);
+        var row = document.createElement("div");
+        row.className = "orb-state-chips";
+        row.style.marginTop = "0";
+        g.states.forEach(function (st) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "mini-chip";
+          b.setAttribute("data-expr", st.id);
+          b.textContent = st.label;
+          b.title = st.id;
+          b.addEventListener("click", function () {
+            selectRichExpression(target, st.id, st.label);
+          });
+          row.appendChild(b);
+        });
+        wrap.appendChild(row);
+        box.appendChild(wrap);
+      });
+    }
+
+    function markExprChips(containerId, expr) {
+      var chips = document.querySelectorAll("#" + containerId + " .mini-chip[data-expr]");
+      for (var i = 0; i < chips.length; i++) {
+        chips[i].classList.toggle("active", !!expr && chips[i].getAttribute("data-expr") === expr);
+      }
+    }
+
+    function clearSessionChips(selector) {
+      var chips = document.querySelectorAll(selector);
+      for (var i = 0; i < chips.length; i++) chips[i].classList.remove("active");
+    }
+
+    function selectRichExpression(target, expr, label) {
+      if (target === "aora") {
+        aoraPreviewExpression = expr;
+        markExprChips("pbAoraExprGroups", expr);
+        clearSessionChips("#pbAoraStateChips .mini-chip");
+        var el = $("pbAoraPreview");
+        if (el) {
+          el.setAttribute("state", expr);
+          el.removeAttribute("emphasis");
+        }
+        var t = $("pbAoraPreviewTitle");
+        if (t) t.textContent = "aora-bot · 表情：" + label + " (" + expr + ")";
+      } else {
+        dshPreviewExpression = expr;
+        markExprChips("pbDshExprGroups", expr);
+        clearSessionChips("#pbDshPetStateChips .mini-chip[data-dsh-state]");
+        var clip = DSH_EXPR_CLIPS[expr] || DSH_EXPR_CLIPS.idle;
+        clearTimeout(dshPreviewOneShotTimer);
+        dshPreviewOneShotTimer = null;
+        playDshPreviewClip(clip, { loop: true, force: true });
+        var dt = $("pbDshPetPreviewTitle");
+        if (dt) dt.textContent = "dsh-pet · 表情：" + label + " (" + expr + ") → " + clip.replace(/\.webm$/i, "");
+      }
+    }
+
+    function pushExpressionToSpeaker(expr, statusId) {
+      var status = $(statusId);
+      if (status) status.textContent = "推送中…";
+      return fetch("/api/orb/expression", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expression: expr || "" })
+      }).then(function (r) {
+        return r.json().then(function (j) { return { ok: r.ok, j: j }; });
+      }).then(function (res) {
+        if (!status) return;
+        if (!res.ok) {
+          status.textContent = "推送失败：" + ((res.j && res.j.error) || "unknown");
+          return;
+        }
+        var cur = (res.j && res.j.expression) || "";
+        status.textContent = expr ? ("已推送：" + expr + "（音箱当前 expression=" + cur + "）") : ("已清除，音箱当前 expression=" + cur);
+      }).catch(function (e) {
+        if (status) status.textContent = "推送失败：" + e;
+      });
+    }
+
+    renderExprGroups("pbAoraExprGroups", "aora");
+    renderExprGroups("pbDshExprGroups", "dsh");
+    fetch("/api/orb/expressions").then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (j && j.groups && j.groups.length) {
+        EXPR_CATALOG_FALLBACK = j.groups;
+        renderExprGroups("pbAoraExprGroups", "aora");
+        renderExprGroups("pbDshExprGroups", "dsh");
+        markExprChips("pbAoraExprGroups", aoraPreviewExpression);
+        markExprChips("pbDshExprGroups", dshPreviewExpression);
+      }
+    }).catch(function () {});
+
+    if ($("pbAoraExprPushBtn")) $("pbAoraExprPushBtn").addEventListener("click", function () {
+      pushExpressionToSpeaker(aoraPreviewExpression || previewState, "pbAoraExprPushStatus");
+    });
+    if ($("pbAoraExprClearBtn")) $("pbAoraExprClearBtn").addEventListener("click", function () {
+      aoraPreviewExpression = "";
+      markExprChips("pbAoraExprGroups", "");
+      pushExpressionToSpeaker("", "pbAoraExprPushStatus");
+    });
+    if ($("pbDshExprPushBtn")) $("pbDshExprPushBtn").addEventListener("click", function () {
+      pushExpressionToSpeaker(dshPreviewExpression || dshPreviewState, "pbDshExprPushStatus");
+    });
+    if ($("pbDshExprClearBtn")) $("pbDshExprClearBtn").addEventListener("click", function () {
+      dshPreviewExpression = "";
+      markExprChips("pbDshExprGroups", "");
+      pushExpressionToSpeaker("", "pbDshExprPushStatus");
+    });
 
     function getBackgroundPreviewCss() {
       var t = ($("pbBgType") && $("pbBgType").value) || "solid";

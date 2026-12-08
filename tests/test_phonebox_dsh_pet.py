@@ -311,12 +311,12 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         pet_page = pages_by_id[DEFAULT_DSH_PET_PAGE_ID]
         assert pet_page["enabled"] is True
         assert pet_page["idleSec"] >= 300
-        assert len(pet_page["widgets"]) == 2
-        w_pet, w_cap = pet_page["widgets"]
-        assert w_pet["type"] == "html" and (w_pet["x"], w_pet["y"], w_pet["w"], w_pet["h"]) == (0, 0, 12, 5)
-        assert w_cap["type"] == "html" and (w_cap["x"], w_cap["y"], w_cap["w"], w_cap["h"]) == (0, 5, 12, 1)
+        # Default layout: one full-height 12x6 widget (caption dock overlaid) so the PhoneBox
+        # 6px grid gap between pet (h=5) and caption (h=1) widgets no longer shows as a white line.
+        assert len(pet_page["widgets"]) == 1
+        (w_pet,) = pet_page["widgets"]
+        assert w_pet["type"] == "html" and (w_pet["x"], w_pet["y"], w_pet["w"], w_pet["h"]) == (0, 0, 12, 6)
         assert w_pet["options"]["transparent"] is False
-        assert w_cap["options"]["transparent"] is False
         assert w_pet["options"]["url"] == ""
         pet_html = w_pet["options"]["html"]
         assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
@@ -336,7 +336,9 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert ":3080" not in pet_html
         assert "pointermove" not in pet_html
         assert "draggable" not in pet_html
-        cap_html = w_cap["options"]["html"]
+        cap_html = pet_html  # caption dock is embedded in the single pet widget
+        assert 'id="petActions"' in pet_html
+        assert 'class="cap-wrap st-idle" id="cw"' in pet_html
         assert "cap-pill" in cap_html
         assert "display: none" in cap_html
         assert "align-items: center" in cap_html
@@ -546,7 +548,7 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         )
         assert st == 200 and inst_orb_only["installed_page_ids"] == [DEFAULT_ORB_PAGE_ID]
         dsh_page_after = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_DSH_PET_PAGE_ID)
-        assert len(dsh_page_after["widgets"]) == 2
+        assert len(dsh_page_after["widgets"]) == 1
 
         # Wake now navigates to laoai-dsh-pet and updates /api/orb snapshot (zero upstream calls!)
         st, _, apk_orb2 = _http_req(
@@ -697,7 +699,7 @@ def test_config_validation_example_layout_and_docs_attribution() -> None:
     assert len(data["pages"]) == 1
     page = data["pages"][0]
     assert page["id"] == DEFAULT_DSH_PET_PAGE_ID
-    assert len(page["widgets"]) == 2
+    assert len(page["widgets"]) == 1
     pet_html = page["widgets"][0]["options"]["html"]
     assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
     assert "/api/dsh-pet/proxy" not in pet_html
@@ -765,7 +767,10 @@ def test_dsh_pet_seamless_dual_video_and_centered_caption_scroll() -> None:
     # 3) Exported PhoneBox example JSON stays synced with dual-video + centered caption widgets
     example_path = REPO_ROOT / "config" / "phonebox-dsh-pet-page.example.json"
     example_data = json.loads(example_path.read_text(encoding="utf-8"))
-    w_pet, w_cap = example_data["pages"][0]["widgets"]
+    example_widgets = example_data["pages"][0]["widgets"]
+    assert len(example_widgets) == 1  # single 12x6 widget; caption dock overlaid (no grid-gap line)
+    w_pet = example_widgets[0]
+    w_cap = w_pet  # caption dock lives inside the same widget now
     assert w_pet["options"]["html"].count("<video ") == 2
     assert "markVideoPending" not in w_pet["options"]["html"]
     assert 'actor.classList.remove("is-ready")' not in w_pet["options"]["html"]

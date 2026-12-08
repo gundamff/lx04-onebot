@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -209,6 +210,21 @@ def test_runtime_sanitizes_captions_thinking_and_proactive_tts(
 # ---------------------------------------------------------------------------
 
 
+def _run_node_script(node: str, code: str) -> subprocess.CompletedProcess:
+    """Run JS via a temp file: `node -e <code>` exceeds the Windows 32K command-line limit."""
+    with tempfile.TemporaryDirectory() as td:
+        js = Path(td) / "harness.js"
+        js.write_text(code, encoding="utf-8")
+        return subprocess.run(
+            [node, str(js)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=10,
+        )
+
+
 def test_orb_html_and_custom_html_js_strip_markdown_and_stay_webview61_safe() -> None:
     orb_html = ORB_HTML_PATH.read_text(encoding="utf-8")
     custom_html = build_custom_html_orb_snippet("http://127.0.0.1:8875", home_page="home", idle_return_seconds=120)
@@ -316,14 +332,7 @@ def test_orb_html_and_custom_html_js_strip_markdown_and_stay_webview61_safe() ->
         console.log('ORB_HTML_MD_OK');
         """
     )
-    proc = subprocess.run(
-        [node, "-e", harness_orb],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-        timeout=10,
-    )
+    proc = _run_node_script(node, harness_orb)
     assert "ORB_HTML_MD_OK" in proc.stdout
 
     # Run Custom HTML snippet script in Node and verify parity too
@@ -381,12 +390,5 @@ def test_orb_html_and_custom_html_js_strip_markdown_and_stay_webview61_safe() ->
         console.log('CUSTOM_HTML_MD_OK');
         """
     )
-    proc2 = subprocess.run(
-        [node, "-e", harness_custom],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-        timeout=10,
-    )
+    proc2 = _run_node_script(node, harness_custom)
     assert "CUSTOM_HTML_MD_OK" in proc2.stdout

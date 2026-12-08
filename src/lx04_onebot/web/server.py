@@ -17,6 +17,7 @@ from lx04_onebot.phonebox import (
     build_custom_html_dsh_pet_widget_snippet,
 )
 from lx04_onebot.web.runtime import PreviewRuntime
+from lx04_onebot.web.expressions import expression_catalog
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -223,6 +224,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/settings":
             self._send_json(HTTPStatus.OK, rt.get_basic_settings_payload())
+            return
+
+        if path in {"/api/orb/expressions", "/api/orb/expressions/"}:
+            self._send_json(HTTPStatus.OK, {"ok": True, "groups": expression_catalog()})
             return
 
         if path == "/api/orb":
@@ -456,6 +461,20 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, snap)
                 return
 
+            if path == "/api/orb/expression":
+                expression = body.get("expression", "")
+                hold_ms = body.get("hold_ms")
+                try:
+                    snap = rt.set_expression(
+                        str(expression or ""),
+                        hold_ms=int(hold_ms) if isinstance(hold_ms, (int, float)) else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, snap)
+                return
+
             if path == "/api/orb/thinking":
                 text = str(body.get("text", "") or body.get("thinking_text", "") or "")
                 append = bool(body.get("append", True))
@@ -608,7 +627,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     dsh_pet_pet_id=(
                         body.get("dsh_pet_pet_id") if isinstance(body.get("dsh_pet_pet_id"), str) else None
                     ),
-                    include_dsh_pet_caption=bool(body.get("include_dsh_pet_caption", True)),
+                    include_dsh_pet_caption=bool(body.get("include_dsh_pet_caption", False)),
                 )
                 self._send_json(HTTPStatus.OK, res)
                 return
