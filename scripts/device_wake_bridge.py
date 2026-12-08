@@ -1646,6 +1646,48 @@ def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_ad
     _dismiss_official_speech_ui(ui_mode=ui_mode)
 
 
+def _host_lan_ipv4() -> str | None:
+    """Best-effort LAN IPv4 for rewriting loopback origins that the speaker cannot reach."""
+    try:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+        if ip and not str(ip).startswith("127."):
+            return str(ip)
+    except Exception:
+        return None
+    return None
+
+
+def _device_reachable_service_origin(api_base: str | None = None) -> str:
+    """Return an origin the LX04 can POST to. Loopback API bases become the host LAN IP."""
+    from urllib.parse import urlparse, urlunparse
+
+    raw = (api_base or API or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    except Exception:
+        return raw
+    host = (parsed.hostname or "").strip().lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        lan = _host_lan_ipv4()
+        if not lan:
+            log(
+                "device service origin: loopback API but no LAN IPv4; "
+                "omitting start_url so device uses persisted ui_url"
+            )
+            return ""
+        netloc = f"{lan}:{parsed.port}" if parsed.port else lan
+        rewritten = urlunparse((parsed.scheme or "http", netloc, "", "", "", ""))
+        log(f"device service origin: rewrite loopback {raw} -> {rewritten}")
+        return rewritten.rstrip("/")
+    return raw
+
+
 def _start_realtime_mic_via_service(*, service_origin: str = "") -> None:
     """Start continuous 16 kHz PCM16 AudioRecord uplink inside KioskKeepAliveService."""
     args: list[str] = [
@@ -1702,10 +1744,10 @@ class KioskServiceRealtimeMicUplink(RealtimeMicUplink):
     def start(self, *, api_base: str | None = None, use_adb: bool = True) -> bool:
         self._active = True
         if use_adb:
-            origin = (api_base or API).rstrip("/")
+            origin = _device_reachable_service_origin(api_base)
             try:
                 _start_realtime_mic_via_service(service_origin=origin)
-                log(f"realtime mic uplink started via KioskKeepAliveService (origin={origin})")
+                log(f"realtime mic uplink started via KioskKeepAliveService (origin={origin or 'persisted'})")
             except Exception as exc:
                 log(f"realtime mic uplink service start failed: {exc}")
                 self._active = False
@@ -2019,7 +2061,7 @@ def start_realtime_handoff_session(
     if use_adb and SERIAL:
         payload["device_serial"] = SERIAL
     if use_adb:
-        origin = (api_base or API).rstrip("/")
+        origin = _device_reachable_service_origin(api_base)
         if origin:
             payload["service_origin"] = origin
 

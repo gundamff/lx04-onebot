@@ -462,6 +462,19 @@ public class KioskKeepAliveService extends Service {
         String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
         if (startUrl != null && !startUrl.trim().isEmpty()) {
             maybeUpdatePersistedUiUrl(startUrl, false);
+            // Device cannot POST mic frames to the host's loopback. Prefer the
+            // persisted LAN origin when the intent still carries 127.0.0.1.
+            String intentOrigin = SpeakerApiContract.extractOrigin(startUrl);
+            String persisted = readPersistedUiUrl();
+            String persistedOrigin = SpeakerApiContract.extractOrigin(persisted);
+            if (SpeakerApiContract.isLoopbackOrigin(intentOrigin)
+                    && !persistedOrigin.isEmpty()
+                    && !SpeakerApiContract.isLoopbackOrigin(persistedOrigin)) {
+                Log.i(WakeSpeechHelper.TAG,
+                        "realtime_mic ignore loopback start_url=" + startUrl
+                                + " use persisted=" + persisted);
+                startUrl = persisted;
+            }
         } else {
             startUrl = readPersistedUiUrl();
         }
