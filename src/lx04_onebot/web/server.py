@@ -685,8 +685,22 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/realtime/session/user_text":
-                res = rt.submit_realtime_official_user_text(str(body.get("text", "")))
-                self._send_json(HTTPStatus.OK, res)
+                # Retired. Path B realtime used this to inject official ASR finals.
+                # The user turn is continuous microphone PCM. Kept so a stale bridge
+                # cannot put words into the model by accident.
+                self._send_json(
+                    HTTPStatus.GONE,
+                    {
+                        "ok": False,
+                        "deprecated": True,
+                        "submitted": False,
+                        "duplicate": False,
+                        "error": (
+                            "official ASR text is not a realtime user turn; "
+                            "continuous microphone PCM is the uplink"
+                        ),
+                    },
+                )
                 return
 
             if path == "/api/realtime/session/interrupt":

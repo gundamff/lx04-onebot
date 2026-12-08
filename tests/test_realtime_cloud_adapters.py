@@ -434,19 +434,13 @@ def test_doubao_seeduplex_protocol_open_stream_interrupt_receive_and_close(
         cancel_msg = json.loads(fake_ws.sent[2])
         assert cancel_msg == {"type": "response.cancel"}
 
-        # Official ASR text is a user conversation item. speech_text_buffer.commit
-        # would speak the user's words back instead of answering them.
-        await backend.submit_user_text("你喜欢吃什么")
-        text_msg = json.loads(fake_ws.sent[3])
-        assert text_msg["type"] == "conversation.item.create"
-        assert text_msg["items"][0]["role"] == "user"
-        assert text_msg["items"][0]["content"] == [{"type": "input_text", "text": "你喜欢吃什么"}]
-        assert "speech_text_buffer" not in fake_ws.sent[3]
-
+        # User audio is PCM append. Official ASR text is not a conversation.item.create.
+        assert not hasattr(backend, "submit_user_text")
         await backend.set_input_audio_muted(True)
         await backend.set_input_audio_muted(False)
-        assert json.loads(fake_ws.sent[4])["type"] == "input_audio_mute.commit"
-        assert json.loads(fake_ws.sent[5])["type"] == "input_audio_unmute.commit"
+        assert json.loads(fake_ws.sent[3])["type"] == "input_audio_mute.commit"
+        assert json.loads(fake_ws.sent[4])["type"] == "input_audio_unmute.commit"
+        assert all("conversation.item.create" not in msg for msg in fake_ws.sent)
 
         # Collect mapped server events
         collected = []

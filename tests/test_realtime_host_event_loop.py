@@ -273,30 +273,65 @@ def test_startup_watch_does_not_commit_or_stop_without_mic_audio(tmp_path: Path)
     asyncio.run(_run())
 
 
-def test_submit_user_text_shows_transcript_and_dedups_repeat(tmp_path: Path) -> None:
+def test_continuous_mic_enters_backend_and_unmutes_official_text_does_not(tmp_path: Path) -> None:
+    """PCM is the user turn. Official ASR text is not injected, and unmute waits for PCM."""
     runtime = _make_runtime(tmp_path)
 
     async def _run() -> None:
         backend = MockRealtimeBackend()
+        sink = RecordingRealtimePlaybackSink()
+        muted: list[bool] = []
+
+        async def _set_muted(flag: bool) -> None:
+            muted.append(bool(flag))
+
+        backend.set_input_audio_muted = _set_muted  # type: ignore[attr-defined]
         session = RealtimeHostSession(
             backend,
             orb=runtime,
-            playback_sink=NullRealtimePlaybackSink(),
-            config=RealtimeHostConfig(thinking_delay_seconds=10.0),
+            playback_sink=sink,
+            config=RealtimeHostConfig(
+                thinking_delay_seconds=10.0,
+                mute_input_until_mic=True,
+                idle_timeout_seconds=60.0,
+            ),
         )
         await session.start()
         try:
-            first = await session.submit_user_text("你喜欢什么呀")
-            assert first["submitted"] is True
-            assert first["duplicate"] is False
-            await _wait_until(lambda: session.snapshot().user_text == "你喜欢什么呀")
-            assert runtime.get_orb_snapshot()["caption_ai"] == ""
-            assert backend.submitted_user_texts == ["你喜欢什么呀"]
+            await backend.push(RealtimeEvent(kind="session_ready", text="ready"))
+            await _wait_until(lambda: session.snapshot().ready is True and muted == [True])
+            assert not hasattr(session, "submit_user_text")
+            assert backend.submitted_user_texts == []
+            assert session.snapshot().user_text == ""
 
-            second = await session.submit_user_text("你喜欢什么呀")
-            assert second["submitted"] is False
-            assert second["duplicate"] is True
-            assert backend.submitted_user_texts == ["你喜欢什么呀"]
+            loud = b"\x40\x1f" * 640
+            sent = await session.push_mic_pcm(loud, sample_rate_hz=16000)
+            assert sent >= 1
+            assert backend.sent_audio
+            assert muted == [True, False]
+            assert backend.submitted_user_texts == []
+            assert session.snapshot().user_text == ""
+            assert session.snapshot().turns_completed == 0
+            assert session.snapshot().audio_bytes_played == 0
+
+            await backend.push(
+                RealtimeEvent(
+                    kind="user_transcript",
+                    text="你喜欢吃什么",
+                    metadata={"final": True, "provider": "doubao_seeduplex"},
+                )
+            )
+            downlink = b"\x01\x00" * 160
+            await backend.push(
+                RealtimeEvent(
+                    kind="assistant_audio",
+                    audio=RealtimeAudioChunk(data=downlink, sample_rate_hz=24000),
+                )
+            )
+            await _wait_until(lambda: session.snapshot().user_text == "你喜欢吃什么")
+            await _wait_until(lambda: session.snapshot().audio_bytes_played > 0)
+            assert runtime.get_orb_snapshot()["caption_ai"] == ""
+            assert backend.submitted_user_texts == []
         finally:
             await session.stop()
             runtime.close()

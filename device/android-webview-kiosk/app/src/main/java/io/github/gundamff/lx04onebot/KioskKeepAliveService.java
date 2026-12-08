@@ -472,10 +472,10 @@ public class KioskKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
-        // Log before any lock or HTTP-server work. Field traces showed the mic
-        // thread's "realtime_mic start" line 8–14s after adb accepted the intent,
-        // in the same second as official ASR final. This line says whether the
-        // service itself was late, or only the capture thread was.
+        // Log before any lock or HTTP-server work. The capture thread logs
+        // "realtime_mic start" as soon as it runs; a blocked AudioRecord.stop
+        // stays on that thread. Official recognizer release is the bridge's job
+        // before this intent, and the capture loop retries until the mic opens.
         Log.i(WakeSpeechHelper.TAG, "keepalive onStartCommand action=" + action + " startId=" + startId);
         if (ACTION_START_REALTIME_MIC.equals(action) || ACTION_STOP_REALTIME_MIC.equals(action)) {
             dispatchRealtimeMicCommand(intent, action);

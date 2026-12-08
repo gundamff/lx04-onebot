@@ -286,6 +286,9 @@ _realtime_monitor_stop: threading.Event | None = None
 _realtime_monitor_thread: threading.Thread | None = None
 _realtime_mic_uplink: Any | None = None
 _realtime_mic_uplink_factory: Callable[..., Any] | None = None
+# Realtime handoff denies micolauncher RECORD_AUDIO so XiaoAI drops the mic.
+# Restored on hangup. Path B onebot turns never set this.
+_official_record_audio_suppressed: bool = False
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -713,7 +716,7 @@ def set_realtime_mic_uplink_factory(factory: Callable[..., Any] | None) -> None:
 
 def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     """Reset Mode 3 wake-handoff state, stopping any active monitor or mic uplink (mainly for tests)."""
-    global _runtime_conversation_mode, _runtime_realtime_handoff
+    global _runtime_conversation_mode, _runtime_realtime_handoff, _official_record_audio_suppressed
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
     _stop_realtime_session_monitor()
@@ -726,6 +729,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
         if clear_cached_mode:
             _runtime_conversation_mode = None
             _runtime_realtime_handoff = None
+        _official_record_audio_suppressed = False
 
 
 def _set_phonebox_current_page(page: str | None) -> None:
@@ -1588,6 +1592,60 @@ def _stop_tts_via_service() -> None:
         log(f"stop_tts_via_service failed: {exc}")
 
 
+def _suppress_official_record_audio(reason: str) -> None:
+    """Deny micolauncher RECORD_AUDIO so an in-flight XiaoAI recognizer drops the mic."""
+    global _official_record_audio_suppressed
+    if is_official_alarm_active():
+        log(f"official alarm active -> skip micolauncher RECORD_AUDIO ignore ({reason})")
+        return
+    try:
+        adb("shell", f"cmd appops set {MICO_LAUNCHER_PKG} RECORD_AUDIO ignore")
+        with _lock:
+            _official_record_audio_suppressed = True
+        log(f"micolauncher RECORD_AUDIO -> ignore ({reason})")
+    except Exception as exc:
+        log(f"micolauncher RECORD_AUDIO ignore failed ({reason}): {exc}")
+
+
+def _restore_official_record_audio(reason: str) -> None:
+    """Give the official recognizer the mic back after a realtime session ends."""
+    global _official_record_audio_suppressed
+    with _lock:
+        if not _official_record_audio_suppressed:
+            return
+        _official_record_audio_suppressed = False
+    try:
+        adb("shell", f"cmd appops set {MICO_LAUNCHER_PKG} RECORD_AUDIO allow")
+        log(f"micolauncher RECORD_AUDIO -> allow ({reason})")
+    except Exception as exc:
+        log(f"micolauncher RECORD_AUDIO allow failed ({reason}): {exc}")
+
+
+def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_adb: bool = True) -> None:
+    """Drop XiaoAI's recognizer so the continuous realtime AudioRecord can open.
+
+    Path B onebot turns still consume official ASR text. This runs only after a
+    realtime handoff. A bare KEYCODE_BACK used to dismiss our own orb, so the
+    BACK that cancels official dictation is always followed by a UI re-assert.
+    Conflict stays on the continuous mic: this never injects official text.
+    """
+    log("realtime handoff: release official capture for continuous mic")
+    if not use_adb:
+        return
+    if is_official_alarm_active():
+        log("official alarm active -> skip realtime mic release keys")
+        return
+    _dismiss_official_speech_ui(ui_mode=ui_mode)
+    _suppress_competing_playback()
+    _suppress_official_record_audio("realtime_mic")
+    try:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        log("realtime handoff: KEYCODE_BACK cancelled official dictation")
+    except Exception as exc:
+        log(f"realtime handoff KEYCODE_BACK failed: {exc}")
+    _dismiss_official_speech_ui(ui_mode=ui_mode)
+
+
 def _start_realtime_mic_via_service(*, service_origin: str = "") -> None:
     """Start continuous 16 kHz PCM16 AudioRecord uplink inside KioskKeepAliveService."""
     args: list[str] = [
@@ -1801,6 +1859,7 @@ def _finish_realtime_handoff_to_standby(
         stop_ev.set()
     _stop_realtime_mic_uplink(use_adb=use_adb)
     if use_adb:
+        _restore_official_record_audio(reason)
         _stop_tts_via_service()
     log(f"realtime session ended ({reason}) -> hangup_to_standby")
     hangup_to_standby(
@@ -1952,8 +2011,8 @@ def start_realtime_handoff_session(
     payload: dict[str, Any] = {
         "device_handoff": True,
         "close_on_idle_timeout": True,
-        # Official ASR often needs 8–14s, and the reply should not be cut off
-        # by the old 30s idle that was re-armed by an empty commit.
+        # Continuous mic is the user turn. Idle covers a real reply and a pause,
+        # not an official-ASR text bypass or an empty commit.
         "idle_timeout_seconds": 60,
         "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
     }
@@ -1997,6 +2056,9 @@ def start_realtime_handoff_session(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
         f"sink={res.get('playback_sink')} running={res.get('running')})"
     )
+    # Release XiaoAI's recognizer before the capture thread calls AudioRecord.start.
+    # The device then retries until the mic opens; host unmutes on the first PCM frame.
+    _release_official_capture_for_realtime(ui_mode=ui_mode, use_adb=use_adb)
     _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
     if start_monitor:
         _start_realtime_session_monitor(
@@ -2234,6 +2296,8 @@ def hangup_to_standby(
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=use_adb)
+    if use_adb:
+        _restore_official_record_audio("hangup_to_standby")
     with _lock:
         _in_call = False
         _device_speech_active = False
@@ -3631,22 +3695,12 @@ def process_logcat_line(
                 if use_adb and not is_official_alarm_active():
                     _ignore_mico_play_audio(f"realtime_asr_suppress:{src_tag}")
                     _suppress_phonebox_audio()
-                # Official ASR already has the utterance. Seeduplex does not hear it:
-                # the device mic is still held by XiaoAI, so committing the empty
-                # audio buffer only ends a silent turn. Send the words instead.
-                try:
-                    res = api_json(
-                        "/api/realtime/session/user_text",
-                        {"text": text},
-                        api_base=api_base,
-                        timeout=8.0,
-                    )
-                    if isinstance(res, dict) and res.get("duplicate"):
-                        log(f"official ASR final duplicate ignored ({src_tag}): {text}")
-                    else:
-                        log(f"official ASR final -> realtime user text ({src_tag}): {text}")
-                except Exception as exc:
-                    log(f"official ASR final realtime user text failed ({src_tag}): {exc}")
+                # Official final is XiaoAI's recognizer, not the realtime user turn.
+                # Continuous 16 kHz PCM is what the model hears. Never inject this
+                # text, and never fall back to injection if the mic is still opening.
+                log(
+                    f"official ASR final ignored; continuous mic is the realtime uplink ({src_tag}): {text}"
+                )
                 return "asr_ignored_realtime_active"
             in_wake_window = (time.time() - _last_won < 60.0) or _in_call
             if in_wake_window or not require_arb_won:
@@ -3883,6 +3937,7 @@ def main(argv: list[str] | None = None) -> int:
         if _mute_guard is not None:
             _release_mute_guard("bridge_exit", force=True)
         if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or was_rt:
+            _restore_official_record_audio("bridge_exit")
             _device_local_restore("bridge_exit")
             _allow_mico_play_audio("bridge_exit")
         proc.kill()

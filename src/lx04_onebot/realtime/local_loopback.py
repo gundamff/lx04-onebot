@@ -141,37 +141,6 @@ class LocalLoopbackRealtimeBackend(RealtimeVoiceBackend):
             )
         return reply
 
-    async def submit_user_text(self, text: str) -> None:
-        """Echo a user-text turn with downlink audio. The host already showed the transcript."""
-        cleaned = (text or "").strip()
-        if not cleaned:
-            return
-        if not self._connected:
-            await self.open_session()
-        reply = f"【Mode3-loopback】已收到：{cleaned}"
-        await self._queue.put(
-            RealtimeEvent(
-                kind="assistant_text",
-                text=reply,
-                metadata={"provider": "local_loopback", "echo": True},
-            )
-        )
-        pcm = build_loopback_pcm16(duration_ms=120, sample_rate_hz=24000)
-        await self._queue.put(
-            RealtimeEvent(
-                kind="assistant_audio",
-                text="",
-                audio=RealtimeAudioChunk(data=pcm, sample_rate_hz=24000, channels=1, codec="pcm16"),
-                metadata={"provider": "local_loopback", "sample_rate_hz": 24000},
-            )
-        )
-        await self._queue.put(
-            RealtimeEvent(kind="assistant_audio_done", text="", metadata={"provider": "local_loopback"})
-        )
-        await self._queue.put(
-            RealtimeEvent(kind="turn_complete", text="", metadata={"provider": "local_loopback"})
-        )
-
     async def interrupt(self) -> None:
         if self._connected:
             await self._queue.put(RealtimeEvent(kind="interrupted", text="barge-in"))

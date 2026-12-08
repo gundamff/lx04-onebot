@@ -18,7 +18,6 @@ import json
 import logging
 import struct
 import threading
-import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -48,7 +47,6 @@ from lx04_onebot.realtime.uplink import (
 
 logger = logging.getLogger(__name__)
 
-_OFFICIAL_ASR_DEDUP_SECONDS = 4.0
 # int16 peak. Silence and room noise stay under this; a real syllable does not.
 _MIC_SPEECH_PEAK_REARM = 1200
 
@@ -135,8 +133,8 @@ class RealtimeHostConfig:
     post_turn_idle_seconds: float | None = None
     return_to_idle_on_turn_complete: bool = False
     close_on_idle_timeout: bool = False
-    # Path B yields the mic to official ASR for the first utterance. Tell Seeduplex
-    # the mic is muted so the socket does not time out before that text arrives.
+    # Device handoff mutes uplink until the first PCM frame. Official ASR text
+    # is not a substitute, and silence must not time the socket out.
     mute_input_until_mic: bool = False
     uplink_frame_duration_ms: int = DEFAULT_FRAME_DURATION_MS
     pad_last_uplink_frame: bool = False
@@ -278,8 +276,6 @@ class RealtimeHostSession:
         self._last_error: str = ""
         self._commit_sent: bool = False
         self._input_muted: bool = False
-        self._last_injected_user_text: str = ""
-        self._last_injected_user_text_at: float = 0.0
         self._downlink_watch_task: asyncio.Task[None] | None = None
         self._tool_calls: deque[dict[str, Any]] = deque(maxlen=20)
         self._tool_calls_count: int = 0
@@ -1037,53 +1033,6 @@ class RealtimeHostSession:
             handle.cancel()
 
 
-    async def submit_user_text(self, text: str) -> dict[str, Any]:
-        """Show official ASR text immediately and ask the backend to answer it.
-
-        mico_cap and mico_speech often deliver the same final a few hundred
-        milliseconds apart. The second copy must not start another model turn.
-        """
-        cleaned = (text or "").strip()
-        if not cleaned:
-            return {"ok": False, "submitted": False, "duplicate": False, "user_text": ""}
-        now = time.monotonic()
-        with self._state_lock:
-            if not self._running or self._stopping:
-                return {"ok": False, "submitted": False, "duplicate": False, "user_text": cleaned}
-            duplicate = (
-                cleaned == self._last_injected_user_text
-                and (now - self._last_injected_user_text_at) < _OFFICIAL_ASR_DEDUP_SECONDS
-            )
-            if duplicate:
-                return {"ok": True, "submitted": False, "duplicate": True, "user_text": cleaned}
-            self._last_injected_user_text = cleaned
-            self._last_injected_user_text_at = now
-        await self._handle_event(
-            RealtimeEvent(
-                kind="user_transcript",
-                text=cleaned,
-                metadata={
-                    "provider": self._backend.provider_name,
-                    "final": True,
-                    "event_type": "official_asr.final",
-                    "source": "official_asr",
-                },
-            )
-        )
-        fn = getattr(self._backend, "submit_user_text", None)
-        submitted = False
-        if callable(fn):
-            try:
-                await fn(cleaned)
-            except Exception:
-                with self._state_lock:
-                    if self._last_injected_user_text == cleaned:
-                        self._last_injected_user_text = ""
-                        self._last_injected_user_text_at = 0.0
-                raise
-            submitted = True
-        return {"ok": True, "submitted": submitted, "duplicate": False, "user_text": cleaned}
-
     async def commit_input_audio(self) -> bool:
         """Ask the backend to force end-of-speech if it supports commit."""
         fn = getattr(self._backend, "commit_input_audio", None)
@@ -1105,10 +1054,9 @@ class RealtimeHostSession:
     async def _downlink_watch_loop(self) -> None:
         """Leave the call alone until a real event arrives.
 
-        The previous 12s empty ``input_audio_buffer.commit`` plus 25s stop fired
-        while Path B was still waiting on official ASR (the mic is not open yet).
-        That created a turn with no user text and no downlink, then idle-closed.
-        Hangup stays on ``close_on_idle_timeout`` after a real pause.
+        An empty ``input_audio_buffer.commit`` used to end a silent turn before
+        the continuous mic was open. Hangup stays on ``close_on_idle_timeout``
+        after a real pause. Official ASR text is not a substitute for that mic.
         """
         try:
             while True:

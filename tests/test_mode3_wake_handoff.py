@@ -7,7 +7,9 @@ No real LX04 hardware and no live cloud API keys are used:
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -232,6 +234,14 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         return orig_handle_query(text, **kwargs)
 
     monkeypatch.setattr(device_wake_bridge, "handle_query", _spy_handle_query)
+    dismiss_calls: list[dict[str, Any]] = []
+    orig_dismiss = device_wake_bridge._dismiss_official_speech_ui
+
+    def _spy_dismiss(*args: Any, **kwargs: Any) -> None:
+        dismiss_calls.append(dict(kwargs))
+        return orig_dismiss(*args, **kwargs)
+
+    monkeypatch.setattr(device_wake_bridge, "_dismiss_official_speech_ui", _spy_dismiss)
 
     try:
         # 1. XiaoAi arbitration WON triggers PhoneBox goto + realtime session start + mic uplink start
@@ -246,9 +256,17 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         )
 
         assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
+        # Dismiss before KEYCODE_BACK and again immediately after, so BACK cannot leave our orb behind.
+        assert len(dismiss_calls) >= 2
         assert device_wake_bridge.is_realtime_session_active() is True
         assert device_wake_bridge._no_asr_timer is None  # Path B 16s no-ASR timer must NOT run in Mode 3
-        assert any(device_wake_bridge.ACTION_START_REALTIME_MIC in cmd for cmd in bridge_adb_calls)
+        mic_at = next(
+            i for i, cmd in enumerate(bridge_adb_calls) if device_wake_bridge.ACTION_START_REALTIME_MIC in cmd
+        )
+        before_mic = bridge_adb_calls[:mic_at]
+        assert any("RECORD_AUDIO ignore" in cmd for cmd in before_mic)
+        assert any("KEYCODE_BACK" in cmd for cmd in before_mic)
+        assert pb_gotos[-1] == DEFAULT_ORB_PAGE_ID
 
         code, status = _http_json(f"{base}/api/realtime/session/status")
         assert code == 200
@@ -275,20 +293,13 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert res_asr == "asr_ignored_realtime_active"
         assert handle_query_calls == []
         assert any("PLAY_AUDIO ignore" in cmd for cmd in bridge_adb_calls)
-        # Official final text must enter the realtime session. Audio-only commit
-        # left user_text empty and produced a silent turn.
-        _wait_until(lambda: _http_json(f"{base}/api/orb")[1].get("user_text") == "今天北京天气怎么样")
-        _wait_until(
-            lambda: int(_http_json(f"{base}/api/realtime/session/status")[1].get("audio_bytes_played") or 0) > 0
-        )
-        _wait_until(
-            lambda: int(_http_json(f"{base}/api/realtime/session/status")[1].get("turns_completed") or 0) >= 1
-        )
+        # Official final must not become the model turn. Continuous PCM does.
         _, status_asr = _http_json(f"{base}/api/realtime/session/status")
-        assert status_asr["user_text"] == "今天北京天气怎么样"
-        turns_after_first = int(status_asr.get("turns_completed") or 0)
+        assert status_asr["user_text"] == ""
+        assert int(status_asr.get("turns_completed") or 0) == 0
+        assert int(status_asr.get("audio_bytes_played") or 0) == 0
+        assert int(status_asr.get("mic_frames_sent") or 0) == 0
 
-        # mico_cap + mico_speech repeat the same final. The second must not start another turn.
         res_dup = device_wake_bridge.process_logcat_line(
             "12-07 20:00:01.400  1000  1003 I MICO.cap: MSG_ASR_FINAL_RESULT: 今天北京天气怎么样",
             asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
@@ -299,11 +310,40 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
             dispatch_async=False,
         )
         assert res_dup == "asr_ignored_realtime_active"
-        deadline = time.time() + 0.4
-        while time.time() < deadline:
-            _, status_dup = _http_json(f"{base}/api/realtime/session/status")
-            assert int(status_dup.get("turns_completed") or 0) == turns_after_first
-            time.sleep(0.05)
+        _, status_dup = _http_json(f"{base}/api/realtime/session/status")
+        assert status_dup["user_text"] == ""
+        assert int(status_dup.get("turns_completed") or 0) == 0
+
+        code_gone, gone = _http_json(
+            f"{base}/api/realtime/session/user_text",
+            {"text": "今天北京天气怎么样"},
+        )
+        assert code_gone == 410
+        assert gone["submitted"] is False
+        assert gone["deprecated"] is True
+        _, status_gone = _http_json(f"{base}/api/realtime/session/status")
+        assert status_gone["user_text"] == ""
+        assert int(status_gone.get("turns_completed") or 0) == 0
+
+        pcm = b"\x40\x1f" * 640
+        code_mic, mic_res = _http_json(
+            f"{base}/api/realtime/mic",
+            {
+                "audio_base64": base64.b64encode(pcm).decode("ascii"),
+                "sample_rate_hz": 16000,
+                "channels": 1,
+                "codec": "pcm16",
+            },
+        )
+        assert code_mic == 200
+        assert int(mic_res.get("frames_sent") or 0) > 0
+        _, status_mic = _http_json(f"{base}/api/realtime/session/status")
+        assert int(status_mic.get("mic_frames_sent") or 0) > 0
+        assert int(status_mic.get("mic_bytes_sent") or 0) > 0
+        # Loopback does not invent a transcript from PCM. The model turn stays empty
+        # until the backend emits one. Official text still did not enter.
+        assert status_mic["user_text"] == ""
+        assert int(status_mic.get("turns_completed") or 0) == 0
 
         # Direct non-bypass handle_query is also guarded while Mode 3 session is active
         assert orig_handle_query("直接调用测试", use_adb=False, api_base=base) is None
@@ -674,6 +714,7 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         assert pb_gotos[-1] == "home"
         assert any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in c for c in adb_cmds)
         assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
+        assert any("RECORD_AUDIO allow" in c for c in adb_cmds)
         assert any("ACTION_AUDIO_RESTORE" in c for c in adb_cmds)
         assert any(ev.startswith("release:hangup_to_standby") for ev in mute_guard.events)
 
@@ -732,3 +773,13 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "startRealtimeMicUplink(" in helper_src
     assert "stopRealtimeMicUplink()" in helper_src
     assert "/api/realtime/mic?rate=" in helper_src
+    assert "realtime_mic local capture released" in helper_src
+    assert "realtime_mic waiting for mic" in helper_src
+    attempts = re.search(r"REALTIME_MIC_OPEN_ATTEMPTS = (\d+)", helper_src)
+    assert attempts is not None and int(attempts.group(1)) >= 100
+    assert "RETRY_SLEEP_MS = 80L" in helper_src
+
+    bridge_src = (SCRIPTS_DIR / "device_wake_bridge.py").read_text(encoding="utf-8")
+    assert "official ASR final -> realtime user text" not in bridge_src
+    assert "/api/realtime/session/user_text" not in bridge_src
+    assert "continuous mic is the realtime uplink" in bridge_src

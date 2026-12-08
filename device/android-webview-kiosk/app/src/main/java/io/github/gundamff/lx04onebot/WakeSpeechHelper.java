@@ -61,6 +61,14 @@ public final class WakeSpeechHelper {
     private static final int MAX_ALL_PCM_BYTES = SAMPLE_RATE * 2 * 10; // 10.0s
     private static final long SETTLE_DELAY_MS = 35L;
     private static final long RETRY_SLEEP_MS = 80L;
+    /**
+     * Path A single-turn capture gives up after 5 x 80ms. Realtime must not:
+     * XiaoAI still holds the mic for a moment after the bridge releases it.
+     * 600 x 100ms covers the handoff idle window. The loop also stops when the
+     * uplink is cancelled. Host sends input_audio_unmute only after PCM arrives.
+     */
+    private static final int REALTIME_MIC_OPEN_ATTEMPTS = 600;
+    private static final long REALTIME_MIC_RETRY_SLEEP_MS = 100L;
     private static final double VAD_MIN_THRESHOLD = 65.0;
     private static final double VAD_MAX_THRESHOLD = 900.0;
     private static final double VAD_NOISE_MULT = 1.9;
@@ -209,23 +217,31 @@ public final class WakeSpeechHelper {
     /**
      * Previous {@code AudioRecord.stop()} can block until XiaoAI releases the mic.
      * Doing that on this worker leaves the main looper free to play STREAM_ALARM TTS.
-     * Opening still happens after the previous recorder is released, so we do not
-     * grab the mic any earlier than before.
+     * The bridge has already asked XiaoAI to drop the recognizer. This loop keeps
+     * opening until that happens or the uplink is stopped. It does not report the
+     * mic as live before {@code AudioRecord} is recording; the host unmutes on PCM.
      */
     private static void runRealtimeMicLoop(
             final int myMicSeq,
             final String endpoint,
             final AudioRecord previousRecord
     ) {
+        Log.i(TAG, "realtime_mic start seq=" + myMicSeq + " endpoint=" + endpoint);
         if (previousRecord != null) {
             releaseAudioRecord(previousRecord);
         }
+        synchronized (WakeSpeechHelper.class) {
+            stopRecognizerLocked();
+        }
+        stopLevelMeterOnly();
+        Log.i(TAG, "realtime_mic local capture released seq=" + myMicSeq);
         AudioRecord rec = null;
         try {
-            Log.i(TAG, "realtime_mic start seq=" + myMicSeq + " endpoint=" + endpoint);
             rec = openAudioRecordWithRetryInternal(
                     () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
-                    "realtimeMic=" + myMicSeq
+                    "realtimeMic=" + myMicSeq,
+                    REALTIME_MIC_OPEN_ATTEMPTS,
+                    REALTIME_MIC_RETRY_SLEEP_MS
             );
                 if (rec == null) {
                     Log.e(TAG, "realtime_mic AudioRecord unavailable seq=" + myMicSeq);
@@ -780,6 +796,15 @@ public final class WakeSpeechHelper {
             CaptureContinueCheck continueCheck,
             String label
     ) {
+        return openAudioRecordWithRetryInternal(continueCheck, label, 5, RETRY_SLEEP_MS);
+    }
+
+    private static AudioRecord openAudioRecordWithRetryInternal(
+            CaptureContinueCheck continueCheck,
+            String label,
+            int maxAttempts,
+            long retrySleepMs
+    ) {
         // Prefer MIC before VOICE_RECOGNITION: on LX04, aivs loopback can distort/attenuate VOICE_RECOGNITION.
         int[] sources = new int[]{
                 MediaRecorder.AudioSource.MIC,
@@ -789,7 +814,7 @@ public final class WakeSpeechHelper {
         int[] candidateRates = new int[]{SAMPLE_RATE, 48000, 44100};
 
         final long openStartMs = SystemClock.elapsedRealtime();
-        for (int attempt = 0; attempt < 5; attempt++) {
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (!continueCheck.shouldContinue()) return null;
             int[] ratesForAttempt = (attempt < 3) ? new int[]{SAMPLE_RATE} : candidateRates;
             for (int reqRate : ratesForAttempt) {
@@ -853,7 +878,12 @@ public final class WakeSpeechHelper {
                     }
                 }
             }
-            SystemClock.sleep(RETRY_SLEEP_MS);
+            if (label.startsWith("realtimeMic=") && (attempt == 0 || (attempt + 1) % 10 == 0)) {
+                Log.i(TAG, "realtime_mic waiting for mic " + label
+                        + " attempt=" + (attempt + 1)
+                        + " elapsedMs=" + (SystemClock.elapsedRealtime() - openStartMs));
+            }
+            SystemClock.sleep(retrySleepMs);
         }
         return null;
     }
