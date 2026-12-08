@@ -3107,6 +3107,7 @@ class PreviewRuntime:
                     adb_path=eff_adb_path,
                     device_serial=eff_serial,
                     adb_runner=default_adb_runner,
+                    auto_flush_ms=320,
                 )
                 sink_name = "speaker_alarm"
             else:

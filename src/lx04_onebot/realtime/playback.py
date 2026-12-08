@@ -358,6 +358,9 @@ class WavOrbRealtimePlaybackSink(RealtimePlaybackSink):
         self._purge_local_sound()
 
 
+DEFAULT_SPEAKER_ALARM_AUTO_FLUSH_MS = 320
+
+
 class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
     """Mode 3 downlink playback sink targeting the LX04 speaker via Android STREAM_ALARM.
 
@@ -379,7 +382,7 @@ class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
         device_serial: str | None = None,
         adb_runner: Callable[..., Any] | None = None,
         adb_timeout_seconds: float = 5.0,
-        auto_flush_ms: int = 0,
+        auto_flush_ms: int = DEFAULT_SPEAKER_ALARM_AUTO_FLUSH_MS,
     ) -> None:
         self._output_dir = Path(output_dir)
         self._on_audio_ready = on_audio_ready

@@ -69,6 +69,8 @@ public final class WakeSpeechHelper {
      */
     private static final int REALTIME_MIC_OPEN_ATTEMPTS = 600;
     private static final long REALTIME_MIC_RETRY_SLEEP_MS = 100L;
+    /** Keep ~2s of PCM while host returns 400 (session race); paced flush on first 2xx. */
+    private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 20;
     private static final double VAD_MIN_THRESHOLD = 65.0;
     private static final double VAD_MAX_THRESHOLD = 900.0;
     private static final double VAD_NOISE_MULT = 1.9;
@@ -273,6 +275,7 @@ public final class WakeSpeechHelper {
         boolean capturePrepared = false;
         int consecutiveErrors = 0;
         int notReadyLogs = 0;
+            ArrayDeque<byte[]> notReadyBuf = new ArrayDeque<>(REALTIME_MIC_NOT_READY_BUFFER_FRAMES + 2);
         try {
             while (myMicSeq == realtimeMicSeq) {
                 final String endpoint = realtimeMicEndpoint;
@@ -371,11 +374,33 @@ public final class WakeSpeechHelper {
                 if (code >= 200 && code < 300) {
                     consecutiveErrors = 0;
                     notReadyLogs = 0;
+                    // Flush frames captured during host-not-ready race at realtime pace.
+                    while (!notReadyBuf.isEmpty() && realtimeMicActive && myMicSeq == realtimeMicSeq) {
+                        byte[] delayed = notReadyBuf.pollFirst();
+                        if (delayed == null) {
+                            break;
+                        }
+                        int delayedCode = postRealtimeMicPcm(postEndpoint, delayed);
+                        if (delayedCode < 200 || delayedCode >= 300) {
+                            if (delayedCode == 400) {
+                                notReadyBuf.addFirst(delayed);
+                                break;
+                            }
+                            break;
+                        }
+                        SystemClock.sleep(20L);
+                    }
                 } else if (code == 400) {
-                    // Session not up yet, or the host is between wake epochs. Keep recording.
+                    // Session not up yet, or the host is between wake epochs. Keep recording
+                    // and retain recent PCM so the first utterance is not permanently dropped.
                     notReadyLogs++;
+                    if (notReadyBuf.size() >= REALTIME_MIC_NOT_READY_BUFFER_FRAMES) {
+                        notReadyBuf.pollFirst();
+                    }
+                    notReadyBuf.addLast(Arrays.copyOf(pcmBytes, pcmBytes.length));
                     if (notReadyLogs == 1 || notReadyLogs % 20 == 0) {
-                        Log.i(TAG, "realtime_mic host not ready code=400 seq=" + myMicSeq);
+                        Log.i(TAG, "realtime_mic host not ready code=400 seq=" + myMicSeq
+                                + " buffered=" + notReadyBuf.size());
                     }
                     SystemClock.sleep(40L);
                 } else {

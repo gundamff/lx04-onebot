@@ -275,6 +275,7 @@ class RealtimeHostSession:
         self._turns_completed: int = 0
         self._interrupt_count: int = 0
         self._audio_chunks_played: int = 0
+        self._audio_chunks_at_turn_start: int = 0
         self._audio_bytes_played: int = 0
         self._mic_frames_sent: int = 0
         self._mic_bytes_sent: int = 0
@@ -695,6 +696,7 @@ class RealtimeHostSession:
                 self._turn_has_user_text = False
                 self._turn_has_assistant_text = False
                 self._interrupted_preserve_ai = False
+                self._audio_chunks_at_turn_start = self._audio_chunks_played
                 # PCM can arrive while open_session is still connecting. Do not
                 # forget that speech and then mute the socket over it.
             self._set_orb(
@@ -749,6 +751,9 @@ class RealtimeHostSession:
                     if not self._interrupted_preserve_ai:
                         self._assistant_text = ""
                     self._turn_has_assistant_text = False
+                elif provider == "doubao_seeduplex":
+                    # Seeduplex ASR deltas are cumulative snapshots, not suffixes.
+                    self._user_text = text
                 elif is_delta:
                     self._user_text = self._user_text + text
                 elif provider == "gemini_live" and meta.get("finished") is False and not text.startswith(self._user_text):
@@ -866,10 +871,38 @@ class RealtimeHostSession:
             self._cancel_early_filler(for_formal=False)
             self._playback.flush()
             with self._state_lock:
+                audio_this_turn = self._audio_chunks_played > self._audio_chunks_at_turn_start
+                empty_usage_only = (
+                    (not self._turn_has_assistant_text)
+                    and (not (self._assistant_text or "").strip())
+                    and (not audio_this_turn)
+                    and (not self._turn_has_user_text)
+                )
+                user_txt = self._user_text
+                ai_txt = self._assistant_text
+                if empty_usage_only:
+                    # Seeduplex may emit billing-only response.done with no TTS.
+                    # Do not mark Agent end / inflate turns_completed — keep listening.
+                    logger.info(
+                        "Realtime ignored empty response.done (no assistant audio/text); stay listening"
+                    )
+            if empty_usage_only:
+                self._set_orb(
+                    "listening",
+                    subtitle=ai_txt,
+                    user_text=user_txt,
+                    tts_done=False,
+                    keep_orb=True,
+                )
+                self._arm_idle_timer(self._config.idle_timeout_seconds)
+                return
+
+            with self._state_lock:
                 self._turns_completed += 1
                 self._turn_has_user_text = False
                 self._turn_has_assistant_text = False
                 self._interrupted_preserve_ai = False
+                self._audio_chunks_at_turn_start = self._audio_chunks_played
                 user_txt = self._user_text
                 ai_txt = self._assistant_text
 
