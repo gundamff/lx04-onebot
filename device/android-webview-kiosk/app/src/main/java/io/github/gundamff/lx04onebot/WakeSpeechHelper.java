@@ -100,9 +100,9 @@ public final class WakeSpeechHelper {
     private static volatile boolean realtimeMicActive = false;
     private static volatile int realtimeMicSeq = 0;
     private static volatile String realtimeMicEndpoint = null;
-    /** Highest epoch successfully armed. Stale STOP intents older than this are ignored. */
+    /** Epoch currently (or last) armed. STOP with a different explicit epoch is ignored. */
     private static volatile int realtimeMicArmedEpoch = 0;
-    /** Highest epoch explicitly disarmed. A later START with this epoch must not reopen the mic. */
+    /** Highest epoch explicitly disarmed. Exact-match START after stop is ignored; lower epochs reclaim after idle (bridge restart). */
     private static volatile int realtimeMicStoppedEpoch = 0;
     private static Thread realtimeMicThread = null;
     private static AudioRecord realtimeMicRecord = null;
@@ -228,16 +228,31 @@ public final class WakeSpeechHelper {
                 if (realtimeMicActive && realtimeMicArmedEpoch > 0) {
                     ep = realtimeMicArmedEpoch;
                 } else if (realtimeMicStoppedEpoch > 0) {
+                    // No epoch + already stopped: refuse anonymous re-arm.
                     Log.i(TAG, "realtime_mic ignore arm without epoch stopped=" + realtimeMicStoppedEpoch);
                     return false;
                 } else {
                     ep = 1;
                 }
             }
-            if (ep <= realtimeMicStoppedEpoch) {
-                Log.i(TAG, "realtime_mic ignore stale arm epoch=" + ep
-                        + " stopped=" + realtimeMicStoppedEpoch);
-                return false;
+            if (realtimeMicActive) {
+                // While capturing, only reject strictly older epochs (delayed START).
+                if (ep < realtimeMicArmedEpoch) {
+                    Log.i(TAG, "realtime_mic ignore stale arm epoch=" + ep
+                            + " armed=" + realtimeMicArmedEpoch);
+                    return false;
+                }
+            } else if (ep <= realtimeMicStoppedEpoch) {
+                // Exact match: delayed START after this epoch was disarmed → ignore.
+                // Lower than stopped: bridge likely restarted and reissued from 1 while
+                // this process kept a higher stop waterline → reclaim and realign.
+                if (ep == realtimeMicStoppedEpoch) {
+                    Log.i(TAG, "realtime_mic ignore arm already stopped epoch=" + ep);
+                    return false;
+                }
+                Log.i(TAG, "realtime_mic reclaim after idle epoch=" + ep
+                        + " prev_stopped=" + realtimeMicStoppedEpoch);
+                realtimeMicStoppedEpoch = Math.max(0, ep - 1);
             }
             realtimeMicArmedEpoch = ep;
             realtimeMicEndpoint = endpoint;
@@ -401,7 +416,14 @@ public final class WakeSpeechHelper {
     public static void stopRealtimeMicUplink(int epoch) {
         synchronized (WakeSpeechHelper.class) {
             int ep = epoch > 0 ? epoch : realtimeMicArmedEpoch;
-            if (realtimeMicActive && ep > 0 && ep < realtimeMicArmedEpoch) {
+            // Exact match when caller passes an epoch: a delayed STOP from a previous
+            // bridge generation (e.g. stopped=3) must not kill a reclaimed armed=1.
+            if (realtimeMicActive && epoch > 0 && epoch != realtimeMicArmedEpoch) {
+                Log.i(TAG, "realtime_mic ignore stop epoch=" + epoch
+                        + " armed=" + realtimeMicArmedEpoch);
+                return;
+            }
+            if (realtimeMicActive && epoch <= 0 && ep > 0 && ep < realtimeMicArmedEpoch) {
                 Log.i(TAG, "realtime_mic ignore stale stop epoch=" + ep
                         + " armed=" + realtimeMicArmedEpoch);
                 return;

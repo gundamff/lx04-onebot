@@ -252,6 +252,22 @@ _last_hangup_at: float = 0.0
 _official_alarm_until: float = 0.0
 _last_alarm_unmute_at: float = 0.0
 _wake_epoch: int = 0
+_WAKE_EPOCH_STATE_PATH = Path(__file__).resolve().parent.parent / "_runtime-logs" / "wake-epoch.txt"
+
+
+def _load_persisted_wake_epoch() -> int:
+    try:
+        return max(0, int(_WAKE_EPOCH_STATE_PATH.read_text(encoding="utf-8").strip() or "0"))
+    except Exception:
+        return 0
+
+
+def _persist_wake_epoch(epoch: int) -> None:
+    try:
+        _WAKE_EPOCH_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _WAKE_EPOCH_STATE_PATH.write_text(str(int(epoch)), encoding="utf-8")
+    except Exception as exc:
+        log(f"persist wake epoch failed: {exc}")
 _last_text_epoch: int = -1
 _asr_received_epoch: int = -1
 _last_turn_reply_started_epoch: int = -1
@@ -1815,6 +1831,19 @@ def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = 
             ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
             log(f"realtime mic arm via speaker http ok={ok} epoch={epoch} origin={origin}")
             return ok
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:240]
+        except Exception:
+            body = ""
+        log(
+            f"realtime mic arm via speaker http failed epoch={epoch}: "
+            f"HTTP Error {exc.code}: {exc.reason} body={body}"
+        )
+        # 409 = device refused arm (often stale waterline). Intent backup still runs;
+        # APK reclaim-after-idle accepts a lower epoch after bridge restart.
+        return False
     except Exception as exc:
         log(f"realtime mic arm via speaker http failed epoch={epoch}: {exc}")
         return False
@@ -2657,6 +2686,7 @@ def on_arbitration_won(
         _last_won = now
         _last_hangup_at = 0.0
         _wake_epoch += 1
+        _persist_wake_epoch(_wake_epoch)
         _asr_received_epoch = -1
         _last_turn_reply_started_epoch = -1
         _last_turn_reply_text = ""
@@ -4140,6 +4170,10 @@ def main(argv: list[str] | None = None) -> int:
         log(f"simulate-asr OK: reply={(res.get('reply_text') or '')[:120]}")
         return 0
 
+    global _wake_epoch
+    _wake_epoch = _load_persisted_wake_epoch()
+    if _wake_epoch:
+        log(f"restored wake epoch waterline={_wake_epoch} from {_WAKE_EPOCH_STATE_PATH}")
     log(
         f"wake bridge start serial={SERIAL} api={API} phonebox={PHONEBOX_API} "
         f"asr_mode={asr_mode} ui_mode={ui_mode} wake_ack={wake_ack_mode} "

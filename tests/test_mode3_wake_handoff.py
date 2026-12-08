@@ -936,6 +936,9 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "armRealtimeMicUplink(" in helper_src
     assert "stopRealtimeMicUplink()" in helper_src
     assert "ignore stale stop" in helper_src
+    assert "reclaim after idle" in helper_src
+    assert "ignore arm already stopped" in helper_src
+    assert "ignore stop epoch=" in helper_src
     assert "host not ready code=400" in helper_src
     assert "stopped by host code=400" not in helper_src
     assert "/api/realtime/mic?rate=" in helper_src
