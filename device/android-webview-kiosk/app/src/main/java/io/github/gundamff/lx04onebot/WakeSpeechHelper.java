@@ -70,7 +70,7 @@ public final class WakeSpeechHelper {
     private static final int REALTIME_MIC_OPEN_ATTEMPTS = 600;
     private static final long REALTIME_MIC_RETRY_SLEEP_MS = 100L;
     /** Keep ~2s of PCM while host returns 400 (session race); paced flush on first 2xx. */
-    private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 20;
+    private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 50;
     private static final double VAD_MIN_THRESHOLD = 65.0;
     private static final double VAD_MAX_THRESHOLD = 900.0;
     private static final double VAD_NOISE_MULT = 1.9;
@@ -275,6 +275,8 @@ public final class WakeSpeechHelper {
         boolean capturePrepared = false;
         int consecutiveErrors = 0;
         int notReadyLogs = 0;
+        int peakLogCounter = 0;
+        int peakSeenMax = 0;
             ArrayDeque<byte[]> notReadyBuf = new ArrayDeque<>(REALTIME_MIC_NOT_READY_BUFFER_FRAMES + 2);
         try {
             while (myMicSeq == realtimeMicSeq) {
@@ -368,6 +370,32 @@ public final class WakeSpeechHelper {
                 }
                 if (captureRate != SAMPLE_RATE) {
                     pcmBytes = resamplePcm16Mono(pcmBytes, captureRate, SAMPLE_RATE);
+                }
+                int framePeak = 0;
+                for (int i = 0; i < n; i++) {
+                    int abs = frame[i] >= 0 ? frame[i] : -frame[i];
+                    if (abs > framePeak) framePeak = abs;
+                }
+                if (framePeak >= 40 && framePeak < 1200) {
+                    double gain = Math.min(24.0, 9000.0 / (double) framePeak);
+                    for (int i = 0; i < n; i++) {
+                        int v = (int) Math.round(frame[i] * gain);
+                        if (v > 32767) v = 32767;
+                        if (v < -32768) v = -32768;
+                        pcmBytes[i * 2] = (byte) (v & 0xFF);
+                        pcmBytes[i * 2 + 1] = (byte) ((v >> 8) & 0xFF);
+                        int abs = v >= 0 ? v : -v;
+                        if (abs > framePeak) framePeak = abs;
+                    }
+                }
+                if (framePeak > peakSeenMax) peakSeenMax = framePeak;
+                peakLogCounter++;
+                if (peakLogCounter == 1 || peakLogCounter % 25 == 0) {
+                    Log.i(TAG, "realtime_mic peak seq=" + myMicSeq
+                            + " frame=" + peakLogCounter
+                            + " peak=" + framePeak
+                            + " max=" + peakSeenMax
+                            + " samples=" + n);
                 }
                 final String postEndpoint = realtimeMicEndpoint != null ? realtimeMicEndpoint : endpoint;
                 int code = postRealtimeMicPcm(postEndpoint, pcmBytes);

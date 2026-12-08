@@ -48,8 +48,13 @@ from lx04_onebot.realtime.uplink import (
 
 logger = logging.getLogger(__name__)
 
-# int16 peak. Silence and room noise stay under this; a real syllable does not.
-_MIC_SPEECH_PEAK_REARM = 1200
+# int16 peak. Free-mic room noise stays under this; a real syllable does not.
+# LX04 secondary AudioRecord while XiaoAI still owns the primary path often
+# lands around 200-900, so 1200 left whole handoffs with speech_seen=false.
+_MIC_SPEECH_PEAK_REARM = 350
+_MIC_SOFT_GAIN_MIN_PEAK = 40
+_MIC_SOFT_GAIN_TARGET_PEAK = 9000
+_MIC_SOFT_GAIN_MAX = 24.0
 
 
 def _pcm16_abs_peak(pcm: bytes) -> int:
@@ -62,6 +67,31 @@ def _pcm16_abs_peak(pcm: bytes) -> int:
         if mag > peak:
             peak = mag
     return peak
+
+
+def _pcm16_soft_gain(pcm: bytes, *, peak: int | None = None) -> tuple[bytes, int, bool]:
+    """Boost quiet LX04 secondary-capture frames toward a usable speech peak."""
+    if len(pcm) < 2:
+        return pcm, 0, False
+    pk = int(peak if peak is not None else _pcm16_abs_peak(pcm))
+    if pk < _MIC_SOFT_GAIN_MIN_PEAK or pk >= _MIC_SPEECH_PEAK_REARM:
+        return pcm, pk, False
+    gain = min(_MIC_SOFT_GAIN_MAX, _MIC_SOFT_GAIN_TARGET_PEAK / float(pk))
+    count = len(pcm) // 2
+    samples = struct.unpack_from(f"<{count}h", pcm)
+    out = []
+    new_peak = 0
+    for sample in samples:
+        v = int(sample * gain)
+        if v > 32767:
+            v = 32767
+        elif v < -32768:
+            v = -32768
+        out.append(v)
+        mag = v if v >= 0 else -v
+        if mag > new_peak:
+            new_peak = mag
+    return struct.pack(f"<{count}h", *out), new_peak, True
 
 
 @runtime_checkable
@@ -280,6 +310,9 @@ class RealtimeHostSession:
         self._mic_frames_sent: int = 0
         self._mic_bytes_sent: int = 0
         self._user_speech_seen: bool = False
+        self._mic_peak_max: int = 0
+        self._mic_peak_last: int = 0
+        self._mic_soft_gain_frames: int = 0
         self._last_error: str = ""
         self._commit_sent: bool = False
         self._input_muted: bool = False
@@ -368,11 +401,17 @@ class RealtimeHostSession:
         with self._state_lock:
             recent_tools = list(self._tool_calls)
             user_speech_seen = self._user_speech_seen
+            mic_peak_max = self._mic_peak_max
+            mic_peak_last = self._mic_peak_last
+            mic_soft_gain_frames = self._mic_soft_gain_frames
             running = self._running
         data = asdict(snap)
         data["recent_tool_calls"] = recent_tools
         data["early_feedback"] = self._early_feedback.stats()
         data["user_speech_seen"] = user_speech_seen
+        data["mic_peak_max"] = int(mic_peak_max)
+        data["mic_peak_last"] = int(mic_peak_last)
+        data["mic_soft_gain_frames"] = int(mic_soft_gain_frames)
         data["idle_waiting_for_user_audio"] = bool(
             self._config.defer_idle_until_user_audio and running and not user_speech_seen
         )
@@ -400,6 +439,9 @@ class RealtimeHostSession:
             self._turn_has_assistant_text = False
             self._interrupted_preserve_ai = False
             self._user_speech_seen = False
+            self._mic_peak_max = 0
+            self._mic_peak_last = 0
+            self._mic_soft_gain_frames = 0
             self._mic_pcm_seen = False
             self._awaiting_endpoint_commit = False
             self._last_speech_mono = 0.0
@@ -528,12 +570,26 @@ class RealtimeHostSession:
             if not self._running or self._stopping:
                 raise RuntimeError("Realtime host session is not running.")
 
-        speech = _pcm16_abs_peak(chunk.data) >= _MIC_SPEECH_PEAK_REARM
+        raw_peak = _pcm16_abs_peak(chunk.data)
+        gained, peak, gained_applied = _pcm16_soft_gain(chunk.data, peak=raw_peak)
+        if gained_applied:
+            chunk = RealtimeAudioChunk(
+                data=gained,
+                sample_rate_hz=chunk.sample_rate_hz,
+                channels=chunk.channels,
+                codec=chunk.codec,
+            )
+        speech = peak >= _MIC_SPEECH_PEAK_REARM
         # Unmute on the first PCM frame (even silence). Seeduplex VAD cannot hear
         # while input_audio_mute.commit is latched; waiting for a speech peak left
         # whole handoffs with events_processed=1 and no downlink.
         should_unmute = False
         with self._state_lock:
+            self._mic_peak_last = int(peak)
+            if peak > self._mic_peak_max:
+                self._mic_peak_max = int(peak)
+            if gained_applied:
+                self._mic_soft_gain_frames += 1
             if not self._mic_pcm_seen:
                 self._mic_pcm_seen = True
                 if self._input_muted:

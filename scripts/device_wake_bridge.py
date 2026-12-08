@@ -1680,6 +1680,64 @@ def _restore_official_record_audio(reason: str) -> None:
         log(f"micolauncher RECORD_AUDIO allow failed ({reason}): {exc}")
 
 
+
+def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
+    """SIGSTOP Xiaomi always-on VPM so continuous AudioRecord can hear the mic.
+
+    LX04 keeps ``MiVpmService`` on VOICE_RECOGNITION (AudioIn) forever. A second
+    AudioRecord then reads near-silence (peak ~0-10) even with RECORD_AUDIO
+    granted — which is why human Path B handoffs posted thousands of frames with
+    ``user_speech_seen=false``. Freezing VPM for the realtime window lets our
+    recorder own the builtin mic; ``_resume_mivpm_after_realtime_mic`` CONT/start
+    restores wake-word pickup.
+    """
+    if not SERIAL:
+        return False
+    try:
+        res = adb("shell", "pidof", "MiVpmService")
+        pid = (res.stdout or "").strip()
+    except Exception as exc:
+        log(f"MiVpm pidof failed ({reason}): {exc}")
+        return False
+    if not pid:
+        log(f"MiVpm not running ({reason})")
+        return False
+    pid = pid.split()[0]
+    try:
+        res = adb("shell", "kill", "-STOP", str(pid))
+        log(f"MiVpm SIGSTOP pid={pid} rc={res.returncode} ({reason})")
+        return res.returncode == 0
+    except Exception as exc:
+        log(f"MiVpm SIGSTOP failed pid={pid} ({reason}): {exc}")
+        return False
+
+
+def _resume_mivpm_after_realtime_mic(*, reason: str = "") -> None:
+    """SIGCONT / start MiVpmService after realtime mic ends."""
+    if not SERIAL:
+        return
+    pid = ""
+    try:
+        res = adb("shell", "pidof", "MiVpmService")
+        pid = (res.stdout or "").strip()
+    except Exception:
+        pid = ""
+    if pid:
+        pid = pid.split()[0]
+        try:
+            res = adb("shell", "kill", "-CONT", str(pid))
+            log(f"MiVpm SIGCONT pid={pid} rc={res.returncode} ({reason})")
+            if res.returncode == 0:
+                return
+        except Exception as exc:
+            log(f"MiVpm SIGCONT failed pid={pid} ({reason}): {exc}")
+    try:
+        adb("shell", "start", "MiVpmService")
+        log(f"MiVpm start service ({reason})")
+    except Exception as exc:
+        log(f"MiVpm start failed ({reason}): {exc}")
+
+
 def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_adb: bool = True) -> None:
     """Drop XiaoAI's recognizer so the continuous realtime AudioRecord can open.
 
@@ -2061,6 +2119,10 @@ def _finish_realtime_handoff_to_standby(
     if stop_ev is not None:
         stop_ev.set()
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
+    try:
+        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_owned")
+    except Exception as exc:
+        log(f"MiVpm resume failed: {exc}")
     with _lock:
         superseded = _realtime_session_active or _realtime_mic_epoch != owned_mic_epoch
     if superseded:
@@ -2268,6 +2330,18 @@ def start_realtime_handoff_session(
 
     if use_adb:
         _suppress_official_record_audio("realtime_mic")
+        # Freeze always-on MiVpmService first; otherwise AudioRecord stays near-silent.
+        try:
+            _pause_mivpm_for_realtime_mic(reason=f"handoff_epoch_{epoch}")
+        except Exception as exc:
+            log(f"realtime MiVpm pause failed: {exc}")
+        # Release XiaoAI capture BEFORE arming AudioRecord. Waiting until after
+        # session/start left a long window where official ASR kept the mic and
+        # our recorder posted near-silence (speech_seen=false, no downlink).
+        try:
+            _release_official_capture_for_realtime(ui_mode=ui_mode, use_adb=use_adb)
+        except Exception as exc:
+            log(f"realtime early official release failed: {exc}")
     origin = _device_reachable_service_origin(api_base) if use_adb else ""
     if use_adb and origin:
         arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
@@ -2321,7 +2395,7 @@ def start_realtime_handoff_session(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
         f"sink={res.get('playback_sink')} running={res.get('running')})"
     )
-    # KEYCODE_BACK stays off the arm path. The HTTP worker is already opening AudioRecord.
+    # Second release pass if XiaoAI re-grabbed the mic during session/start.
     if use_adb:
         threading.Thread(
             target=_release_official_capture_for_realtime,
@@ -2583,6 +2657,10 @@ def hangup_to_standby(
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=captured_mic_epoch)
+    try:
+        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_captured")
+    except Exception as exc:
+        log(f"MiVpm resume failed: {exc}")
     if use_adb:
         _restore_official_record_audio("hangup_to_standby")
     with _lock:
