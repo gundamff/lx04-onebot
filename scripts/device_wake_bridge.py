@@ -1952,6 +1952,9 @@ def start_realtime_handoff_session(
     payload: dict[str, Any] = {
         "device_handoff": True,
         "close_on_idle_timeout": True,
+        # Official ASR often needs 8–14s, and the reply should not be cut off
+        # by the old 30s idle that was re-armed by an empty commit.
+        "idle_timeout_seconds": 60,
         "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
     }
     if use_adb and SERIAL:
@@ -3628,13 +3631,22 @@ def process_logcat_line(
                 if use_adb and not is_official_alarm_active():
                     _ignore_mico_play_audio(f"realtime_asr_suppress:{src_tag}")
                     _suppress_phonebox_audio()
-                # Official ASR already decided the user finished. Use that as a
-                # force-endpoint signal for Seeduplex; do not submit a turn reply.
+                # Official ASR already has the utterance. Seeduplex does not hear it:
+                # the device mic is still held by XiaoAI, so committing the empty
+                # audio buffer only ends a silent turn. Send the words instead.
                 try:
-                    api_json("/api/realtime/session/commit", {}, api_base=api_base, timeout=3.0)
-                    log(f"official ASR final -> realtime commit ({src_tag}): {text}")
+                    res = api_json(
+                        "/api/realtime/session/user_text",
+                        {"text": text},
+                        api_base=api_base,
+                        timeout=8.0,
+                    )
+                    if isinstance(res, dict) and res.get("duplicate"):
+                        log(f"official ASR final duplicate ignored ({src_tag}): {text}")
+                    else:
+                        log(f"official ASR final -> realtime user text ({src_tag}): {text}")
                 except Exception as exc:
-                    log(f"official ASR final realtime commit failed ({src_tag}): {exc}")
+                    log(f"official ASR final realtime user text failed ({src_tag}): {exc}")
                 return "asr_ignored_realtime_active"
             in_wake_window = (time.time() - _last_won < 60.0) or _in_call
             if in_wake_window or not require_arb_won:

@@ -448,10 +448,40 @@ public class KioskKeepAliveService extends Service {
         return 0;
     }
 
+    /**
+     * Mic intents are handled before the speaker HTTP server init. A stuck
+     * {@code AudioRecord.stop()} must not run on this main-thread call: official
+     * XiaoAI can hold the mic for the whole utterance, and PLAY_TTS is queued
+     * behind onStartCommand.
+     */
+    private void dispatchRealtimeMicCommand(Intent intent, String action) {
+        if (ACTION_STOP_REALTIME_MIC.equals(action)) {
+            WakeSpeechHelper.stopRealtimeMicUplink();
+            return;
+        }
+        String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
+        if (startUrl != null && !startUrl.trim().isEmpty()) {
+            maybeUpdatePersistedUiUrl(startUrl, false);
+        } else {
+            startUrl = readPersistedUiUrl();
+        }
+        WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
         String action = intent != null ? intent.getAction() : null;
+        // Log before any lock or HTTP-server work. Field traces showed the mic
+        // thread's "realtime_mic start" line 8–14s after adb accepted the intent,
+        // in the same second as official ASR final. This line says whether the
+        // service itself was late, or only the capture thread was.
+        Log.i(WakeSpeechHelper.TAG, "keepalive onStartCommand action=" + action + " startId=" + startId);
+        if (ACTION_START_REALTIME_MIC.equals(action) || ACTION_STOP_REALTIME_MIC.equals(action)) {
+            dispatchRealtimeMicCommand(intent, action);
+            sendHeartbeatToWatchdog();
+            return START_STICKY;
+        }
         if (ACTION_CONFIGURE_API.equals(action)) {
             if (intent != null && intent.hasExtra(EXTRA_API_HTTP_PORT)) {
                 persistHttpPort(intent.getIntExtra(EXTRA_API_HTTP_PORT, BuildConfig.DEFAULT_API_HTTP_PORT));
@@ -489,16 +519,6 @@ public class KioskKeepAliveService extends Service {
             }
         } else if (ACTION_STOP_TTS.equals(action)) {
             WakeSpeechHelper.stopPlaybackOnly(this);
-        } else if (ACTION_START_REALTIME_MIC.equals(action)) {
-            String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
-            if (startUrl != null && !startUrl.trim().isEmpty()) {
-                maybeUpdatePersistedUiUrl(startUrl, false);
-            } else {
-                startUrl = readPersistedUiUrl();
-            }
-            WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);
-        } else if (ACTION_STOP_REALTIME_MIC.equals(action)) {
-            WakeSpeechHelper.stopRealtimeMicUplink();
         } else if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
             hideReopenBubble();

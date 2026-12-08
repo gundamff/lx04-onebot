@@ -275,6 +275,35 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert res_asr == "asr_ignored_realtime_active"
         assert handle_query_calls == []
         assert any("PLAY_AUDIO ignore" in cmd for cmd in bridge_adb_calls)
+        # Official final text must enter the realtime session. Audio-only commit
+        # left user_text empty and produced a silent turn.
+        _wait_until(lambda: _http_json(f"{base}/api/orb")[1].get("user_text") == "今天北京天气怎么样")
+        _wait_until(
+            lambda: int(_http_json(f"{base}/api/realtime/session/status")[1].get("audio_bytes_played") or 0) > 0
+        )
+        _wait_until(
+            lambda: int(_http_json(f"{base}/api/realtime/session/status")[1].get("turns_completed") or 0) >= 1
+        )
+        _, status_asr = _http_json(f"{base}/api/realtime/session/status")
+        assert status_asr["user_text"] == "今天北京天气怎么样"
+        turns_after_first = int(status_asr.get("turns_completed") or 0)
+
+        # mico_cap + mico_speech repeat the same final. The second must not start another turn.
+        res_dup = device_wake_bridge.process_logcat_line(
+            "12-07 20:00:01.400  1000  1003 I MICO.cap: MSG_ASR_FINAL_RESULT: 今天北京天气怎么样",
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            mute_hold_mode=device_wake_bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+            api_base=base,
+            use_adb=True,
+            dispatch_async=False,
+        )
+        assert res_dup == "asr_ignored_realtime_active"
+        deadline = time.time() + 0.4
+        while time.time() < deadline:
+            _, status_dup = _http_json(f"{base}/api/realtime/session/status")
+            assert int(status_dup.get("turns_completed") or 0) == turns_after_first
+            time.sleep(0.05)
 
         # Direct non-bypass handle_query is also guarded while Mode 3 session is active
         assert orig_handle_query("直接调用测试", use_adb=False, api_base=base) is None

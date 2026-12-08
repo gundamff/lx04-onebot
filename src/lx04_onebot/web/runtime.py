@@ -3091,6 +3091,7 @@ class PreviewRuntime:
                 if close_on_idle_timeout is None
                 else bool(close_on_idle_timeout)
             ),
+            mute_input_until_mic=bool(device_handoff),
             early_feedback=cfg.early_feedback,
         )
 
@@ -3194,6 +3195,26 @@ class PreviewRuntime:
         committed = self._run_on_ws_loop(session.commit_input_audio(), timeout=5.0)
         status = self.realtime_host_status()
         status["committed"] = bool(committed)
+        return status
+
+    def submit_realtime_official_user_text(self, text: str) -> dict[str, Any]:
+        """Feed Path B official ASR final text into the active realtime model."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise ValueError("请输入用户文本。")
+        with self._lock:
+            session = self._realtime_session
+        if session is None or not session.is_running:
+            raise ValueError("实时语音会话未启动。")
+        result = self._run_on_ws_loop(session.submit_user_text(cleaned), timeout=8.0)
+        status = self.realtime_host_status()
+        if isinstance(result, dict):
+            status["submitted"] = bool(result.get("submitted"))
+            status["duplicate"] = bool(result.get("duplicate"))
+        else:
+            status["submitted"] = bool(result)
+            status["duplicate"] = False
+        status["ok"] = True
         return status
 
     def interrupt_realtime_host_session(self) -> dict[str, Any]:

@@ -385,6 +385,41 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
             return
         await self._ws.send(json.dumps({"type": "input_audio_buffer.commit"}, ensure_ascii=False))
 
+    async def submit_user_text(self, text: str) -> None:
+        """Inject official-ASR text as a user turn the model answers.
+
+        ``speech_text_buffer.commit`` is direct TTS of the given words (a greeting),
+        not a query. Seeduplex 3.0 answers ``conversation.item.create`` items whose
+        role is ``user`` and whose content is ``input_text``.
+        """
+        cleaned = (text or "").strip()
+        if not cleaned or not self._connected or self._ws is None:
+            return
+        payload = {
+            "type": "conversation.item.create",
+            "items": [
+                {
+                    "id": f"official-asr-{uuid.uuid4().hex[:12]}",
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": cleaned}],
+                }
+            ],
+        }
+        await self._ws.send(json.dumps(payload, ensure_ascii=False))
+
+    async def set_input_audio_muted(self, muted: bool) -> None:
+        """Keep the duplex socket alive while the device mic is not streaming.
+
+        Official docs: after the mic closes, send ``input_audio_mute.commit`` or the
+        server times out with no reply. Send ``input_audio_unmute.commit`` when
+        capture resumes.
+        """
+        if not self._connected or self._ws is None:
+            return
+        event_type = "input_audio_mute.commit" if muted else "input_audio_unmute.commit"
+        await self._ws.send(json.dumps({"type": event_type}, ensure_ascii=False))
+
     async def interrupt(self) -> None:
         """Signal barge-in interruption via ``response.cancel`` (no-op if closed)."""
         if not self._connected or self._ws is None:

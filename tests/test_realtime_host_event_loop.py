@@ -56,6 +56,8 @@ class MockRealtimeBackend(RealtimeVoiceBackend):
         self.open_count = 0
         self.close_count = 0
         self.interrupt_count = 0
+        self.commit_count = 0
+        self.submitted_user_texts: list[str] = []
         self.sent_audio: list[RealtimeAudioChunk] = []
 
     @property
@@ -85,6 +87,12 @@ class MockRealtimeBackend(RealtimeVoiceBackend):
 
     async def interrupt(self) -> None:
         self.interrupt_count += 1
+
+    async def commit_input_audio(self) -> None:
+        self.commit_count += 1
+
+    async def submit_user_text(self, text: str) -> None:
+        self.submitted_user_texts.append(text)
 
     async def push(self, event: RealtimeEvent) -> None:
         await self._queue.put(event)
@@ -231,6 +239,64 @@ def test_event_loop_captions_thinking_and_no_user_asr_mirroring(tmp_path: Path) 
             assert orb_speak["caption_ai"] == "今天北京晴转多云。"
             assert orb_speak["thinking_text"] == ""
             assert orb_speak["thinking_detail"] == ""
+        finally:
+            await session.stop()
+            runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_startup_watch_does_not_commit_or_stop_without_mic_audio(tmp_path: Path) -> None:
+    """Empty 12s commit used to end a silent turn before official ASR text arrived."""
+    runtime = _make_runtime(tmp_path)
+
+    async def _run() -> None:
+        backend = MockRealtimeBackend()
+        session = RealtimeHostSession(
+            backend,
+            orb=runtime,
+            playback_sink=NullRealtimePlaybackSink(),
+            config=RealtimeHostConfig(idle_timeout_seconds=30.0, close_on_idle_timeout=True),
+        )
+        await session.start()
+        try:
+            await backend.push(RealtimeEvent(kind="session_ready", text="ready"))
+            await _wait_until(lambda: session.snapshot().ready is True)
+            await asyncio.sleep(1.2)
+            assert session.is_running is True
+            assert backend.commit_count == 0
+            assert session.snapshot().turns_completed == 0
+        finally:
+            await session.stop()
+            runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_submit_user_text_shows_transcript_and_dedups_repeat(tmp_path: Path) -> None:
+    runtime = _make_runtime(tmp_path)
+
+    async def _run() -> None:
+        backend = MockRealtimeBackend()
+        session = RealtimeHostSession(
+            backend,
+            orb=runtime,
+            playback_sink=NullRealtimePlaybackSink(),
+            config=RealtimeHostConfig(thinking_delay_seconds=10.0),
+        )
+        await session.start()
+        try:
+            first = await session.submit_user_text("你喜欢什么呀")
+            assert first["submitted"] is True
+            assert first["duplicate"] is False
+            await _wait_until(lambda: session.snapshot().user_text == "你喜欢什么呀")
+            assert runtime.get_orb_snapshot()["caption_ai"] == ""
+            assert backend.submitted_user_texts == ["你喜欢什么呀"]
+
+            second = await session.submit_user_text("你喜欢什么呀")
+            assert second["submitted"] is False
+            assert second["duplicate"] is True
+            assert backend.submitted_user_texts == ["你喜欢什么呀"]
         finally:
             await session.stop()
             runtime.close()

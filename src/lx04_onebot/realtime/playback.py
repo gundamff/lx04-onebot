@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -24,6 +26,57 @@ ACTION_PLAY_TTS = "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS"
 ACTION_STOP_TTS = "io.github.gundamff.lx04onebot.ACTION_STOP_TTS"
 _SAFE_AUDIO_URL_RE = re.compile(r"^[A-Za-z0-9_./:?&=%-]+$")
 _SAFE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
+
+
+def resolve_adb_executable(configured: str | None = None) -> str:
+    """Locate ``adb`` reliably even when Android platform-tools is missing from host PATH."""
+    raw = (configured or "").strip()
+    if raw:
+        raw_path = Path(raw)
+        if raw_path.is_file():
+            return str(raw_path)
+        found_raw = shutil.which(raw)
+        if found_raw:
+            return found_raw
+
+    env_adb = os.environ.get("LX04_ADB", "").strip()
+    if env_adb:
+        env_path = Path(env_adb)
+        if env_path.is_file():
+            return str(env_path)
+        found_env = shutil.which(env_adb)
+        if found_env:
+            return found_env
+
+    found_default = shutil.which("adb")
+    if found_default:
+        return found_default
+
+    exe = "adb.exe" if sys.platform == "win32" else "adb"
+    candidates: list[Path] = []
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(env_key, "").strip()
+        if root:
+            candidates.append(Path(root) / "platform-tools" / exe)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "Android" / "Sdk" / "platform-tools" / exe)
+    candidates.append(Path.home() / "AppData" / "Local" / "Android" / "Sdk" / "platform-tools" / exe)
+    if sys.platform == "win32":
+        candidates.extend(
+            [
+                Path(r"C:\Android\platform-tools\adb.exe"),
+                Path(r"C:\platform-tools\adb.exe"),
+            ]
+        )
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+
+    return raw or "adb"
 
 
 def build_speaker_alarm_play_adb_args(
@@ -333,7 +386,7 @@ class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
         self._play_hook = play_hook
         self._stop_hook = stop_hook
         self._service_origin = (service_origin or "").strip().rstrip("/")
-        self._adb_path = (adb_path or "adb").strip() or "adb"
+        self._adb_path = resolve_adb_executable(adb_path)
         self._device_serial = (device_serial or "").strip() or None
         self._adb_runner = adb_runner
         self._adb_timeout_seconds = max(0.5, float(adb_timeout_seconds))
@@ -389,7 +442,16 @@ class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
                 audio_url,
                 service_origin=self._service_origin,
             )
-            self._run_adb(adb_args)
+            res = self._run_adb(adb_args)
+            rc = getattr(res, "returncode", 0)
+            if isinstance(rc, int) and rc != 0:
+                err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+                logger.warning(
+                    "SpeakerAlarmRealtimePlaybackSink play rc=%s (%s): %s",
+                    rc,
+                    audio_url,
+                    err[:200],
+                )
         except Exception as exc:
             logger.warning("SpeakerAlarmRealtimePlaybackSink play failed (%s): %s", audio_url, exc)
 
@@ -399,7 +461,11 @@ class SpeakerAlarmRealtimePlaybackSink(RealtimePlaybackSink):
                 self._stop_hook()
                 return
             adb_args = build_speaker_alarm_stop_adb_args()
-            self._run_adb(adb_args)
+            res = self._run_adb(adb_args)
+            rc = getattr(res, "returncode", 0)
+            if isinstance(rc, int) and rc != 0:
+                err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+                logger.warning("SpeakerAlarmRealtimePlaybackSink stop rc=%s: %s", rc, err[:200])
         except Exception as exc:
             logger.warning("SpeakerAlarmRealtimePlaybackSink stop failed: %s", exc)
 

@@ -13,11 +13,12 @@ and drives:
 from __future__ import annotations
 
 import asyncio
-import time
 import inspect
 import json
 import logging
+import struct
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -46,6 +47,22 @@ from lx04_onebot.realtime.uplink import (
 )
 
 logger = logging.getLogger(__name__)
+
+_OFFICIAL_ASR_DEDUP_SECONDS = 4.0
+# int16 peak. Silence and room noise stay under this; a real syllable does not.
+_MIC_SPEECH_PEAK_REARM = 1200
+
+
+def _pcm16_abs_peak(pcm: bytes) -> int:
+    if len(pcm) < 2:
+        return 0
+    count = len(pcm) // 2
+    peak = 0
+    for sample in struct.unpack_from(f"<{count}h", pcm):
+        mag = sample if sample >= 0 else -sample
+        if mag > peak:
+            peak = mag
+    return peak
 
 
 @runtime_checkable
@@ -118,6 +135,9 @@ class RealtimeHostConfig:
     post_turn_idle_seconds: float | None = None
     return_to_idle_on_turn_complete: bool = False
     close_on_idle_timeout: bool = False
+    # Path B yields the mic to official ASR for the first utterance. Tell Seeduplex
+    # the mic is muted so the socket does not time out before that text arrives.
+    mute_input_until_mic: bool = False
     uplink_frame_duration_ms: int = DEFAULT_FRAME_DURATION_MS
     pad_last_uplink_frame: bool = False
     turn_source_prefix: str = "realtime"
@@ -257,6 +277,9 @@ class RealtimeHostSession:
         self._mic_bytes_sent: int = 0
         self._last_error: str = ""
         self._commit_sent: bool = False
+        self._input_muted: bool = False
+        self._last_injected_user_text: str = ""
+        self._last_injected_user_text_at: float = 0.0
         self._downlink_watch_task: asyncio.Task[None] | None = None
         self._tool_calls: deque[dict[str, Any]] = deque(maxlen=20)
         self._tool_calls_count: int = 0
@@ -510,11 +533,22 @@ class RealtimeHostSession:
                 sent_bytes += len(frame.data)
 
         if sent_count > 0:
+            should_unmute = False
             with self._state_lock:
                 self._mic_frames_sent += sent_count
                 self._mic_bytes_sent += sent_bytes
-            # Do not re-arm idle on uplink. Continuous mic would otherwise keep a
-            # silent/stuck listening session alive forever.
+                if self._input_muted:
+                    self._input_muted = False
+                    should_unmute = True
+            if should_unmute:
+                try:
+                    await self._set_input_audio_muted(False)
+                except Exception:
+                    logger.warning("Realtime input unmute failed", exc_info=True)
+            # Silent frames must not keep a stuck session alive. Speech does,
+            # otherwise a 30s idle armed at the previous turn cuts the user off.
+            if _pcm16_abs_peak(chunk.data) >= _MIC_SPEECH_PEAK_REARM:
+                self._arm_idle_timer(self._config.idle_timeout_seconds)
         return sent_count
 
     async def push_mic_pcm(
@@ -627,6 +661,8 @@ class RealtimeHostSession:
                 keep_orb=True,
             )
             self._arm_idle_timer(self._config.idle_timeout_seconds)
+            if self._config.mute_input_until_mic:
+                await self._set_input_audio_muted(True)
             return
 
         if kind == "user_transcript":
@@ -1001,6 +1037,53 @@ class RealtimeHostSession:
             handle.cancel()
 
 
+    async def submit_user_text(self, text: str) -> dict[str, Any]:
+        """Show official ASR text immediately and ask the backend to answer it.
+
+        mico_cap and mico_speech often deliver the same final a few hundred
+        milliseconds apart. The second copy must not start another model turn.
+        """
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return {"ok": False, "submitted": False, "duplicate": False, "user_text": ""}
+        now = time.monotonic()
+        with self._state_lock:
+            if not self._running or self._stopping:
+                return {"ok": False, "submitted": False, "duplicate": False, "user_text": cleaned}
+            duplicate = (
+                cleaned == self._last_injected_user_text
+                and (now - self._last_injected_user_text_at) < _OFFICIAL_ASR_DEDUP_SECONDS
+            )
+            if duplicate:
+                return {"ok": True, "submitted": False, "duplicate": True, "user_text": cleaned}
+            self._last_injected_user_text = cleaned
+            self._last_injected_user_text_at = now
+        await self._handle_event(
+            RealtimeEvent(
+                kind="user_transcript",
+                text=cleaned,
+                metadata={
+                    "provider": self._backend.provider_name,
+                    "final": True,
+                    "event_type": "official_asr.final",
+                    "source": "official_asr",
+                },
+            )
+        )
+        fn = getattr(self._backend, "submit_user_text", None)
+        submitted = False
+        if callable(fn):
+            try:
+                await fn(cleaned)
+            except Exception:
+                with self._state_lock:
+                    if self._last_injected_user_text == cleaned:
+                        self._last_injected_user_text = ""
+                        self._last_injected_user_text_at = 0.0
+                raise
+            submitted = True
+        return {"ok": True, "submitted": submitted, "duplicate": False, "user_text": cleaned}
+
     async def commit_input_audio(self) -> bool:
         """Ask the backend to force end-of-speech if it supports commit."""
         fn = getattr(self._backend, "commit_input_audio", None)
@@ -1011,36 +1094,31 @@ class RealtimeHostSession:
             self._commit_sent = True
         return True
 
+    async def _set_input_audio_muted(self, muted: bool) -> None:
+        fn = getattr(self._backend, "set_input_audio_muted", None)
+        if not callable(fn):
+            return
+        await fn(bool(muted))
+        with self._state_lock:
+            self._input_muted = bool(muted)
+
     async def _downlink_watch_loop(self) -> None:
-        """If the cloud sends no further events, commit once, then stop if still silent."""
-        commit_after = 12.0
-        stop_after = 25.0
-        started = time.monotonic()
-        committed = False
+        """Leave the call alone until a real event arrives.
+
+        The previous 12s empty ``input_audio_buffer.commit`` plus 25s stop fired
+        while Path B was still waiting on official ASR (the mic is not open yet).
+        That created a turn with no user text and no downlink, then idle-closed.
+        Hangup stays on ``close_on_idle_timeout`` after a real pause.
+        """
         try:
             while True:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.5)
                 with self._state_lock:
                     if not self._running or self._stopping:
                         return
                     events = self._events_processed
-                    orb = self._orb_state
-                elapsed = time.monotonic() - started
-                if events > 1:
-                    return
-                if orb in {"speaking", "thinking"}:
-                    return
-                if not committed and elapsed >= commit_after:
-                    committed = True
-                    try:
-                        await self.commit_input_audio()
-                    except Exception:
-                        pass
-                if elapsed >= stop_after:
-                    try:
-                        await self.stop()
-                    except Exception:
-                        pass
+                    user_text = self._user_text
+                if events > 1 or user_text.strip():
                     return
         except asyncio.CancelledError:
             raise

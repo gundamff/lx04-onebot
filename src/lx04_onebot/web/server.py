@@ -684,6 +684,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/realtime/session/user_text":
+                res = rt.submit_realtime_official_user_text(str(body.get("text", "")))
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/session/interrupt":
                 res = rt.interrupt_realtime_host_session()
                 self._send_json(HTTPStatus.OK, res)
