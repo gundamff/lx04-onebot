@@ -289,6 +289,8 @@ _realtime_mic_uplink_factory: Callable[..., Any] | None = None
 # Realtime handoff denies micolauncher RECORD_AUDIO so XiaoAI drops the mic.
 # Restored on hangup. Path B onebot turns never set this.
 _official_record_audio_suppressed: bool = False
+# After wake-ack master_mute, ALARM downlink stays silent until first mic PCM.
+_realtime_downlink_unmuted: bool = False
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -719,6 +721,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _runtime_conversation_mode, _runtime_realtime_handoff, _official_record_audio_suppressed
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
+    global _realtime_downlink_unmuted
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
     with _lock:
@@ -726,6 +729,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
         _realtime_session_epoch = -1
         _realtime_session_started_at = 0.0
         _realtime_session_seen_non_idle = False
+        _realtime_downlink_unmuted = False
         if clear_cached_mode:
             _runtime_conversation_mode = None
             _runtime_realtime_handoff = None
@@ -1887,6 +1891,7 @@ def _finish_realtime_handoff_to_standby(
     """Cleanly end bridge-side Mode 3 realtime handoff and return speaker to standby."""
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_seen_non_idle, _realtime_monitor_stop
+    global _realtime_downlink_unmuted
     with _lock:
         if not _realtime_session_active:
             return False
@@ -1895,6 +1900,7 @@ def _finish_realtime_handoff_to_standby(
         _realtime_session_active = False
         _realtime_session_epoch = -1
         _realtime_session_seen_non_idle = False
+        _realtime_downlink_unmuted = False
         stop_ev = _realtime_monitor_stop
         _realtime_monitor_stop = None
     if stop_ev is not None:
@@ -1941,11 +1947,28 @@ def poll_realtime_session_status(
     running = bool(st.get("running", False))
     ready = bool(st.get("ready", False))
     orb_state = str(st.get("orb_state") or "idle").strip().lower()
+    mic_frames = int(st.get("mic_frames_sent") or 0)
+    mic_bytes = int(st.get("mic_bytes_sent") or 0)
+
+    # First continuous PCM frame => safe to unmute ALARM downlink (master_mute silences it).
+    global _realtime_downlink_unmuted
+    if use_adb and (mic_frames > 0 or mic_bytes > 0):
+        with _lock:
+            already = _realtime_downlink_unmuted
+            if not already:
+                _realtime_downlink_unmuted = True
+        if not already:
+            try:
+                _release_mute_guard("realtime_first_pcm", force=True)
+                _device_local_restore("realtime_first_pcm")
+                log("realtime first PCM -> unmute downlink for STREAM_ALARM")
+            except Exception as exc:
+                log(f"realtime first PCM unmute failed: {exc}")
 
     with _lock:
         if not _realtime_session_active or epoch != _realtime_session_epoch:
             return "inactive"
-        if ready or orb_state in {"listening", "thinking", "speaking"}:
+        if ready or orb_state in {"listening", "thinking", "speaking"} or mic_frames > 0:
             _realtime_session_seen_non_idle = True
         seen_non_idle = _realtime_session_seen_non_idle
 
@@ -1959,6 +1982,13 @@ def poll_realtime_session_status(
             asr_mode=asr_mode,
         )
         return "standby_stopped"
+
+    # Waiting for continuous mic to open: do not orb_idle-hangup just because host
+    # briefly reports idle before the first PCM frame arrives.
+    if orb_state == "idle" and mic_frames <= 0 and (time.monotonic() - started_at) < max(
+        45.0, float(REALTIME_START_READY_GRACE_SECONDS)
+    ):
+        return "running"
 
     if orb_state == "idle" and (
         seen_non_idle or (time.monotonic() - started_at) >= REALTIME_START_READY_GRACE_SECONDS
@@ -2044,11 +2074,26 @@ def start_realtime_handoff_session(
     start_monitor: bool = True,
     poll_interval_seconds: float | None = None,
 ) -> dict[str, Any] | None:
-    """Start host RealtimeHostSession after XiaoAi wake and hand off mic + speaker + orb."""
+    """Start host RealtimeHostSession after XiaoAi wake and hand off mic + speaker + orb.
+
+    Mic uplink and Seeduplex session start in parallel. Continuous AudioRecord is
+    kicked as soon as official RECORD_AUDIO is denied — it must not wait for the
+    HTTP session/start round-trip or the slower KEYCODE_BACK release path.
+    """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
+    global _realtime_downlink_unmuted
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=use_adb)
+    with _lock:
+        _realtime_downlink_unmuted = False
+
+    # Orb must show listening immediately — not idle/standby — while we open the mic.
+    set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
+    try:
+        _try_phonebox_push_orb("listening", "正在听", "")
+    except Exception as exc:
+        log(f"realtime listening orb push failed: {exc}")
 
     payload: dict[str, Any] = {
         "device_handoff": True,
@@ -2064,6 +2109,12 @@ def start_realtime_handoff_session(
         origin = _device_reachable_service_origin(api_base)
         if origin:
             payload["service_origin"] = origin
+
+    # Deny official mic immediately (does not wait for KEYCODE_BACK). Session must exist
+    # before /api/realtime/mic accepts PCM — start HTTP now, then fire mic Intent before
+    # the slow KEYCODE_BACK release so adb is not blocked behind it.
+    if use_adb:
+        _suppress_official_record_audio("realtime_mic")
 
     try:
         res = api_json("/api/realtime/session/start", payload, api_base=api_base, timeout=20.0)
@@ -2090,18 +2141,31 @@ def start_realtime_handoff_session(
         _realtime_session_active = True
         _realtime_session_epoch = epoch
         _realtime_session_started_at = time.monotonic()
-        _realtime_session_seen_non_idle = bool(
-            res.get("ready") or str(res.get("orb_state") or "").lower() in {"listening", "thinking", "speaking"}
-        )
+        _realtime_session_seen_non_idle = True  # we already forced listening
 
     log(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
         f"sink={res.get('playback_sink')} running={res.get('running')})"
     )
-    # Release XiaoAI's recognizer before the capture thread calls AudioRecord.start.
-    # The device then retries until the mic opens; host unmutes on the first PCM frame.
-    _release_official_capture_for_realtime(ui_mode=ui_mode, use_adb=use_adb)
+
+    # Mic Intent FIRST (host is ready). KEYCODE_BACK/dismiss run in background so they
+    # cannot delay START_REALTIME_MIC on the adb critical path. Device retries AudioRecord.
     _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
+    if use_adb:
+        threading.Thread(
+            target=_release_official_capture_for_realtime,
+            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
+            name=f"lx04-realtime-release-{epoch}",
+            daemon=True,
+        ).start()
+
+    # Re-assert listening after host session ready (host also sets listening on session.created).
+    set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
+    try:
+        _try_phonebox_push_orb("listening", "正在听", "")
+    except Exception as exc:
+        log(f"realtime listening orb re-push failed: {exc}")
+
     if start_monitor:
         _start_realtime_session_monitor(
             epoch=epoch,

@@ -265,8 +265,15 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         )
         before_mic = bridge_adb_calls[:mic_at]
         assert any("RECORD_AUDIO ignore" in cmd for cmd in before_mic)
-        assert any("KEYCODE_BACK" in cmd for cmd in before_mic)
+        # KEYCODE_BACK runs in a background release thread and must NOT gate the mic Intent.
+        _wait_until(
+            lambda: any("KEYCODE_BACK" in cmd for cmd in bridge_adb_calls),
+            timeout=2.0,
+        )
         assert pb_gotos[-1] == DEFAULT_ORB_PAGE_ID
+        # Listening "正在听" is forced at handoff (not idle/standby).
+        _, orb_listen = _http_json(f"{base}/api/orb")
+        assert orb_listen["orb_state"] == "listening"
 
         code, status = _http_json(f"{base}/api/realtime/session/status")
         assert code == 200
