@@ -295,6 +295,8 @@ AORA_STATE_MAPPING: dict[str, dict[str, str]] = {
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
 _SAFE_DEVICE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
 _SAFE_SERVICE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
+# 16 kHz mono PCM16. Speech during session.open must survive until the socket accepts it.
+_REALTIME_MIC_PREROLL_MAX_BYTES = 16000 * 2 * 4
 
 
 def _now_iso() -> str:
@@ -373,6 +375,11 @@ class PreviewRuntime:
         self._dsh_pet_pending: tuple[str, str, str, str] | None = None
         self._dsh_pet_worker_running: bool = False
         self._realtime_session: RealtimeHostSession | None = None
+        # PCM that arrives while Doubao/session.start is still connecting.
+        # The device is already posting; dropping those frames is the missed utterance.
+        self._realtime_mic_arming: bool = False
+        self._realtime_mic_preroll: deque[tuple[bytes, int, int, str, bool]] = deque()
+        self._realtime_mic_preroll_bytes: int = 0
         self._realtime_tool_call_handler: Callable[[RealtimeToolCall], Any] | None = None
         self._realtime_device_handoff: bool = False
         self._realtime_playback_sink_name: str = ""
@@ -2877,6 +2884,33 @@ class PreviewRuntime:
 
     # ==================== Mode 3 Host-Side Realtime Session Loop ====================
 
+    def _clear_realtime_mic_preroll_locked(self) -> None:
+        self._realtime_mic_arming = False
+        self._realtime_mic_preroll.clear()
+        self._realtime_mic_preroll_bytes = 0
+
+    def _append_realtime_mic_preroll_locked(
+        self,
+        data: bytes,
+        *,
+        sample_rate_hz: int,
+        channels: int,
+        codec: str,
+        is_wav: bool,
+    ) -> None:
+        # Keep the newest ~4s. A long handshake must not grow without bound,
+        # and the tail is the speech closest to the socket opening.
+        self._realtime_mic_preroll.append(
+            (bytes(data), int(sample_rate_hz), int(channels), codec, bool(is_wav))
+        )
+        self._realtime_mic_preroll_bytes += len(data)
+        while (
+            self._realtime_mic_preroll
+            and self._realtime_mic_preroll_bytes > _REALTIME_MIC_PREROLL_MAX_BYTES
+        ):
+            old = self._realtime_mic_preroll.popleft()
+            self._realtime_mic_preroll_bytes -= len(old[0])
+
     def _stop_realtime_host_session_quiet(self) -> None:
         with self._lock:
             session = self._realtime_session
@@ -2884,6 +2918,7 @@ class PreviewRuntime:
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
+            self._clear_realtime_mic_preroll_locked()
         if session is not None and loop is not None and not loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(session.stop(), loop).result(timeout=5.0)
@@ -3092,6 +3127,7 @@ class PreviewRuntime:
                 else bool(close_on_idle_timeout)
             ),
             mute_input_until_mic=bool(device_handoff),
+            defer_idle_until_user_audio=bool(device_handoff),
             early_feedback=cfg.early_feedback,
         )
 
@@ -3106,9 +3142,15 @@ class PreviewRuntime:
             tts_config=cfg.tts,
         )
 
+        with self._lock:
+            self._realtime_mic_preroll.clear()
+            self._realtime_mic_preroll_bytes = 0
+            self._realtime_mic_arming = True
         try:
             self._run_on_ws_loop(session.start(), timeout=20.0)
         except Exception:
+            with self._lock:
+                self._clear_realtime_mic_preroll_locked()
             try:
                 self._run_on_ws_loop(session.stop(), timeout=5.0)
             except Exception:
@@ -3119,6 +3161,12 @@ class PreviewRuntime:
             self._realtime_session = session
             self._realtime_device_handoff = bool(device_handoff)
             self._realtime_playback_sink_name = sink_name
+            pending_mic = list(self._realtime_mic_preroll)
+            self._realtime_mic_preroll.clear()
+            self._realtime_mic_preroll_bytes = 0
+
+        if pending_mic:
+            self._send_realtime_mic_pieces(session, pending_mic)
 
         self._log(
             "INFO",
@@ -3133,12 +3181,45 @@ class PreviewRuntime:
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
+            self._clear_realtime_mic_preroll_locked()
 
         if session is not None:
             provider = session.provider_name
             self._run_on_ws_loop(session.stop(), timeout=10.0)
             self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已停止（provider={provider}）")
         return self.realtime_host_status()
+
+    def _send_realtime_mic_pieces(
+        self,
+        session: RealtimeHostSession,
+        pieces: list[tuple[bytes, int, int, str, bool]],
+    ) -> tuple[int, int]:
+        if not pieces:
+            return 0, 0
+
+        async def _send() -> tuple[int, int]:
+            total_frames = 0
+            total_bytes = 0
+            for raw, rate, chs, cod, wav in pieces:
+                if not raw:
+                    continue
+                if wav or raw[:4] == b"RIFF":
+                    chunks = pcm_chunks_from_wav_bytes(raw)
+                else:
+                    chunks = [
+                        RealtimeAudioChunk(
+                            data=raw,
+                            sample_rate_hz=int(rate or 16000),
+                            channels=max(1, int(chs or 1)),
+                            codec=cod or "pcm16",
+                        )
+                    ]
+                for ch in chunks:
+                    total_frames += await session.push_mic_audio(ch)
+                    total_bytes += len(ch.data)
+            return total_frames, total_bytes
+
+        return self._run_on_ws_loop(_send(), timeout=15.0)
 
     def push_realtime_mic_audio(
         self,
@@ -3149,40 +3230,56 @@ class PreviewRuntime:
         codec: str = "pcm16",
         is_wav: bool = False,
     ) -> dict[str, Any]:
-        """Feed microphone PCM16/WAV audio bytes into the active Mode 3 realtime host session."""
+        """Feed microphone PCM16/WAV audio bytes into the active Mode 3 realtime host session.
+
+        While ``start_realtime_host_session`` is still opening the provider socket,
+        chunks are kept (newest 4s) and flushed on the first push after the session
+        is running. The device uplink is armed before that call returns.
+        """
+        if not data:
+            raise ValueError("音频数据不能为空。")
         with self._lock:
             if self.config.conversation.mode != ConversationMode.REALTIME_VOICE.value:
                 raise ConfigError("仅在 conversation.mode='realtime_voice' 模式下接受实时麦克风上行。")
             session = self._realtime_session
-        if session is None or not session.is_running:
-            raise ValueError("实时语音会话未启动，请先调用 start_realtime_host_session。")
-        if not data:
-            raise ValueError("音频数据不能为空。")
-
-        async def _send() -> tuple[int, int]:
-            if is_wav or data[:4] == b"RIFF":
-                chunks = pcm_chunks_from_wav_bytes(data)
+            arming = self._realtime_mic_arming
+            if session is None or not session.is_running:
+                if not arming:
+                    raise ValueError("实时语音会话未启动，请先调用 start_realtime_host_session。")
+                self._append_realtime_mic_preroll_locked(
+                    data,
+                    sample_rate_hz=sample_rate_hz,
+                    channels=channels,
+                    codec=codec or "pcm16",
+                    is_wav=is_wav or data[:4] == b"RIFF",
+                )
+                buffered = True
+                pending: list[tuple[bytes, int, int, str, bool]] = []
             else:
-                chunks = [
-                    RealtimeAudioChunk(
-                        data=data,
-                        sample_rate_hz=int(sample_rate_hz or 16000),
-                        channels=max(1, int(channels or 1)),
-                        codec=codec or "pcm16",
-                    )
-                ]
-            total_frames = 0
-            total_bytes = 0
-            for ch in chunks:
-                total_frames += await session.push_mic_audio(ch)
-                total_bytes += len(ch.data)
-            return total_frames, total_bytes
+                buffered = False
+                pending = list(self._realtime_mic_preroll)
+                self._realtime_mic_preroll.clear()
+                self._realtime_mic_preroll_bytes = 0
+        if buffered:
+            return {
+                "ok": True,
+                "frames_sent": 0,
+                "bytes_sent": 0,
+                "buffered": True,
+                "session": self.realtime_host_status(),
+            }
 
-        frames_sent, bytes_sent = self._run_on_ws_loop(_send(), timeout=15.0)
+        pieces = list(pending)
+        pieces.append(
+            (data, int(sample_rate_hz or 16000), max(1, int(channels or 1)), codec or "pcm16", bool(is_wav))
+        )
+        assert session is not None
+        frames_sent, bytes_sent = self._send_realtime_mic_pieces(session, pieces)
         return {
             "ok": True,
             "frames_sent": frames_sent,
             "bytes_sent": bytes_sent,
+            "buffered": False,
             "session": self.realtime_host_status(),
         }
 

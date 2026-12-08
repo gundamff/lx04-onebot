@@ -99,6 +99,11 @@ public final class WakeSpeechHelper {
     private static AudioRecord levelMeterRecord = null;
     private static volatile boolean realtimeMicActive = false;
     private static volatile int realtimeMicSeq = 0;
+    private static volatile String realtimeMicEndpoint = null;
+    /** Highest epoch successfully armed. Stale STOP intents older than this are ignored. */
+    private static volatile int realtimeMicArmedEpoch = 0;
+    /** Highest epoch explicitly disarmed. A later START with this epoch must not reopen the mic. */
+    private static volatile int realtimeMicStoppedEpoch = 0;
     private static Thread realtimeMicThread = null;
     private static AudioRecord realtimeMicRecord = null;
     private static volatile int sessionSeq = 0;
@@ -170,17 +175,43 @@ public final class WakeSpeechHelper {
     }
 
     /**
-     * Start continuous 16 kHz mono PCM16 AudioRecord capture and POST chunks to the host
-     * Mode 3 endpoint (/api/realtime/mic?rate=16000&channels=1&codec=pcm16) until stopped
-     * or the host reports the realtime session ended (HTTP 400).
+     * Start continuous 16 kHz mono PCM16 capture and POST chunks to
+     * /api/realtime/mic. The worker thread is created once and lives in this
+     * process; arming it does not wait for the main looper. Official XiaoAI
+     * defers {@code startForegroundService} until ASR ends, which is why the
+     * bridge also arms through the speaker HTTP server.
+     *
+     * HTTP 400 means the host session is not accepting audio yet (or is between
+     * epochs). The recorder stays open and retries. Only {@link #stopRealtimeMicUplink(int)}
+     * releases the mic.
      */
-    public static boolean startRealtimeMicUplink(
-            final Context context,
-            final String serviceUrl
-    ) {
-        // Outside the class lock so a blocked capture thread cannot hide this line.
-        Log.i(TAG, "realtime_mic accept");
-        if (!hasRecordAudioPermission(context)) {
+    public static void ensureRealtimeMicWorker() {
+        synchronized (WakeSpeechHelper.class) {
+            if (realtimeMicThread != null && realtimeMicThread.isAlive()) {
+                return;
+            }
+            final int seq = ++realtimeMicSeq;
+            Thread worker = new Thread(() -> runRealtimeMicLoop(seq), "lx04-realtime-mic");
+            worker.setDaemon(true);
+            realtimeMicThread = worker;
+            worker.start();
+            Log.i(TAG, "realtime_mic worker ready seq=" + seq);
+        }
+    }
+
+    public static boolean startRealtimeMicUplink(Context context, String serviceUrl) {
+        return armRealtimeMicUplink(context, serviceUrl, 0);
+    }
+
+    public static boolean startRealtimeMicUplink(Context context, String serviceUrl, int epoch) {
+        return armRealtimeMicUplink(context, serviceUrl, epoch);
+    }
+
+    public static boolean armRealtimeMicUplink(Context context, String serviceUrl, int epoch) {
+        // Logged on the caller thread (HTTP worker or main). A blocked AudioRecord.open
+        // stays on the capture thread, so this line is the delivery timestamp.
+        Log.i(TAG, "realtime_mic accept epoch=" + epoch);
+        if (context != null && !hasRecordAudioPermission(context)) {
             Log.i(TAG, "realtime_mic abort RECORD_AUDIO permission missing");
             return false;
         }
@@ -190,155 +221,201 @@ public final class WakeSpeechHelper {
             return false;
         }
         final String endpoint = origin + "/api/realtime/mic?rate=" + SAMPLE_RATE + "&channels=1&codec=pcm16";
-        final int myMicSeq;
-        final AudioRecord previousRecord;
+        ensureRealtimeMicWorker();
         synchronized (WakeSpeechHelper.class) {
-            previousRecord = realtimeMicRecord;
-            realtimeMicRecord = null;
-            Thread previousThread = realtimeMicThread;
-            realtimeMicThread = null;
-            realtimeMicActive = false;
-            if (previousThread != null) {
-                try { previousThread.interrupt(); } catch (Throwable ignored) {}
+            int ep = epoch;
+            if (ep <= 0) {
+                if (realtimeMicActive && realtimeMicArmedEpoch > 0) {
+                    ep = realtimeMicArmedEpoch;
+                } else if (realtimeMicStoppedEpoch > 0) {
+                    Log.i(TAG, "realtime_mic ignore arm without epoch stopped=" + realtimeMicStoppedEpoch);
+                    return false;
+                } else {
+                    ep = 1;
+                }
             }
-            myMicSeq = ++realtimeMicSeq;
+            if (ep <= realtimeMicStoppedEpoch) {
+                Log.i(TAG, "realtime_mic ignore stale arm epoch=" + ep
+                        + " stopped=" + realtimeMicStoppedEpoch);
+                return false;
+            }
+            realtimeMicArmedEpoch = ep;
+            realtimeMicEndpoint = endpoint;
             realtimeMicActive = true;
-            Thread worker = new Thread(
-                    () -> runRealtimeMicLoop(myMicSeq, endpoint, previousRecord),
-                    "lx04-realtime-mic-" + myMicSeq
-            );
-            worker.setDaemon(true);
-            realtimeMicThread = worker;
-            worker.start();
+            WakeSpeechHelper.class.notifyAll();
         }
         return true;
     }
 
     /**
-     * Previous {@code AudioRecord.stop()} can block until XiaoAI releases the mic.
-     * Doing that on this worker leaves the main looper free to play STREAM_ALARM TTS.
-     * The bridge has already asked XiaoAI to drop the recognizer. This loop keeps
-     * opening until that happens or the uplink is stopped. It does not report the
-     * mic as live before {@code AudioRecord} is recording; the host unmutes on PCM.
+     * Capture thread: opens AudioRecord off the main looper and keeps it across
+     * host 400s. Parks (releases the mic) only when disarmed, so the next wake
+     * word can use XiaoAI again. A second wake re-arms the same recorder.
      */
-    private static void runRealtimeMicLoop(
-            final int myMicSeq,
-            final String endpoint,
-            final AudioRecord previousRecord
-    ) {
-        Log.i(TAG, "realtime_mic start seq=" + myMicSeq + " endpoint=" + endpoint);
-        if (previousRecord != null) {
-            releaseAudioRecord(previousRecord);
-        }
-        synchronized (WakeSpeechHelper.class) {
-            stopRecognizerLocked();
-        }
-        stopLevelMeterOnly();
-        Log.i(TAG, "realtime_mic local capture released seq=" + myMicSeq);
+    private static void runRealtimeMicLoop(final int myMicSeq) {
+        Log.i(TAG, "realtime_mic worker loop seq=" + myMicSeq);
         AudioRecord rec = null;
+        boolean capturePrepared = false;
+        int consecutiveErrors = 0;
+        int notReadyLogs = 0;
         try {
-            rec = openAudioRecordWithRetryInternal(
-                    () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
-                    "realtimeMic=" + myMicSeq,
-                    REALTIME_MIC_OPEN_ATTEMPTS,
-                    REALTIME_MIC_RETRY_SLEEP_MS
-            );
-                if (rec == null) {
-                    Log.e(TAG, "realtime_mic AudioRecord unavailable seq=" + myMicSeq);
-                    return;
-                }
-                synchronized (WakeSpeechHelper.class) {
-                    if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
-                        return;
+            while (myMicSeq == realtimeMicSeq) {
+                final String endpoint = realtimeMicEndpoint;
+                final boolean armed = realtimeMicActive && endpoint != null && !endpoint.isEmpty();
+                if (!armed) {
+                    if (rec != null) {
+                        parkRecorder(rec);
+                        rec = null;
+                        capturePrepared = false;
+                        Log.i(TAG, "realtime_mic parked seq=" + myMicSeq);
                     }
-                    realtimeMicRecord = rec;
+                    synchronized (WakeSpeechHelper.class) {
+                        if (myMicSeq != realtimeMicSeq) {
+                            return;
+                        }
+                        if (realtimeMicActive && realtimeMicEndpoint != null) {
+                            continue;
+                        }
+                        try {
+                            WakeSpeechHelper.class.wait(400L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    continue;
                 }
-                final int captureRate = rec.getSampleRate() > 0 ? rec.getSampleRate() : SAMPLE_RATE;
-                final int frameSamples = Math.max(320, captureRate / 10); // ~100ms chunks -> host frames to 20ms
-                short[] frame = new short[frameSamples];
-                int consecutiveErrors = 0;
-                while (realtimeMicActive && myMicSeq == realtimeMicSeq) {
-                    int n = rec.read(frame, 0, frame.length);
-                    if (n <= 0) {
-                        SystemClock.sleep(20L);
+                if (!capturePrepared) {
+                    Log.i(TAG, "realtime_mic start seq=" + myMicSeq + " endpoint=" + endpoint);
+                    synchronized (WakeSpeechHelper.class) {
+                        stopRecognizerLocked();
+                    }
+                    stopLevelMeterOnly();
+                    Log.i(TAG, "realtime_mic local capture released seq=" + myMicSeq);
+                    capturePrepared = true;
+                }
+                if (rec == null) {
+                    rec = openAudioRecordWithRetryInternal(
+                            () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
+                            "realtimeMic=" + myMicSeq,
+                            REALTIME_MIC_OPEN_ATTEMPTS,
+                            REALTIME_MIC_RETRY_SLEEP_MS
+                    );
+                    if (rec == null) {
+                        if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
+                            capturePrepared = false;
+                            continue;
+                        }
+                        Log.e(TAG, "realtime_mic AudioRecord unavailable seq=" + myMicSeq);
+                        SystemClock.sleep(REALTIME_MIC_RETRY_SLEEP_MS);
                         continue;
                     }
-                    byte[] pcmBytes = new byte[n * 2];
-                    for (int i = 0; i < n; i++) {
-                        short s = frame[i];
-                        pcmBytes[i * 2] = (byte) (s & 0xFF);
-                        pcmBytes[i * 2 + 1] = (byte) ((s >> 8) & 0xFF);
-                    }
-                    if (captureRate != SAMPLE_RATE) {
-                        pcmBytes = resamplePcm16Mono(pcmBytes, captureRate, SAMPLE_RATE);
-                    }
-                    int code = postRealtimeMicPcm(endpoint, pcmBytes);
-                    if (code >= 200 && code < 300) {
-                        consecutiveErrors = 0;
-                    } else if (code == 400) {
-                        Log.i(TAG, "realtime_mic stopped by host code=400 seq=" + myMicSeq);
-                        break;
-                    } else {
-                        consecutiveErrors++;
-                        if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {
-                            Log.w(TAG, "realtime_mic post failed code=" + code
-                                    + " streak=" + consecutiveErrors + " seq=" + myMicSeq);
+                    synchronized (WakeSpeechHelper.class) {
+                        if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
+                            AudioRecord drop = rec;
+                            rec = null;
+                            parkRecorder(drop);
+                            capturePrepared = false;
+                            continue;
                         }
-                        if (consecutiveErrors >= 15) {
-                            Log.w(TAG, "realtime_mic giving up after " + consecutiveErrors + " errors seq=" + myMicSeq);
-                            break;
-                        }
-                        SystemClock.sleep(80L);
+                        realtimeMicRecord = rec;
                     }
                 }
-            } catch (Throwable t) {
-                Log.e(TAG, "realtime_mic loop failed seq=" + myMicSeq, t);
-            } finally {
-                synchronized (WakeSpeechHelper.class) {
-                    if (myMicSeq == realtimeMicSeq) {
-                        realtimeMicActive = false;
-                    }
-                    if (realtimeMicRecord == rec) {
-                        realtimeMicRecord = null;
-                    }
+                int n;
+                short[] frame;
+                int captureRate;
+                try {
+                    captureRate = rec.getSampleRate() > 0 ? rec.getSampleRate() : SAMPLE_RATE;
+                    int frameSamples = Math.max(320, captureRate / 10);
+                    frame = new short[frameSamples];
+                    n = rec.read(frame, 0, frame.length);
+                } catch (Throwable readErr) {
+                    Log.w(TAG, "realtime_mic read failed seq=" + myMicSeq + " " + readErr);
+                    parkRecorder(rec);
+                    rec = null;
+                    SystemClock.sleep(REALTIME_MIC_RETRY_SLEEP_MS);
+                    continue;
                 }
-                if (rec != null) {
-                    try {
-                        if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-                            rec.stop();
-                        }
-                    } catch (Throwable ignored) {}
-                    try {
-                        rec.release();
-                    } catch (Throwable ignored) {}
+                if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
+                    continue;
                 }
-                Log.i(TAG, "realtime_mic stopped seq=" + myMicSeq);
+                if (n <= 0) {
+                    SystemClock.sleep(20L);
+                    continue;
+                }
+                byte[] pcmBytes = new byte[n * 2];
+                for (int i = 0; i < n; i++) {
+                    short s = frame[i];
+                    pcmBytes[i * 2] = (byte) (s & 0xFF);
+                    pcmBytes[i * 2 + 1] = (byte) ((s >> 8) & 0xFF);
+                }
+                if (captureRate != SAMPLE_RATE) {
+                    pcmBytes = resamplePcm16Mono(pcmBytes, captureRate, SAMPLE_RATE);
+                }
+                final String postEndpoint = realtimeMicEndpoint != null ? realtimeMicEndpoint : endpoint;
+                int code = postRealtimeMicPcm(postEndpoint, pcmBytes);
+                if (code >= 200 && code < 300) {
+                    consecutiveErrors = 0;
+                    notReadyLogs = 0;
+                } else if (code == 400) {
+                    // Session not up yet, or the host is between wake epochs. Keep recording.
+                    notReadyLogs++;
+                    if (notReadyLogs == 1 || notReadyLogs % 20 == 0) {
+                        Log.i(TAG, "realtime_mic host not ready code=400 seq=" + myMicSeq);
+                    }
+                    SystemClock.sleep(40L);
+                } else {
+                    consecutiveErrors++;
+                    if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {
+                        Log.w(TAG, "realtime_mic post failed code=" + code
+                                + " streak=" + consecutiveErrors + " seq=" + myMicSeq);
+                    }
+                    SystemClock.sleep(80L);
+                }
             }
+        } catch (Throwable t) {
+            Log.e(TAG, "realtime_mic loop failed seq=" + myMicSeq, t);
+        } finally {
+            if (rec != null) {
+                parkRecorder(rec);
+            }
+            Log.i(TAG, "realtime_mic stopped seq=" + myMicSeq);
+        }
+    }
+
+    private static void parkRecorder(AudioRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        synchronized (WakeSpeechHelper.class) {
+            if (realtimeMicRecord == rec) {
+                realtimeMicRecord = null;
+            }
+        }
+        releaseAudioRecord(rec);
     }
 
     public static void stopRealtimeMicUplink() {
-        final AudioRecord rec;
-        final Thread worker;
-        final boolean wasActive;
+        stopRealtimeMicUplink(0);
+    }
+
+    public static void stopRealtimeMicUplink(int epoch) {
         synchronized (WakeSpeechHelper.class) {
-            wasActive = realtimeMicActive || realtimeMicRecord != null || realtimeMicThread != null;
+            int ep = epoch > 0 ? epoch : realtimeMicArmedEpoch;
+            if (realtimeMicActive && ep > 0 && ep < realtimeMicArmedEpoch) {
+                Log.i(TAG, "realtime_mic ignore stale stop epoch=" + ep
+                        + " armed=" + realtimeMicArmedEpoch);
+                return;
+            }
+            boolean wasActive = realtimeMicActive || realtimeMicEndpoint != null;
             realtimeMicActive = false;
-            realtimeMicSeq++;
-            rec = realtimeMicRecord;
-            realtimeMicRecord = null;
-            worker = realtimeMicThread;
-            realtimeMicThread = null;
-        }
-        if (worker != null) {
-            try { worker.interrupt(); } catch (Throwable ignored) {}
-        }
-        if (rec != null) {
-            Thread releaser = new Thread(() -> releaseAudioRecord(rec), "lx04-realtime-mic-release");
-            releaser.setDaemon(true);
-            releaser.start();
-        }
-        if (wasActive) {
-            Log.i(TAG, "realtime_mic stop requested");
+            realtimeMicEndpoint = null;
+            if (ep > realtimeMicStoppedEpoch) {
+                realtimeMicStoppedEpoch = ep;
+            }
+            WakeSpeechHelper.class.notifyAll();
+            if (wasActive) {
+                Log.i(TAG, "realtime_mic stop requested epoch=" + ep);
+            }
         }
     }
 

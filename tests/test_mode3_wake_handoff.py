@@ -7,9 +7,11 @@ No real LX04 hardware and no live cloud API keys are used:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -24,6 +26,7 @@ import pytest
 
 from lx04_onebot.config import load_config
 from lx04_onebot.phonebox import DEFAULT_ORB_PAGE_ID
+from lx04_onebot.realtime.local_loopback import LocalLoopbackRealtimeBackend
 from lx04_onebot.realtime import (
     ACTION_PLAY_TTS,
     ACTION_STOP_TTS,
@@ -256,20 +259,26 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         )
 
         assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
-        # Dismiss before KEYCODE_BACK and again immediately after, so BACK cannot leave our orb behind.
-        assert len(dismiss_calls) >= 2
         assert device_wake_bridge.is_realtime_session_active() is True
         assert device_wake_bridge._no_asr_timer is None  # Path B 16s no-ASR timer must NOT run in Mode 3
+        # Mic arm must be on the wire before KEYCODE_BACK. The service intent used to be
+        # sent only after that slow adb sequence, then sat on the main looper until ASR ended.
+        arm_at = next(i for i, cmd in enumerate(bridge_adb_calls) if cmd.startswith("forward "))
         mic_at = next(
             i for i, cmd in enumerate(bridge_adb_calls) if device_wake_bridge.ACTION_START_REALTIME_MIC in cmd
         )
         before_mic = bridge_adb_calls[:mic_at]
         assert any("RECORD_AUDIO ignore" in cmd for cmd in before_mic)
+        assert "mic_epoch" in bridge_adb_calls[mic_at]
+        assert not any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in cmd for cmd in before_mic)
         # KEYCODE_BACK runs in a background release thread and must NOT gate the mic Intent.
         _wait_until(
-            lambda: any("KEYCODE_BACK" in cmd for cmd in bridge_adb_calls),
+            lambda: len(dismiss_calls) >= 2 and any("KEYCODE_BACK" in cmd for cmd in bridge_adb_calls),
             timeout=2.0,
         )
+        back_at = next(i for i, cmd in enumerate(bridge_adb_calls) if "KEYCODE_BACK" in cmd)
+        assert arm_at < back_at
+        assert mic_at < back_at
         assert pb_gotos[-1] == DEFAULT_ORB_PAGE_ID
         # Listening "正在听" is forced at handoff (not idle/standby).
         _, orb_listen = _http_json(f"{base}/api/orb")
@@ -284,6 +293,8 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert status["device_handoff"] is True
         assert status["playback_sink"] == "speaker_alarm"
         assert status["provider"] == "local_loopback"
+        assert status.get("idle_waiting_for_user_audio") is True
+        assert status.get("user_speech_seen") is False
 
         _wait_until(lambda: _http_json(f"{base}/api/orb")[1]["orb_state"] == "listening")
 
@@ -737,8 +748,15 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         ) is True
         assert device_wake_bridge.is_realtime_session_active() is True
         assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
+        assert not any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in c for c in adb_cmds)
+        _wait_until(lambda: _http_json(f"{base}/api/realtime/session/status")[1].get("ready") is True)
+        time.sleep(0.35)
+        assert device_wake_bridge.is_realtime_session_active() is True
+        _, st_empty = _http_json(f"{base}/api/realtime/session/status")
+        assert st_empty["running"] is True
+        assert st_empty.get("idle_waiting_for_user_audio") is True
 
-        # Restart host session with a short idle timeout (simulating idle expiry with close_on_idle_timeout=True)
+        # Speech replaces the long no-input guard with the short idle clock.
         code_re, _ = _http_json(
             f"{base}/api/realtime/session/start",
             {
@@ -749,8 +767,21 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
             },
         )
         assert code_re == 200
-
-        _wait_until(lambda: len(standby_calls) == 2, timeout=3.0)
+        if device_wake_bridge.is_realtime_session_active():
+            _wait_until(
+                lambda: _http_json(f"{base}/api/realtime/session/status")[1].get("ready") is True,
+                timeout=3.0,
+            )
+            pcm = struct.pack("<320h", *([8000] * 320))
+            mic_req = urllib.request.Request(
+                f"{base}/api/realtime/mic?rate=16000&channels=1&codec=pcm16",
+                data=pcm,
+                method="POST",
+            )
+            with urllib.request.urlopen(mic_req, timeout=3) as mic_resp:
+                assert mic_resp.status == 200
+            _wait_until(lambda: len(standby_calls) == 2, timeout=3.0)
+        assert len(standby_calls) == 2
         assert device_wake_bridge.is_realtime_session_active() is False
         assert pb_gotos[-1] == "home"
         assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
@@ -760,6 +791,129 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         server.server_close()
         t.join(timeout=3)
         runtime.close()
+
+
+def test_realtime_official_mute_does_not_master_mute_alarm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """STREAM_ALARM is silent under master_mute. Realtime turns suppress with appops only."""
+    _reset_bridge()
+    guard = _StubMuteGuard()
+    adb_cmds: list[str] = []
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-MUTE")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: guard)
+    device_wake_bridge._realtime_session_active = True
+    try:
+        assert device_wake_bridge._engage_official_mute("post_wake_ack", use_adb=True) is True
+        assert not any(ev.startswith("acquire_fast") for ev in guard.events)
+        assert any(ev.startswith("ensure_unmuted:realtime_post_wake_ack") for ev in guard.events)
+        assert any("PLAY_AUDIO ignore" in cmd for cmd in adb_cmds)
+        assert not any("ACTION_AUDIO_MUTE" in cmd for cmd in adb_cmds)
+    finally:
+        _reset_bridge()
+
+
+def test_orb_idle_without_user_audio_does_not_hang_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reset_bridge()
+    finished: list[str] = []
+    monkeypatch.setattr(
+        device_wake_bridge,
+        "_finish_realtime_handoff_to_standby",
+        lambda **kwargs: finished.append(str(kwargs.get("reason"))) or True,
+    )
+
+    def _status(path: str, payload: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+        if path.endswith("/session/stop"):
+            return {"ok": True}
+        return {
+            "running": True,
+            "ready": True,
+            "orb_state": "idle",
+            "user_text": "",
+            "user_speech_seen": False,
+            "audio_bytes_played": 0,
+            "turns_completed": 0,
+            "mic_frames_sent": 40,
+        }
+
+    monkeypatch.setattr(device_wake_bridge, "api_json", _status)
+    device_wake_bridge._realtime_session_active = True
+    device_wake_bridge._realtime_session_epoch = 3
+    device_wake_bridge._realtime_session_started_at = time.monotonic()
+    device_wake_bridge._realtime_session_seen_non_idle = True
+    try:
+        assert device_wake_bridge.poll_realtime_session_status(use_adb=False) == "running"
+        assert finished == []
+        assert device_wake_bridge.is_realtime_session_active() is True
+
+        def _spoken(path: str, payload: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+            data = _status(path, payload)
+            data["user_speech_seen"] = True
+            return data
+
+        monkeypatch.setattr(device_wake_bridge, "api_json", _spoken)
+        assert device_wake_bridge.poll_realtime_session_status(use_adb=False) == "standby_idle"
+        assert finished == ["orb_idle"]
+    finally:
+        _reset_bridge()
+
+
+def test_pcm_posted_while_session_is_opening_is_flushed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Device mic is armed before session.start returns. Those frames must reach the model."""
+    runtime = _make_runtime(tmp_path)
+    started = threading.Event()
+    orig_open = LocalLoopbackRealtimeBackend.open_session
+
+    async def _slow_open(self: LocalLoopbackRealtimeBackend) -> None:
+        started.set()
+        await asyncio.sleep(0.35)
+        await orig_open(self)
+
+    monkeypatch.setattr(LocalLoopbackRealtimeBackend, "open_session", _slow_open)
+    pcm = struct.pack("<320h", *([8000] * 320))
+    holder: dict[str, Any] = {}
+
+    def _start() -> None:
+        try:
+            holder["status"] = runtime.start_realtime_host_session(device_handoff=True)
+        except Exception as exc:
+            holder["error"] = exc
+
+    thread = threading.Thread(target=_start)
+    thread.start()
+    assert started.wait(3.0)
+    buffered = runtime.push_realtime_mic_audio(pcm, sample_rate_hz=16000)
+    assert buffered.get("buffered") is True
+    assert buffered["frames_sent"] == 0
+    thread.join(5.0)
+    assert "error" not in holder
+    status = runtime.realtime_host_status()
+    assert status["running"] is True
+    assert status["mic_bytes_sent"] >= len(pcm)
+    assert status["user_speech_seen"] is True
+    runtime.close()
+
+
+def test_stale_mic_stop_does_not_drop_the_newer_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reset_bridge()
+    cmds: list[str] = []
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-EPOCH")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: cmds.append(" ".join(args)) or _cp())
+    device_wake_bridge._realtime_mic_epoch = 2
+    uplink = device_wake_bridge.KioskServiceRealtimeMicUplink()
+    uplink._active = True
+    device_wake_bridge._realtime_mic_uplink = uplink
+    try:
+        device_wake_bridge._stop_realtime_mic_uplink(use_adb=True, epoch=1)
+        assert device_wake_bridge._realtime_mic_uplink is uplink
+        assert uplink.active is True
+        assert not any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in cmd for cmd in cmds)
+
+        device_wake_bridge._stop_realtime_mic_uplink(use_adb=True, epoch=2)
+        assert any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in cmd for cmd in cmds)
+        assert any("mic_epoch 2" in cmd for cmd in cmds)
+        assert device_wake_bridge._realtime_mic_uplink is None
+    finally:
+        _reset_bridge()
 
 
 def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
@@ -773,12 +927,17 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert 'ACTION_START_REALTIME_MIC' in keepalive_src
     assert 'ACTION_STOP_REALTIME_MIC' in keepalive_src
     assert "WakeSpeechHelper.stopPlaybackOnly(this);" in keepalive_src
-    assert "WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);" in keepalive_src
-    assert "WakeSpeechHelper.stopRealtimeMicUplink();" in keepalive_src
+    assert "WakeSpeechHelper.startRealtimeMicUplink(this, startUrl, epoch);" in keepalive_src
+    assert "WakeSpeechHelper.stopRealtimeMicUplink(epoch);" in keepalive_src
+    assert "ensureRealtimeMicWorker" in keepalive_src
 
     assert "stopPlaybackOnly(Context ctx)" in helper_src
     assert "startRealtimeMicUplink(" in helper_src
+    assert "armRealtimeMicUplink(" in helper_src
     assert "stopRealtimeMicUplink()" in helper_src
+    assert "ignore stale stop" in helper_src
+    assert "host not ready code=400" in helper_src
+    assert "stopped by host code=400" not in helper_src
     assert "/api/realtime/mic?rate=" in helper_src
     assert "realtime_mic local capture released" in helper_src
     assert "realtime_mic waiting for mic" in helper_src
@@ -790,3 +949,8 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "official ASR final -> realtime user text" not in bridge_src
     assert "/api/realtime/session/user_text" not in bridge_src
     assert "continuous mic is the realtime uplink" in bridge_src
+    http_src = (APK_JAVA_DIR / "SpeakerHttpServer.java").read_text(encoding="utf-8")
+    contract_src = (APK_JAVA_DIR / "SpeakerApiContract.java").read_text(encoding="utf-8")
+    assert "/v1/realtime-mic/start" in contract_src
+    assert "ROUTE_REALTIME_MIC_START" in http_src
+    assert "mic_epoch" in http_src

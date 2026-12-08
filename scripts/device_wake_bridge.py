@@ -129,6 +129,13 @@ REALTIME_STATUS_POLL_INTERVAL_SECONDS = float(
 REALTIME_START_READY_GRACE_SECONDS = float(
     os.environ.get("LX04_REALTIME_START_GRACE_SEC", "2.5")
 )
+# No user audio yet: do not hang up just because the orb flickered to idle.
+REALTIME_EMPTY_HANGUP_SECONDS = float(
+    os.environ.get("LX04_REALTIME_EMPTY_HANGUP_SEC", "180")
+)
+# Speaker APK HTTP (in-process). adb forward avoids the main-looper service queue.
+DEVICE_MIC_HTTP_PORT = 8876
+DEVICE_MIC_FORWARD_LOCAL_PORT = int(os.environ.get("LX04_DEVICE_MIC_FORWARD_PORT", "18876"))
 
 
 def normalize_asr_mode(raw: str | None) -> str:
@@ -721,7 +728,10 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _runtime_conversation_mode, _runtime_realtime_handoff, _official_record_audio_suppressed
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
-    global _realtime_downlink_unmuted
+    global _device_mic_forward_ready, _realtime_mic_epoch, _realtime_downlink_unmuted
+    _device_mic_forward_ready = False
+    _realtime_mic_epoch = 0
+    _realtime_downlink_unmuted = False
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
     with _lock:
@@ -1303,6 +1313,25 @@ def _cancel_no_asr_timer() -> None:
             _no_asr_timer = None
 
 
+def _ensure_realtime_downlink_unmuted(reason: str = "realtime_downlink") -> None:
+    """Clear master_mute once per handoff so STREAM_ALARM is audible.
+
+    LX04 master_mute silences ALARM. Re-asserting it after the reply starts
+    makes the model sound silent even when PCM reached the host.
+    """
+    global _realtime_downlink_unmuted
+    with _lock:
+        if _realtime_downlink_unmuted:
+            return
+        _realtime_downlink_unmuted = True
+    try:
+        _ensure_mute_guard_unmuted(reason, settle_seconds=0)
+    except Exception as exc:
+        log(f"realtime downlink unmute failed ({reason}): {exc}")
+        with _lock:
+            _realtime_downlink_unmuted = False
+
+
 def _engage_official_mute(reason: str, *, use_adb: bool = True) -> bool:
     """Mute official XiaoAI playback via on-device LocalAudioGate + host acquire_fast."""
     if not use_adb:
@@ -1310,6 +1339,16 @@ def _engage_official_mute(reason: str, *, use_adb: bool = True) -> bool:
     if is_official_alarm_active():
         log(f"official alarm active -> skip official mute ({reason})")
         return False
+    if is_realtime_session_active():
+        # Appops holds micolauncher/PhoneBox. master_mute would also silence our ALARM reply.
+        _ignore_mico_play_audio(reason)
+        _suppress_phonebox_audio()
+        try:
+            _ensure_mute_guard_unmuted(f"realtime_{reason}", settle_seconds=0)
+        except Exception as exc:
+            log(f"realtime official suppress ({reason}) failed: {exc}")
+            return False
+        return True
     _device_local_mute(reason)
     _ignore_mico_play_audio(reason)
     try:
@@ -1692,8 +1731,8 @@ def _device_reachable_service_origin(api_base: str | None = None) -> str:
     return raw
 
 
-def _start_realtime_mic_via_service(*, service_origin: str = "") -> None:
-    """Start continuous 16 kHz PCM16 AudioRecord uplink inside KioskKeepAliveService."""
+def _start_realtime_mic_via_service(*, service_origin: str = "", epoch: int = 0) -> None:
+    """Backup start. The main looper may not run this until official ASR ends."""
     args: list[str] = [
         "shell",
         "am",
@@ -1702,13 +1741,16 @@ def _start_realtime_mic_via_service(*, service_origin: str = "") -> None:
         ACTION_START_REALTIME_MIC,
         "-n",
         "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+        "--ei",
+        "mic_epoch",
+        str(int(epoch)),
     ]
     if service_origin:
         args.extend(["--es", "start_url", service_origin])
     adb(*args)
 
 
-def _stop_realtime_mic_via_service() -> None:
+def _stop_realtime_mic_via_service(*, epoch: int = 0) -> None:
     """Stop continuous Mode 3 AudioRecord uplink inside KioskKeepAliveService."""
     try:
         adb(
@@ -1719,9 +1761,74 @@ def _stop_realtime_mic_via_service() -> None:
             ACTION_STOP_REALTIME_MIC,
             "-n",
             "io.github.gundamff.lx04onebot/.KioskKeepAliveService",
+            "--ei",
+            "mic_epoch",
+            str(int(epoch)),
         )
     except Exception as exc:
         log(f"stop_realtime_mic_via_service failed: {exc}")
+
+
+_device_mic_forward_ready = False
+_realtime_mic_epoch = 0
+_realtime_downlink_unmuted = False
+
+
+def _ensure_device_mic_http_forward() -> int:
+    """Point a local port at the speaker APK HTTP server (default :8876)."""
+    global _device_mic_forward_ready
+    local = int(DEVICE_MIC_FORWARD_LOCAL_PORT)
+    # Re-issue every arm. A stale forward survives adb reconnect and the first
+    # wake then posts into nothing while the backup intent waits on the looper.
+    adb("forward", f"tcp:{local}", f"tcp:{DEVICE_MIC_HTTP_PORT}")
+    _device_mic_forward_ready = True
+    return local
+
+
+def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = True) -> bool:
+    """Arm capture on the speaker HTTP thread.
+
+    ``am start-foreground-service`` only enqueues on the main looper. While XiaoAI
+    is in ASR that looper does not run, so the intent shows up in the same second
+    as the official final. The HTTP server is already inside the process.
+    """
+    if not use_adb:
+        return False
+    origin = (service_origin or "").rstrip("/")
+    if not origin:
+        return False
+    try:
+        port = _ensure_device_mic_http_forward()
+    except Exception as exc:
+        log(f"realtime mic http forward failed: {exc}")
+        return False
+    body = json.dumps({"start_url": origin, "mic_epoch": int(epoch)}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/realtime-mic/start",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=0.8) as resp:
+            ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+            log(f"realtime mic arm via speaker http ok={ok} epoch={epoch} origin={origin}")
+            return ok
+    except Exception as exc:
+        log(f"realtime mic arm via speaker http failed epoch={epoch}: {exc}")
+        return False
+
+
+def _realtime_turn_has_audio(st: dict[str, Any]) -> bool:
+    """True once the model side has user speech or a downlink, not mere silence frames."""
+    if str(st.get("user_text") or "").strip():
+        return True
+    if int(st.get("audio_bytes_played") or 0) > 0:
+        return True
+    if int(st.get("turns_completed") or 0) > 0:
+        return True
+    return bool(st.get("user_speech_seen"))
 
 
 class RealtimeMicUplink:
@@ -1738,7 +1845,7 @@ class RealtimeMicUplink:
         self._active = True
         return True
 
-    def stop(self, *, use_adb: bool = True) -> None:
+    def stop(self, *, use_adb: bool = True, epoch: int | None = None) -> None:
         self._active = False
 
 
@@ -1750,20 +1857,24 @@ class KioskServiceRealtimeMicUplink(RealtimeMicUplink):
         if use_adb:
             origin = _device_reachable_service_origin(api_base)
             try:
-                _start_realtime_mic_via_service(service_origin=origin)
-                log(f"realtime mic uplink started via KioskKeepAliveService (origin={origin or 'persisted'})")
+                _start_realtime_mic_via_service(service_origin=origin, epoch=_realtime_mic_epoch)
+                log(
+                    "realtime mic uplink started via KioskKeepAliveService "
+                    f"(origin={origin or 'persisted'} epoch={_realtime_mic_epoch})"
+                )
             except Exception as exc:
                 log(f"realtime mic uplink service start failed: {exc}")
                 self._active = False
                 return False
         return True
 
-    def stop(self, *, use_adb: bool = True) -> None:
+    def stop(self, *, use_adb: bool = True, epoch: int | None = None) -> None:
         was_active = self._active
         self._active = False
+        ep = int(_realtime_mic_epoch if epoch is None else epoch)
         if use_adb and was_active:
-            _stop_realtime_mic_via_service()
-            log("realtime mic uplink stop requested via KioskKeepAliveService")
+            _stop_realtime_mic_via_service(epoch=ep)
+            log(f"realtime mic uplink stop requested via KioskKeepAliveService epoch={ep}")
 
 
 class FrameStreamRealtimeMicUplink(RealtimeMicUplink):
@@ -1830,7 +1941,7 @@ class FrameStreamRealtimeMicUplink(RealtimeMicUplink):
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
 
-    def stop(self, *, use_adb: bool = True) -> None:
+    def stop(self, *, use_adb: bool = True, epoch: int | None = None) -> None:
         self._active = False
         self._stop_event.set()
         t = self._thread
@@ -1841,7 +1952,9 @@ class FrameStreamRealtimeMicUplink(RealtimeMicUplink):
 
 def _start_realtime_mic_uplink(*, api_base: str | None = None, use_adb: bool = True) -> Any:
     global _realtime_mic_uplink
-    _stop_realtime_mic_uplink(use_adb=use_adb)
+    # Never send STOP just to replace the bridge-side controller. A deferred STOP
+    # is processed before the next START and drops the mic mid-utterance.
+    _stop_realtime_mic_uplink(use_adb=False)
     with _lock:
         factory = _realtime_mic_uplink_factory
     uplink = factory() if callable(factory) else KioskServiceRealtimeMicUplink()
@@ -1854,14 +1967,26 @@ def _start_realtime_mic_uplink(*, api_base: str | None = None, use_adb: bool = T
     return uplink
 
 
-def _stop_realtime_mic_uplink(*, use_adb: bool = True) -> None:
+def _stop_realtime_mic_uplink(*, use_adb: bool = True, epoch: int | None = None) -> None:
+    """Stop the bridge mic controller.
+
+    ``epoch`` is the capture generation that decided to stop. A newer wake updates
+    ``_realtime_mic_epoch`` before its START; stopping with the old number would
+    otherwise read the new global and kill the mic that just armed.
+    """
     global _realtime_mic_uplink
     with _lock:
+        if epoch is not None and int(_realtime_mic_epoch) != int(epoch):
+            log(
+                f"realtime mic stop skipped; capture epoch is {_realtime_mic_epoch} not {epoch}"
+            )
+            return
         uplink = _realtime_mic_uplink
+        ep = int(_realtime_mic_epoch if epoch is None else epoch)
         _realtime_mic_uplink = None
     if uplink is not None:
         try:
-            uplink.stop(use_adb=use_adb)
+            uplink.stop(use_adb=use_adb, epoch=ep)
         except Exception as exc:
             log(f"realtime mic uplink stop error: {exc}")
 
@@ -1897,6 +2022,7 @@ def _finish_realtime_handoff_to_standby(
             return False
         if epoch is not None and epoch != _realtime_session_epoch:
             return False
+        owned_mic_epoch = _realtime_mic_epoch
         _realtime_session_active = False
         _realtime_session_epoch = -1
         _realtime_session_seen_non_idle = False
@@ -1905,7 +2031,12 @@ def _finish_realtime_handoff_to_standby(
         _realtime_monitor_stop = None
     if stop_ev is not None:
         stop_ev.set()
-    _stop_realtime_mic_uplink(use_adb=use_adb)
+    _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
+    with _lock:
+        superseded = _realtime_session_active or _realtime_mic_epoch != owned_mic_epoch
+    if superseded:
+        log(f"realtime session end ({reason}) superseded by mic epoch {_realtime_mic_epoch}")
+        return False
     if use_adb:
         _restore_official_record_audio(reason)
         _stop_tts_via_service()
@@ -1972,6 +2103,9 @@ def poll_realtime_session_status(
             _realtime_session_seen_non_idle = True
         seen_non_idle = _realtime_session_seen_non_idle
 
+    if use_adb and (orb_state == "speaking" or int(st.get("audio_bytes_played") or 0) > 0):
+        _ensure_realtime_downlink_unmuted("realtime_downlink")
+
     if not running:
         _finish_realtime_handoff_to_standby(
             reason="session_stopped",
@@ -1983,15 +2117,18 @@ def poll_realtime_session_status(
         )
         return "standby_stopped"
 
-    # Waiting for continuous mic to open: do not orb_idle-hangup just because host
-    # briefly reports idle before the first PCM frame arrives.
-    if orb_state == "idle" and mic_frames <= 0 and (time.monotonic() - started_at) < max(
-        45.0, float(REALTIME_START_READY_GRACE_SECONDS)
+    elapsed = time.monotonic() - started_at
+    # Silence frames are not a user turn. Do not orb_idle-hangup until the
+    # no-input ceiling; a real reply or user_speech_seen still ends the session.
+    if (
+        orb_state == "idle"
+        and not _realtime_turn_has_audio(st)
+        and elapsed < REALTIME_EMPTY_HANGUP_SECONDS
     ):
         return "running"
 
     if orb_state == "idle" and (
-        seen_non_idle or (time.monotonic() - started_at) >= REALTIME_START_READY_GRACE_SECONDS
+        seen_non_idle or elapsed >= REALTIME_START_READY_GRACE_SECONDS
     ):
         try:
             api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
@@ -2082,18 +2219,32 @@ def start_realtime_handoff_session(
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
-    global _realtime_downlink_unmuted
+    global _realtime_mic_epoch, _realtime_downlink_unmuted
     _stop_realtime_session_monitor()
-    _stop_realtime_mic_uplink(use_adb=use_adb)
+    # Keep the capture thread across a second wake. Sending STOP here queues an
+    # intent that the main looper runs later, in front of the new START.
+    _stop_realtime_mic_uplink(use_adb=False)
+    _realtime_mic_epoch = int(epoch)
+    _realtime_downlink_unmuted = False
     with _lock:
-        _realtime_downlink_unmuted = False
+        mic_factory_set = callable(_realtime_mic_uplink_factory)
 
-    # Orb must show listening immediately — not idle/standby — while we open the mic.
+    # Existing listening state. Not a new orb kind.
     set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
     try:
         _try_phonebox_push_orb("listening", "正在听", "")
     except Exception as exc:
         log(f"realtime listening orb push failed: {exc}")
+
+    if use_adb:
+        _suppress_official_record_audio("realtime_mic")
+    origin = _device_reachable_service_origin(api_base) if use_adb else ""
+    if use_adb and origin:
+        arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
+    # Intent is only a backup: the main looper may not run it until ASR ends.
+    # An injected frame pump waits until the host session accepts PCM.
+    if not mic_factory_set:
+        _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
     payload: dict[str, Any] = {
         "device_handoff": True,
@@ -2105,22 +2256,15 @@ def start_realtime_handoff_session(
     }
     if use_adb and SERIAL:
         payload["device_serial"] = SERIAL
-    if use_adb:
-        origin = _device_reachable_service_origin(api_base)
-        if origin:
-            payload["service_origin"] = origin
-
-    # Deny official mic immediately (does not wait for KEYCODE_BACK). Session must exist
-    # before /api/realtime/mic accepts PCM — start HTTP now, then fire mic Intent before
-    # the slow KEYCODE_BACK release so adb is not blocked behind it.
-    if use_adb:
-        _suppress_official_record_audio("realtime_mic")
+    if origin:
+        payload["service_origin"] = origin
 
     try:
         res = api_json("/api/realtime/session/start", payload, api_base=api_base, timeout=20.0)
     except Exception as exc:
         err_msg = str(exc) or repr(exc)
         log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
+        _stop_realtime_mic_uplink(use_adb=use_adb)
         with _lock:
             _realtime_session_active = False
             _realtime_session_epoch = -1
@@ -2147,10 +2291,7 @@ def start_realtime_handoff_session(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
         f"sink={res.get('playback_sink')} running={res.get('running')})"
     )
-
-    # Mic Intent FIRST (host is ready). KEYCODE_BACK/dismiss run in background so they
-    # cannot delay START_REALTIME_MIC on the adb critical path. Device retries AudioRecord.
-    _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
+    # KEYCODE_BACK stays off the arm path. The HTTP worker is already opening AudioRecord.
     if use_adb:
         threading.Thread(
             target=_release_official_capture_for_realtime,
@@ -2158,8 +2299,17 @@ def start_realtime_handoff_session(
             name=f"lx04-realtime-release-{epoch}",
             daemon=True,
         ).start()
+        try:
+            _ignore_mico_play_audio("realtime_handoff")
+            _suppress_phonebox_audio()
+            _ensure_mute_guard_unmuted("realtime_handoff", settle_seconds=0)
+            with _lock:
+                _realtime_downlink_unmuted = True
+        except Exception as exc:
+            log(f"realtime handoff unmute failed: {exc}")
+    if mic_factory_set:
+        _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
-    # Re-assert listening after host session ready (host also sets listening on session.created).
     set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
     try:
         _try_phonebox_push_orb("listening", "正在听", "")
@@ -2392,6 +2542,7 @@ def hangup_to_standby(
             log("hangup skipped: device speech session active")
             return False
         was_realtime = _realtime_session_active
+        captured_mic_epoch = _realtime_mic_epoch
         _realtime_session_active = False
         _realtime_session_epoch = -1
         _realtime_session_seen_non_idle = False
@@ -2401,7 +2552,7 @@ def hangup_to_standby(
     _cancel_no_asr_timer()
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
-    _stop_realtime_mic_uplink(use_adb=use_adb)
+    _stop_realtime_mic_uplink(use_adb=use_adb, epoch=captured_mic_epoch)
     if use_adb:
         _restore_official_record_audio("hangup_to_standby")
     with _lock:
@@ -2529,7 +2680,7 @@ def on_arbitration_won(
     _cancel_reassert_timer()
     _cancel_early_filler(reason="arb_won")
     _stop_realtime_session_monitor()
-    _stop_realtime_mic_uplink(use_adb=use_adb)
+    _stop_realtime_mic_uplink(use_adb=False)
 
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
@@ -3756,16 +3907,30 @@ def process_logcat_line(
                             log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
                         else:
                             _cancel_wake_ack_mute_timer()
-                            log(f"native {kind} observed -> device+host mute (rate-limited)")
-                            if use_adb:
-                                try:
-                                    _device_local_mute(f"native_{kind.lower()}")
-                                    guard = get_mute_guard()
-                                    acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
-                                    acquire_fn(reason=f"native_{kind.lower()}")
-                                    _cancel_post_tts_unmute_timer()
-                                except Exception as exc:
-                                    log(f"native {kind} remute failed: {exc}")
+                            if is_realtime_session_active():
+                                log(f"native {kind} during realtime -> appops only, master_mute stays off")
+                                if use_adb:
+                                    _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
+                                    _suppress_phonebox_audio()
+                                    if dispatch_async:
+                                        threading.Thread(
+                                            target=lambda: _dismiss_official_speech_ui(ui_mode=ui_mode),
+                                            name="lx04-dismiss-scroll",
+                                            daemon=True,
+                                        ).start()
+                                    else:
+                                        _dismiss_official_speech_ui(ui_mode=ui_mode)
+                            else:
+                                log(f"native {kind} observed -> device+host mute (rate-limited)")
+                                if use_adb:
+                                    try:
+                                        _device_local_mute(f"native_{kind.lower()}")
+                                        guard = get_mute_guard()
+                                        acquire_fn = getattr(guard, "acquire_fast", None) or guard.acquire
+                                        acquire_fn(reason=f"native_{kind.lower()}")
+                                        _cancel_post_tts_unmute_timer()
+                                    except Exception as exc:
+                                        log(f"native {kind} remute failed: {exc}")
                                 if dispatch_async:
                                     threading.Thread(
                                         target=lambda: (_suppress_competing_playback(), _dismiss_official_speech_ui(ui_mode=ui_mode)),

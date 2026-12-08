@@ -136,6 +136,10 @@ class RealtimeHostConfig:
     # Device handoff mutes uplink until the first PCM frame. Official ASR text
     # is not a substitute, and silence must not time the socket out.
     mute_input_until_mic: bool = False
+    # Empty handoff used to arm idle_timeout at session_ready and hang up
+    # before any user audio arrived. Wait for speech, with a long leak guard.
+    defer_idle_until_user_audio: bool = False
+    no_input_timeout_seconds: float = 180.0
     uplink_frame_duration_ms: int = DEFAULT_FRAME_DURATION_MS
     pad_last_uplink_frame: bool = False
     turn_source_prefix: str = "realtime"
@@ -273,6 +277,7 @@ class RealtimeHostSession:
         self._audio_bytes_played: int = 0
         self._mic_frames_sent: int = 0
         self._mic_bytes_sent: int = 0
+        self._user_speech_seen: bool = False
         self._last_error: str = ""
         self._commit_sent: bool = False
         self._input_muted: bool = False
@@ -356,9 +361,15 @@ class RealtimeHostSession:
         snap = self.snapshot()
         with self._state_lock:
             recent_tools = list(self._tool_calls)
+            user_speech_seen = self._user_speech_seen
+            running = self._running
         data = asdict(snap)
         data["recent_tool_calls"] = recent_tools
         data["early_feedback"] = self._early_feedback.stats()
+        data["user_speech_seen"] = user_speech_seen
+        data["idle_waiting_for_user_audio"] = bool(
+            self._config.defer_idle_until_user_audio and running and not user_speech_seen
+        )
         return data
 
     def early_feedback_stats(self) -> dict[str, int]:
@@ -382,6 +393,7 @@ class RealtimeHostSession:
             self._turn_has_user_text = False
             self._turn_has_assistant_text = False
             self._interrupted_preserve_ai = False
+            self._user_speech_seen = False
             self._last_error = ""
 
         self._send_lock = asyncio.Lock()
@@ -506,6 +518,21 @@ class RealtimeHostSession:
             if not self._running or self._stopping:
                 raise RuntimeError("Realtime host session is not running.")
 
+        speech = _pcm16_abs_peak(chunk.data) >= _MIC_SPEECH_PEAK_REARM
+        if speech:
+            # Visible to session_ready before the first await, so a late ready
+            # event does not mute over audio we are about to send.
+            with self._state_lock:
+                self._user_speech_seen = True
+                muted = self._input_muted
+                if muted:
+                    self._input_muted = False
+            if muted:
+                try:
+                    await self._set_input_audio_muted(False)
+                except Exception:
+                    logger.warning("Realtime input unmute failed", exc_info=True)
+
         frames = slice_pcm_frames(
             chunk,
             frame_duration_ms=self._config.uplink_frame_duration_ms,
@@ -529,21 +556,14 @@ class RealtimeHostSession:
                 sent_bytes += len(frame.data)
 
         if sent_count > 0:
-            should_unmute = False
             with self._state_lock:
                 self._mic_frames_sent += sent_count
                 self._mic_bytes_sent += sent_bytes
-                if self._input_muted:
-                    self._input_muted = False
-                    should_unmute = True
-            if should_unmute:
-                try:
-                    await self._set_input_audio_muted(False)
-                except Exception:
-                    logger.warning("Realtime input unmute failed", exc_info=True)
+                if speech:
+                    self._user_speech_seen = True
             # Silent frames must not keep a stuck session alive. Speech does,
             # otherwise a 30s idle armed at the previous turn cuts the user off.
-            if _pcm16_abs_peak(chunk.data) >= _MIC_SPEECH_PEAK_REARM:
+            if speech:
                 self._arm_idle_timer(self._config.idle_timeout_seconds)
         return sent_count
 
@@ -640,6 +660,7 @@ class RealtimeHostSession:
             self._cancel_thinking_timer()
             self._cancel_early_filler(for_formal=False)
             with self._state_lock:
+                already_heard = self._user_speech_seen
                 self._ready = True
                 self._closing = False
                 self._ended_with_error = False
@@ -649,6 +670,8 @@ class RealtimeHostSession:
                 self._turn_has_user_text = False
                 self._turn_has_assistant_text = False
                 self._interrupted_preserve_ai = False
+                # PCM can arrive while open_session is still connecting. Do not
+                # forget that speech and then mute the socket over it.
             self._set_orb(
                 "listening",
                 subtitle="",
@@ -656,8 +679,18 @@ class RealtimeHostSession:
                 clear_captions=True,
                 keep_orb=True,
             )
-            self._arm_idle_timer(self._config.idle_timeout_seconds)
-            if self._config.mute_input_until_mic:
+            if self._config.defer_idle_until_user_audio and not already_heard:
+                # Do not treat "session is up, user has not spoken" as a finished turn.
+                # Speech (or a transcript) replaces this with idle_timeout_seconds.
+                self._arm_idle_timer(
+                    max(
+                        float(self._config.idle_timeout_seconds),
+                        float(self._config.no_input_timeout_seconds),
+                    )
+                )
+            else:
+                self._arm_idle_timer(self._config.idle_timeout_seconds)
+            if self._config.mute_input_until_mic and not already_heard:
                 await self._set_input_audio_muted(True)
             return
 
@@ -675,6 +708,7 @@ class RealtimeHostSession:
             self._cancel_thinking_timer()
 
             with self._state_lock:
+                self._user_speech_seen = True
                 if not self._turn_has_user_text:
                     self._user_text = text
                     self._turn_has_user_text = True

@@ -41,6 +41,14 @@ final class SpeakerHttpServer {
     private final int requestedPort;
     private final ProactiveSpeakCoordinator coordinator;
     private final Logger logger;
+    private final MicControl micControl;
+
+    /** In-process mic arm. Implemented by the service so this class stays free of Android imports. */
+    interface MicControl {
+        boolean arm(String startUrl, int epoch);
+
+        void disarm(int epoch);
+    }
 
     private final Object lifecycleLock = new Object();
     private volatile boolean running = false;
@@ -59,9 +67,20 @@ final class SpeakerHttpServer {
             ProactiveSpeakCoordinator coordinator,
             Logger logger
     ) {
+        this(bindHost, port, coordinator, logger, null);
+    }
+
+    SpeakerHttpServer(
+            String bindHost,
+            int port,
+            ProactiveSpeakCoordinator coordinator,
+            Logger logger,
+            MicControl micControl
+    ) {
         this.bindHost = (bindHost == null || bindHost.trim().isEmpty()) ? "0.0.0.0" : bindHost.trim();
         this.requestedPort = port;
         this.coordinator = coordinator;
+        this.micControl = micControl;
         this.logger = logger != null ? logger : new Logger() {
             @Override public void info(String msg) {}
             @Override public void warn(String msg) {}
@@ -267,9 +286,78 @@ final class SpeakerHttpServer {
             return coordinator.handleStop(clientIp);
         }
 
+        if (SpeakerApiContract.ROUTE_REALTIME_MIC_START.equals(path)
+                || SpeakerApiContract.ROUTE_REALTIME_MIC_STOP.equals(path)) {
+            return dispatchRealtimeMic(req, path);
+        }
+
         return new ProactiveSpeakCoordinator.ApiResponse(
                 404, errorBody("not_found", "Unknown route: " + path)
         );
+    }
+
+    private ProactiveSpeakCoordinator.ApiResponse dispatchRealtimeMic(ParsedRequest req, String path) {
+        if (!"POST".equals(req.method)) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    405, errorBody("method_not_allowed", "Use POST for " + path)
+            );
+        }
+        if (micControl == null) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    503, errorBody("mic_control_unavailable", "Realtime mic control is not wired")
+            );
+        }
+        Map<String, Object> body;
+        try {
+            body = MiniJson.parseObject(req.body == null || req.body.isEmpty() ? "{}" : req.body);
+        } catch (IllegalArgumentException iae) {
+            return new ProactiveSpeakCoordinator.ApiResponse(400, errorBody("invalid_request", iae.getMessage()));
+        }
+        int epoch = 0;
+        Object epochRaw = body.get("mic_epoch");
+        if (epochRaw instanceof Number) {
+            epoch = ((Number) epochRaw).intValue();
+        } else if (epochRaw != null) {
+            try {
+                epoch = Integer.parseInt(String.valueOf(epochRaw).trim());
+            } catch (NumberFormatException ignored) {
+                epoch = 0;
+            }
+        }
+        if (SpeakerApiContract.ROUTE_REALTIME_MIC_STOP.equals(path)) {
+            try {
+                micControl.disarm(epoch);
+            } catch (Throwable t) {
+                return new ProactiveSpeakCoordinator.ApiResponse(
+                        500, errorBody("mic_stop_failed", t.getMessage() != null ? t.getMessage() : "stop failed")
+                );
+            }
+            Map<String, Object> ok = new LinkedHashMap<>();
+            ok.put("ok", true);
+            ok.put("armed", false);
+            ok.put("mic_epoch", epoch);
+            return new ProactiveSpeakCoordinator.ApiResponse(200, ok);
+        }
+        Object urlRaw = body.get("start_url");
+        String startUrl = urlRaw == null ? "" : String.valueOf(urlRaw).trim();
+        if (startUrl.isEmpty()) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    400, errorBody("invalid_request", "start_url is required")
+            );
+        }
+        boolean armed;
+        try {
+            armed = micControl.arm(startUrl, epoch);
+        } catch (Throwable t) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    500, errorBody("mic_start_failed", t.getMessage() != null ? t.getMessage() : "start failed")
+            );
+        }
+        Map<String, Object> ok = new LinkedHashMap<>();
+        ok.put("ok", armed);
+        ok.put("armed", armed);
+        ok.put("mic_epoch", epoch);
+        return new ProactiveSpeakCoordinator.ApiResponse(armed ? 200 : 409, ok);
     }
 
     private static Map<String, Object> errorBody(String code, String detail) {

@@ -28,6 +28,8 @@ final class SpeakerApiContract {
     static final String ROUTE_SHOW_ORB = "/v1/show-orb";
     static final String ROUTE_SPEAK = "/v1/speak";
     static final String ROUTE_STOP = "/v1/stop";
+    static final String ROUTE_REALTIME_MIC_START = "/v1/realtime-mic/start";
+    static final String ROUTE_REALTIME_MIC_STOP = "/v1/realtime-mic/stop";
 
     private static final Set<String> VALID_ORB_STATES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("idle", "listening", "thinking", "speaking", "error"))

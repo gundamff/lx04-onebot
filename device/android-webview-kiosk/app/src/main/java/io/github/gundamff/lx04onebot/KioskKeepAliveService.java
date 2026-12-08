@@ -127,6 +127,9 @@ public class KioskKeepAliveService extends Service {
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         conversationOverlay = new ConversationOverlayHelper(this);
         promoteToForeground();
+        // Capture thread exists before the first wake. Arming it later does not
+        // wait on this main looper (XiaoAI defers startForegroundService until ASR ends).
+        WakeSpeechHelper.ensureRealtimeMicWorker();
         initAndStartSpeakerHttpServer(false);
         handler.post(heartbeatTask);
     }
@@ -188,6 +191,18 @@ public class KioskKeepAliveService extends Service {
                 new SpeakerHttpServer.Logger() {
                     @Override public void info(String msg) { Log.i(TAG_API, msg); }
                     @Override public void warn(String msg) { Log.w(TAG_API, msg); }
+                },
+                new SpeakerHttpServer.MicControl() {
+                    @Override
+                    public boolean arm(String startUrl, int epoch) {
+                        return WakeSpeechHelper.armRealtimeMicUplink(
+                                KioskKeepAliveService.this, startUrl, epoch);
+                    }
+
+                    @Override
+                    public void disarm(int epoch) {
+                        WakeSpeechHelper.stopRealtimeMicUplink(epoch);
+                    }
                 }
         );
         try {
@@ -401,7 +416,16 @@ public class KioskKeepAliveService extends Service {
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, type);
+            } catch (Throwable t) {
+                Log.w(WakeSpeechHelper.TAG, "startForeground mic type failed, dataSync only: " + t);
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
@@ -455,8 +479,9 @@ public class KioskKeepAliveService extends Service {
      * behind onStartCommand.
      */
     private void dispatchRealtimeMicCommand(Intent intent, String action) {
+        int epoch = intent != null ? intent.getIntExtra("mic_epoch", 0) : 0;
         if (ACTION_STOP_REALTIME_MIC.equals(action)) {
-            WakeSpeechHelper.stopRealtimeMicUplink();
+            WakeSpeechHelper.stopRealtimeMicUplink(epoch);
             return;
         }
         String startUrl = intent != null ? intent.getStringExtra(MainActivity.EXTRA_START_URL) : null;
@@ -478,7 +503,7 @@ public class KioskKeepAliveService extends Service {
         } else {
             startUrl = readPersistedUiUrl();
         }
-        WakeSpeechHelper.startRealtimeMicUplink(this, startUrl);
+        WakeSpeechHelper.startRealtimeMicUplink(this, startUrl, epoch);
     }
 
     @Override
