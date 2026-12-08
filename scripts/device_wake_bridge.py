@@ -3628,7 +3628,13 @@ def process_logcat_line(
                 if use_adb and not is_official_alarm_active():
                     _ignore_mico_play_audio(f"realtime_asr_suppress:{src_tag}")
                     _suppress_phonebox_audio()
-                log(f"ignored official ASR ({src_tag}) while Mode 3 realtime session active: {text}")
+                # Official ASR already decided the user finished. Use that as a
+                # force-endpoint signal for Seeduplex; do not submit a turn reply.
+                try:
+                    api_json("/api/realtime/session/commit", {}, api_base=api_base, timeout=3.0)
+                    log(f"official ASR final -> realtime commit ({src_tag}): {text}")
+                except Exception as exc:
+                    log(f"official ASR final realtime commit failed ({src_tag}): {exc}")
                 return "asr_ignored_realtime_active"
             in_wake_window = (time.time() - _last_won < 60.0) or _in_call
             if in_wake_window or not require_arb_won:
@@ -3873,4 +3879,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
+
 

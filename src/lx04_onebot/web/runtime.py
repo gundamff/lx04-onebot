@@ -293,7 +293,7 @@ AORA_STATE_MAPPING: dict[str, dict[str, str]] = {
 }
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
-_SAFE_DEVICE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_SAFE_DEVICE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
 _SAFE_SERVICE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
 
 
@@ -3184,6 +3184,17 @@ class PreviewRuntime:
             "bytes_sent": bytes_sent,
             "session": self.realtime_host_status(),
         }
+
+    def commit_realtime_input_audio(self) -> dict[str, Any]:
+        """Force provider endpoint detection (input_audio_buffer.commit) on the active realtime session."""
+        with self._lock:
+            session = self._realtime_session
+        if session is None or not session.is_running:
+            raise ValueError("实时语音会话未启动。")
+        committed = self._run_on_ws_loop(session.commit_input_audio(), timeout=5.0)
+        status = self.realtime_host_status()
+        status["committed"] = bool(committed)
+        return status
 
     def interrupt_realtime_host_session(self) -> dict[str, Any]:
         """Trigger immediate barge-in interruption on the active Mode 3 realtime session."""

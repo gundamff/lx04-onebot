@@ -679,6 +679,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/realtime/session/commit":
+                res = rt.commit_realtime_input_audio()
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/session/interrupt":
                 res = rt.interrupt_realtime_host_session()
                 self._send_json(HTTPStatus.OK, res)

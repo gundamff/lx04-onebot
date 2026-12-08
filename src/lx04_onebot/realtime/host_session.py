@@ -13,6 +13,7 @@ and drives:
 from __future__ import annotations
 
 import asyncio
+import time
 import inspect
 import json
 import logging
@@ -255,6 +256,8 @@ class RealtimeHostSession:
         self._mic_frames_sent: int = 0
         self._mic_bytes_sent: int = 0
         self._last_error: str = ""
+        self._commit_sent: bool = False
+        self._downlink_watch_task: asyncio.Task[None] | None = None
         self._tool_calls: deque[dict[str, Any]] = deque(maxlen=20)
         self._tool_calls_count: int = 0
 
@@ -378,6 +381,10 @@ class RealtimeHostSession:
             self._consume_events_loop(),
             name=f"realtime-host-events-{self._backend.provider_name}",
         )
+        self._downlink_watch_task = asyncio.create_task(
+            self._downlink_watch_loop(),
+            name=f"realtime-host-downlink-watch-{self._backend.provider_name}",
+        )
 
         effective_mic = mic_source if mic_source is not None else self._default_mic_source
         if effective_mic is not None:
@@ -447,6 +454,17 @@ class RealtimeHostSession:
             except Exception:
                 pass
 
+        watch_task = self._downlink_watch_task
+        self._downlink_watch_task = None
+        if watch_task is not None and watch_task is not current and not watch_task.done():
+            watch_task.cancel()
+            try:
+                await watch_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
         with self._state_lock:
             self._running = False
             self._ready = False
@@ -495,7 +513,8 @@ class RealtimeHostSession:
             with self._state_lock:
                 self._mic_frames_sent += sent_count
                 self._mic_bytes_sent += sent_bytes
-            self._arm_idle_timer(self._config.idle_timeout_seconds)
+            # Do not re-arm idle on uplink. Continuous mic would otherwise keep a
+            # silent/stuck listening session alive forever.
         return sent_count
 
     async def push_mic_pcm(
@@ -980,6 +999,51 @@ class RealtimeHostSession:
         self._thinking_timer = None
         if handle is not None:
             handle.cancel()
+
+
+    async def commit_input_audio(self) -> bool:
+        """Ask the backend to force end-of-speech if it supports commit."""
+        fn = getattr(self._backend, "commit_input_audio", None)
+        if not callable(fn):
+            return False
+        await fn()
+        with self._state_lock:
+            self._commit_sent = True
+        return True
+
+    async def _downlink_watch_loop(self) -> None:
+        """If the cloud sends no further events, commit once, then stop if still silent."""
+        commit_after = 12.0
+        stop_after = 25.0
+        started = time.monotonic()
+        committed = False
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+                with self._state_lock:
+                    if not self._running or self._stopping:
+                        return
+                    events = self._events_processed
+                    orb = self._orb_state
+                elapsed = time.monotonic() - started
+                if events > 1:
+                    return
+                if orb in {"speaking", "thinking"}:
+                    return
+                if not committed and elapsed >= commit_after:
+                    committed = True
+                    try:
+                        await self.commit_input_audio()
+                    except Exception:
+                        pass
+                if elapsed >= stop_after:
+                    try:
+                        await self.stop()
+                    except Exception:
+                        pass
+                    return
+        except asyncio.CancelledError:
+            raise
 
     def _arm_idle_timer(self, timeout_seconds: float) -> None:
         self._cancel_idle_timer()

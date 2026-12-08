@@ -378,6 +378,13 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
         }
         await self._ws.send(json.dumps(payload, ensure_ascii=False))
 
+
+    async def commit_input_audio(self) -> None:
+        """Force Seeduplex endpoint detection via ``input_audio_buffer.commit``."""
+        if not self._connected or self._ws is None:
+            return
+        await self._ws.send(json.dumps({"type": "input_audio_buffer.commit"}, ensure_ascii=False))
+
     async def interrupt(self) -> None:
         """Signal barge-in interruption via ``response.cancel`` (no-op if closed)."""
         if not self._connected or self._ws is None:
@@ -518,7 +525,10 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
                 )
             ]
 
-        if ev_type == "input_audio_buffer.speech_stopped":
+        if ev_type in (
+            "input_audio_buffer.speech_stopped",
+            "input_audio_buffer.committed",
+        ):
             return [
                 RealtimeEvent(
                     kind="user_speech_stopped",
@@ -560,7 +570,6 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
             "response.cancelled",
             "response.canceled",
             "response.interrupted",
-            "input_audio_buffer.speech_started",
             "interrupted",
         ):
             return [
