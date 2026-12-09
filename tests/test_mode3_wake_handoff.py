@@ -289,7 +289,7 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert status["handoff_after_xiaoai_wake"] is True
         assert status["handoff_enabled"] is True
         assert status["device_handoff"] is True
-        assert status["playback_sink"] == "speaker_alarm"
+        assert status["playback_sink"] == "speaker_stream"
         assert status["provider"] == "local_loopback"
         assert status.get("idle_waiting_for_user_audio") is True
         assert status.get("user_speech_seen") is False
@@ -382,21 +382,23 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert code_td == 200
         assert orb_td["orb_state"] != "idle"
 
-        # 4. Realtime downlink turn through local_loopback triggers SpeakerAlarmRealtimePlaybackSink via ADB!
+        # 4. Realtime downlink buffers PCM for speaker_stream (no STREAM_ALARM adb play)
         code_txt, _ = _http_json(
             f"{base}/api/realtime/session/text",
             {"text": "实时语音测试", "emit_audio": True},
         )
         assert code_txt == 200
-        _wait_until(lambda: any(ACTION_PLAY_TTS in " ".join(c) for c in host_adb_calls))
-        play_cmd = next(" ".join(c) for c in host_adb_calls if ACTION_PLAY_TTS in " ".join(c))
-        assert KIOSK_KEEPALIVE_COMPONENT in play_cmd
-        assert "/api/audio/realtime_" in play_cmd
+        _wait_until(lambda: runtime.get_realtime_speaker_stream_sink() is not None)
+        stream_sink = runtime.get_realtime_speaker_stream_sink()
+        assert stream_sink is not None
+        _wait_until(lambda: stream_sink.total_bytes > 0)
+        assert not any(ACTION_PLAY_TTS in " ".join(c) for c in host_adb_calls)
 
-        # 5. Barge-in interrupt synchronously calls ACTION_STOP_TTS on KioskKeepAliveService
+        # 5. Barge-in clears the stream (sink stop) without ACTION_STOP_TTS
         code_int, _ = _http_json(f"{base}/api/realtime/session/interrupt", {})
         assert code_int == 200
-        assert any(ACTION_STOP_TTS in " ".join(c) for c in host_adb_calls)
+        assert stream_sink.stop_count >= 1
+        assert not any(ACTION_STOP_TTS in " ".join(c) for c in host_adb_calls)
     finally:
         _reset_bridge()
         server.shutdown()
@@ -639,24 +641,27 @@ def test_runtime_start_realtime_prefers_speaker_sink_for_device_handoff_and_fall
         assert st_headless_handoff["playback_sink"] == "wav_orb"
         runtime.stop_realtime_host_session()
 
-        # 3. Device handoff with speaker play/stop hooks -> prefers speaker_alarm sink
-        played: list[tuple[str, int]] = []
-        stopped: list[str] = []
+        # 3. Device handoff with hooks still prefers speaker_stream (PCM pull, not adb WAV)
+        alarm_hooks_used: list[str] = []
         runtime.set_realtime_speaker_hooks(
-            play_hook=lambda url, dur: played.append((url, dur)),
-            stop_hook=lambda: stopped.append("stop"),
+            play_hook=lambda url, dur: alarm_hooks_used.append("play"),
+            stop_hook=lambda: alarm_hooks_used.append("stop"),
         )
-        st_dev = runtime.start_realtime_host_session(device_handoff=True)
+        st_dev = runtime.start_realtime_host_session(
+            device_handoff=True,
+            service_origin="http://192.168.31.10:8875",
+        )
         assert st_dev["device_handoff"] is True
-        assert st_dev["playback_sink"] == "speaker_alarm"
+        assert st_dev["playback_sink"] == "speaker_stream"
 
+        sink = runtime.get_realtime_speaker_stream_sink()
+        assert sink is not None
         runtime.submit_realtime_host_text("音箱喇叭下行测试", emit_audio=True)
-        _wait_until(lambda: len(played) == 1)
-        assert played[0][0].startswith("/api/audio/realtime_")
-        assert played[0][1] > 0
+        _wait_until(lambda: sink.total_bytes > 0)
 
         runtime.interrupt_realtime_host_session()
-        assert len(stopped) >= 1
+        assert sink.stop_count >= 1
+        assert alarm_hooks_used == []
     finally:
         runtime.close()
 
@@ -943,6 +948,9 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "host not ready code=400" in helper_src
     assert "stopped by host code=400" not in helper_src
     assert "/api/realtime/mic?rate=" in helper_src
+    assert "/api/realtime/speaker" in helper_src
+    assert "runRealtimeSpeakerLoop" in helper_src
+    assert "STREAM_VOICE_CALL" in helper_src
     assert "realtime_mic local capture released" in helper_src
     assert "realtime_mic waiting for mic" in helper_src
     assert "REALTIME_CALL_AUDIO_SOURCES" in helper_src

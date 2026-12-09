@@ -292,6 +292,33 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, rt.realtime_host_status())
             return
 
+        if path == "/api/realtime/speaker":
+            try:
+                rate = int((query.get("rate") or ["24000"])[0] or "24000")
+                if rate != 24000:
+                    raise ValueError("仅支持 rate=24000 的实时下行 PCM。")
+                sink = rt.get_realtime_speaker_stream_sink()
+                if sink is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "实时语音会话未使用 speaker_stream 下行。"})
+                    return
+                self.send_response(HTTPStatus.OK)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for chunk in rt.iter_realtime_speaker_pcm_stream():
+                    if chunk:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc) or repr(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc) or repr(exc)})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
 
     def do_DELETE(self) -> None:  # noqa: N802

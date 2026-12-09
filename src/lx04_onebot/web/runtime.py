@@ -92,6 +92,7 @@ from lx04_onebot.realtime import (
     RealtimeToolCall,
     RealtimeVoiceBackend,
     SpeakerAlarmRealtimePlaybackSink,
+    SpeakerStreamRealtimePlaybackSink,
     WavOrbRealtimePlaybackSink,
     create_realtime_backend,
     pcm_chunks_from_wav_bytes,
@@ -389,6 +390,7 @@ class PreviewRuntime:
         self._realtime_tool_call_handler: Callable[[RealtimeToolCall], Any] | None = None
         self._realtime_device_handoff: bool = False
         self._realtime_playback_sink_name: str = ""
+        self._realtime_playback_sink: RealtimePlaybackSink | None = None
         self._realtime_speaker_play_hook: Callable[[str, int], None] | None = None
         self._realtime_speaker_stop_hook: Callable[[], None] | None = None
         self._realtime_adb_runner: Callable[..., Any] | None = None
@@ -2957,6 +2959,7 @@ class PreviewRuntime:
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
+            self._realtime_playback_sink = None
             if preserve_mic_arming:
                 # Keep accepting early device PCM into preroll across restart.
                 self._realtime_mic_arming = True
@@ -2981,6 +2984,18 @@ class PreviewRuntime:
             self._realtime_speaker_play_hook = play_hook
             self._realtime_speaker_stop_hook = stop_hook
             self._realtime_adb_runner = adb_runner
+
+    def get_realtime_speaker_stream_sink(self) -> SpeakerStreamRealtimePlaybackSink | None:
+        with self._lock:
+            sink = self._realtime_playback_sink
+        return sink if isinstance(sink, SpeakerStreamRealtimePlaybackSink) else None
+
+    def iter_realtime_speaker_pcm_stream(self):
+        """Yield mono PCM16 @ 24 kHz for the device downlink HTTP pull."""
+        sink = self.get_realtime_speaker_stream_sink()
+        if sink is None:
+            raise ValueError("实时下行 AudioTrack 流未启用（需要 speaker_stream sink）。")
+        yield from sink.iter_stream_chunks()
 
     def set_realtime_tool_call_handler(
         self,
@@ -3077,13 +3092,17 @@ class PreviewRuntime:
             default_adb_runner = self._realtime_adb_runner
 
         norm_sink_mode = (playback_sink_mode or "auto").strip().lower() or "auto"
-        if norm_sink_mode not in {"auto", "speaker_alarm", "wav_orb"}:
-            raise ValueError(f"不支持的 playback_sink 模式：{playback_sink_mode!r}（仅支持 auto / speaker_alarm / wav_orb）。")
+        if norm_sink_mode not in {"auto", "speaker_alarm", "speaker_stream", "wav_orb"}:
+            raise ValueError(
+                f"不支持的 playback_sink 模式：{playback_sink_mode!r}"
+                "（仅支持 auto / speaker_stream / speaker_alarm / wav_orb）。"
+            )
 
         eff_serial = (device_serial or "").strip() or (os.environ.get("LX04_SERIAL", "").strip() or None)
         if eff_serial is not None and not _SAFE_DEVICE_SERIAL_RE.match(eff_serial):
             raise ValueError(f"无效的 device_serial：{device_serial!r}")
 
+        handoff_origin_explicit = bool((service_origin or "").strip())
         eff_origin = (service_origin or "").strip().rstrip("/")
         if eff_origin:
             if not _SAFE_SERVICE_ORIGIN_RE.match(eff_origin):
@@ -3121,12 +3140,32 @@ class PreviewRuntime:
         if playback_sink is not None:
             eff_sink = playback_sink
             sink_name = (
-                "speaker_alarm"
-                if isinstance(playback_sink, SpeakerAlarmRealtimePlaybackSink)
-                else ("wav_orb" if isinstance(playback_sink, WavOrbRealtimePlaybackSink) else type(playback_sink).__name__)
+                "speaker_stream"
+                if isinstance(playback_sink, SpeakerStreamRealtimePlaybackSink)
+                else (
+                    "speaker_alarm"
+                    if isinstance(playback_sink, SpeakerAlarmRealtimePlaybackSink)
+                    else (
+                        "wav_orb"
+                        if isinstance(playback_sink, WavOrbRealtimePlaybackSink)
+                        else type(playback_sink).__name__
+                    )
+                )
             )
         else:
-            use_speaker_sink = norm_sink_mode == "speaker_alarm" or (
+            use_speaker_stream = norm_sink_mode == "speaker_stream" or (
+                norm_sink_mode == "auto"
+                and bool(device_handoff)
+                and (handoff_origin_explicit or eff_serial is not None)
+            )
+            use_speaker_alarm = norm_sink_mode == "speaker_alarm"
+            if use_speaker_stream:
+                eff_sink = SpeakerStreamRealtimePlaybackSink(
+                    output_dir=cfg.tts.output_dir,
+                    on_audio_ready=_on_wav_audio_ready,
+                )
+                sink_name = "speaker_stream"
+            elif use_speaker_alarm or (
                 norm_sink_mode == "auto"
                 and bool(device_handoff)
                 and (
@@ -3135,8 +3174,7 @@ class PreviewRuntime:
                     or default_adb_runner is not None
                     or eff_serial is not None
                 )
-            )
-            if use_speaker_sink:
+            ):
                 eff_adb_path = os.environ.get("LX04_ADB", "").strip() or "adb"
                 eff_sink = SpeakerAlarmRealtimePlaybackSink(
                     output_dir=cfg.tts.output_dir,
@@ -3217,6 +3255,7 @@ class PreviewRuntime:
             self._realtime_session = session
             self._realtime_device_handoff = bool(device_handoff)
             self._realtime_playback_sink_name = sink_name
+            self._realtime_playback_sink = eff_sink
             pending_mic = list(self._realtime_mic_preroll)
             self._realtime_mic_preroll.clear()
             self._realtime_mic_preroll_bytes = 0
@@ -3234,15 +3273,19 @@ class PreviewRuntime:
         """Stop the active Mode 3 host-side realtime session cleanly and return orb to idle."""
         with self._lock:
             session = self._realtime_session
+            sink_to_close = self._realtime_playback_sink
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
+            self._realtime_playback_sink = None
             self._clear_realtime_mic_preroll_locked()
 
         if session is not None:
             provider = session.provider_name
             self._run_on_ws_loop(session.stop(), timeout=10.0)
             self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已停止（provider={provider}）")
+        if isinstance(sink_to_close, SpeakerStreamRealtimePlaybackSink):
+            sink_to_close.close()
         return self.realtime_host_status()
 
     def _send_realtime_mic_pieces(

@@ -1,4 +1,4 @@
-"""Regression: Seeduplex downlink must reach STREAM_ALARM (no silent in-memory buffer)."""
+"""Regression: realtime downlink must reach a speaker sink (stream or alarm), not a silent buffer."""
 
 from __future__ import annotations
 
@@ -36,16 +36,13 @@ class SpeakerAlarmAutoFlushTests(unittest.TestCase):
             self.assertGreaterEqual(len(sink.written_files), 1)
             self.assertTrue(sink.written_files[0].is_file())
 
-    def test_runtime_or_default_enables_positive_auto_flush(self) -> None:
+    def test_device_handoff_defaults_to_speaker_stream_sink(self) -> None:
         runtime = Path("src/lx04_onebot/web/runtime.py").read_text(encoding="utf-8")
         playback = Path("src/lx04_onebot/realtime/playback.py").read_text(encoding="utf-8")
-        enabled = (
-            "auto_flush_ms=320" in runtime
-            or "auto_flush_ms = 320" in runtime
-            or "DEFAULT_SPEAKER_ALARM_AUTO_FLUSH_MS" in runtime
-            or "auto_flush_ms: int = 320" in playback
-        )
-        self.assertTrue(enabled, "device_handoff SpeakerAlarm must auto-flush streaming PCM")
+        self.assertIn("SpeakerStreamRealtimePlaybackSink", runtime)
+        self.assertIn("speaker_stream", runtime)
+        self.assertIn("class SpeakerStreamRealtimePlaybackSink", playback)
+        self.assertIn("iter_stream_chunks", playback)
 
 
 class _FakeBackend:

@@ -2522,7 +2522,7 @@ def _start_realtime_handoff_session_impl(
 
     MiVpm keeps the wake mic. The speaker opens VOICE_COMMUNICATION and posts
     continuous PCM. That arm must not wait for the HTTP session/start round-trip.
-    Downlink uses the on-device speaker sink (``speaker_alarm``).
+    Downlink uses the on-device ``speaker_stream`` AudioTrack pull (``GET /api/realtime/speaker``).
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
@@ -2574,7 +2574,7 @@ def _start_realtime_handoff_session_impl(
         "idle_timeout_seconds": 60,
         # Shorter than the host default (180s): no speech => host closes and returns to standby.
         "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
-        "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
+        "playback_sink": "speaker_stream" if use_adb else "wav_orb",
     }
     if use_adb and SERIAL:
         payload["device_serial"] = SERIAL

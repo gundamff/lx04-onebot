@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import struct
 import shutil
 import subprocess
 import sys
@@ -18,8 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot.realtime.base import RealtimeAudioChunk
+from lx04_onebot.realtime.uplink import resample_pcm16_mono
 
 logger = logging.getLogger(__name__)
+
+REALTIME_SPEAKER_DOWNLINK_RATE_HZ = 24000
+REALTIME_SPEAKER_DOWNLINK_CHANNELS = 1
 
 KIOSK_KEEPALIVE_COMPONENT = "io.github.gundamff.lx04onebot/.KioskKeepAliveService"
 ACTION_PLAY_TTS = "io.github.gundamff.lx04onebot.ACTION_PLAY_TTS"
@@ -356,6 +361,154 @@ class WavOrbRealtimePlaybackSink(RealtimePlaybackSink):
             self._playing = False
             self.stop_count += 1
         self._purge_local_sound()
+
+
+class SpeakerStreamRealtimePlaybackSink(RealtimePlaybackSink):
+    """Mode 3 downlink: buffer PCM on the host for the speaker to pull via GET /api/realtime/speaker.
+
+    The LX04 app writes into one persistent ``AudioTrack`` (``STREAM_VOICE_CALL``, 24 kHz mono PCM16).
+    ``stop()`` ends active HTTP streams so the device can ``pause``/``flush``/``play`` on barge-in.
+    """
+
+    def __init__(
+        self,
+        *,
+        output_dir: str | Path = "audio_cache",
+        on_audio_ready: Callable[[str, int], None] | None = None,
+        max_queue_bytes: int = 4 * 1024 * 1024,
+    ) -> None:
+        self._output_dir = Path(output_dir)
+        self._on_audio_ready = on_audio_ready
+        self._max_queue_bytes = max(64 * 1024, int(max_queue_bytes))
+
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._queue = bytearray()
+        self._playing: bool = False
+        self._generation: int = 0
+        self._stream_epoch: int = 0
+        self._session_open: bool = True
+
+        self.stop_count: int = 0
+        self.total_bytes: int = 0
+        self.stream_epochs: list[int] = []
+
+    @property
+    def is_playing(self) -> bool:
+        with self._lock:
+            return bool(self._playing or self._queue)
+
+    def _normalize_pcm(self, chunk: RealtimeAudioChunk) -> bytes:
+        raw = bytes(chunk.data or b"")
+        if not raw:
+            return b""
+        rate = int(chunk.sample_rate_hz or REALTIME_SPEAKER_DOWNLINK_RATE_HZ)
+        channels = max(1, int(chunk.channels or 1))
+        if channels > 1:
+            samples = len(raw) // 2
+            if samples < 1:
+                return b""
+            unpacked = struct.unpack(f"<{samples}h", raw[: samples * 2])
+            mono: list[int] = []
+            for i in range(0, samples, channels):
+                acc = 0
+                for ch in range(channels):
+                    idx = i + ch
+                    if idx < samples:
+                        acc += unpacked[idx]
+                mono.append(int(acc / channels))
+            raw = struct.pack(f"<{len(mono)}h", *mono)
+            channels = 1
+        if rate != REALTIME_SPEAKER_DOWNLINK_RATE_HZ:
+            raw = resample_pcm16_mono(raw, rate, REALTIME_SPEAKER_DOWNLINK_RATE_HZ)
+        return raw
+
+    def play_pcm(self, chunk: RealtimeAudioChunk) -> None:
+        pcm = self._normalize_pcm(chunk)
+        if not pcm:
+            return
+        with self._cond:
+            if len(self._queue) + len(pcm) > self._max_queue_bytes:
+                overflow = len(self._queue) + len(pcm) - self._max_queue_bytes
+                if overflow >= len(self._queue):
+                    self._queue.clear()
+                else:
+                    del self._queue[:overflow]
+            self._queue.extend(pcm)
+            self.total_bytes += len(pcm)
+            self._playing = True
+            self._cond.notify_all()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._generation += 1
+            self._stream_epoch += 1
+            self.stream_epochs.append(self._stream_epoch)
+            self._queue.clear()
+            self._playing = False
+            self.stop_count += 1
+            self._cond.notify_all()
+
+    def close(self) -> None:
+        with self._cond:
+            self._session_open = False
+            self._cond.notify_all()
+        super().close()
+
+    def iter_stream_chunks(self, *, read_timeout: float = 0.25, max_chunk: int = 8192):
+        """Yield PCM bytes for one device pull until barge-in ``stop()`` or session ``close()``."""
+        if not isinstance(max_chunk, int) or max_chunk < 256:
+            max_chunk = 8192
+        with self._lock:
+            start_epoch = self._stream_epoch
+        while True:
+            with self._cond:
+                while (
+                    not self._queue
+                    and self._session_open
+                    and self._stream_epoch == start_epoch
+                ):
+                    self._cond.wait(timeout=max(0.05, float(read_timeout)))
+                if not self._session_open:
+                    return
+                if self._stream_epoch != start_epoch:
+                    return
+                if not self._queue:
+                    continue
+                take = min(max_chunk, len(self._queue))
+                chunk = bytes(self._queue[:take])
+                del self._queue[:take]
+                if not self._queue:
+                    self._playing = False
+            yield chunk
+
+    def play_wav_url(self, audio_url: str, duration_ms: int = 0) -> bool:
+        """Stream a cached host WAV (e.g. early filler) into the same downlink queue."""
+        cleaned = (audio_url or "").strip()
+        if not cleaned.startswith("/api/audio/"):
+            return False
+        fname = cleaned[len("/api/audio/") :].strip("/")
+        if not fname or "/" in fname or ".." in fname:
+            return False
+        wav_path = self._output_dir / fname
+        if not wav_path.is_file():
+            return False
+        try:
+            with wave.open(str(wav_path), "rb") as wf:
+                pcm = wf.readframes(wf.getnframes())
+                rate = wf.getframerate()
+                channels = wf.getnchannels()
+        except Exception:
+            return False
+        self.play_pcm(
+            RealtimeAudioChunk(
+                data=pcm,
+                sample_rate_hz=rate,
+                channels=channels,
+                codec="pcm16",
+            )
+        )
+        return True
 
 
 DEFAULT_SPEAKER_ALARM_AUTO_FLUSH_MS = 320

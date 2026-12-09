@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
@@ -82,11 +83,19 @@ public final class WakeSpeechHelper {
      * switches the device to MODE_IN_COMMUNICATION and, when no wired headset
      * and no Bluetooth SCO are connected, turns the speakerphone on.
      * AcousticEchoCanceler is attached to this recorder's own session.
-     * MiVpm keeps the wake mic. Downlink stays on the host speaker_alarm path.
+     * MiVpm keeps the wake mic. Downlink uses one local STREAM_VOICE_CALL AudioTrack.
      */
     private static final int[] REALTIME_CALL_AUDIO_SOURCES = new int[]{
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
     };
+    private static final int REALTIME_SPEAKER_SAMPLE_RATE = 24000;
+    private static volatile boolean realtimeSpeakerActive = false;
+    private static volatile int realtimeSpeakerSeq = 0;
+    private static volatile String realtimeSpeakerEndpoint = null;
+    private static volatile int realtimeSpeakerArmedEpoch = 0;
+    private static volatile int realtimeSpeakerStoppedEpoch = 0;
+    private static Thread realtimeSpeakerThread = null;
+    private static AudioTrack realtimeSpeakerTrack = null;
     /** Keep ~2s of PCM while host returns 400 (session race); paced flush on first 2xx. */
     private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 50;
     private static final double VAD_MIN_THRESHOLD = 65.0;
@@ -251,6 +260,7 @@ public final class WakeSpeechHelper {
         }
         final String endpoint = origin + "/api/realtime/mic?rate=" + SAMPLE_RATE + "&channels=1&codec=pcm16";
         ensureRealtimeMicWorker();
+        int armedEp = 0;
         synchronized (WakeSpeechHelper.class) {
             int ep = epoch;
             if (ep <= 0) {
@@ -290,9 +300,235 @@ public final class WakeSpeechHelper {
             realtimeMicArmedEpoch = ep;
             realtimeMicEndpoint = endpoint;
             realtimeMicActive = true;
+            armedEp = ep;
             WakeSpeechHelper.class.notifyAll();
         }
+        armRealtimeSpeakerDownlink(origin, armedEp);
         return true;
+    }
+
+    private static void ensureRealtimeSpeakerWorker() {
+        synchronized (WakeSpeechHelper.class) {
+            if (realtimeSpeakerThread != null && realtimeSpeakerThread.isAlive()) {
+                return;
+            }
+            final int seq = ++realtimeSpeakerSeq;
+            Thread worker = new Thread(() -> runRealtimeSpeakerLoop(seq), "lx04-realtime-speaker");
+            worker.setDaemon(true);
+            realtimeSpeakerThread = worker;
+            worker.start();
+            Log.i(TAG, "realtime_speaker worker ready seq=" + seq);
+        }
+    }
+
+    private static void armRealtimeSpeakerDownlink(final String origin, final int epoch) {
+        if (origin == null || origin.isEmpty()) {
+            Log.i(TAG, "realtime_speaker abort empty host origin");
+            return;
+        }
+        final String endpoint = origin + "/api/realtime/speaker?rate="
+                + REALTIME_SPEAKER_SAMPLE_RATE + "&channels=1&codec=pcm16";
+        ensureRealtimeSpeakerWorker();
+        synchronized (WakeSpeechHelper.class) {
+            int ep = epoch;
+            if (ep <= 0) {
+                ep = realtimeSpeakerArmedEpoch > 0 ? realtimeSpeakerArmedEpoch : 1;
+            }
+            if (realtimeSpeakerActive && epoch > 0 && epoch < realtimeSpeakerArmedEpoch) {
+                Log.i(TAG, "realtime_speaker ignore stale arm epoch=" + epoch
+                        + " armed=" + realtimeSpeakerArmedEpoch);
+                return;
+            }
+            if (!realtimeSpeakerActive && ep <= realtimeSpeakerStoppedEpoch && ep == realtimeSpeakerStoppedEpoch) {
+                Log.i(TAG, "realtime_speaker ignore arm already stopped epoch=" + ep);
+                return;
+            }
+            realtimeSpeakerArmedEpoch = ep;
+            realtimeSpeakerEndpoint = endpoint;
+            realtimeSpeakerActive = true;
+            WakeSpeechHelper.class.notifyAll();
+        }
+        Log.i(TAG, "realtime_speaker accept epoch=" + epoch + " endpoint=" + endpoint);
+    }
+
+    public static void stopRealtimeSpeakerDownlink() {
+        stopRealtimeSpeakerDownlink(0);
+    }
+
+    public static void stopRealtimeSpeakerDownlink(int epoch) {
+        synchronized (WakeSpeechHelper.class) {
+            int ep = epoch > 0 ? epoch : realtimeSpeakerArmedEpoch;
+            if (realtimeSpeakerActive && epoch > 0 && epoch != realtimeSpeakerArmedEpoch) {
+                Log.i(TAG, "realtime_speaker ignore stop epoch=" + epoch
+                        + " armed=" + realtimeSpeakerArmedEpoch);
+                return;
+            }
+            boolean wasActive = realtimeSpeakerActive || realtimeSpeakerEndpoint != null;
+            realtimeSpeakerActive = false;
+            realtimeSpeakerEndpoint = null;
+            if (ep > realtimeSpeakerStoppedEpoch) {
+                realtimeSpeakerStoppedEpoch = ep;
+            }
+            WakeSpeechHelper.class.notifyAll();
+            if (wasActive) {
+                Log.i(TAG, "realtime_speaker stop requested epoch=" + ep);
+            }
+        }
+    }
+
+    private static AudioTrack openRealtimeSpeakerTrack() {
+        final int streamType = AudioManager.STREAM_VOICE_CALL;
+        final int channelConfig = AudioFormat.CHANNEL_OUT_MONO;
+        final int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
+        int minBuf = AudioTrack.getMinBufferSize(
+                REALTIME_SPEAKER_SAMPLE_RATE, channelConfig, audioFormat);
+        if (minBuf <= 0) {
+            minBuf = 4800;
+        }
+        final int bufSize = Math.max(4800, minBuf);
+        return new AudioTrack(
+                streamType,
+                REALTIME_SPEAKER_SAMPLE_RATE,
+                channelConfig,
+                audioFormat,
+                bufSize,
+                AudioTrack.MODE_STREAM);
+    }
+
+    private static void flushRealtimeSpeakerTrack(AudioTrack track) {
+        if (track == null) {
+            return;
+        }
+        try {
+            if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause();
+            }
+            track.flush();
+            track.play();
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_speaker flush failed", t);
+        }
+    }
+
+    private static void releaseRealtimeSpeakerTrack(AudioTrack track) {
+        if (track == null) {
+            return;
+        }
+        try {
+            if (track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                track.stop();
+            }
+        } catch (Throwable ignored) {}
+        try {
+            track.release();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void runRealtimeSpeakerLoop(final int mySeq) {
+        Log.i(TAG, "realtime_speaker worker loop seq=" + mySeq);
+        AudioTrack track = null;
+        try {
+            while (mySeq == realtimeSpeakerSeq) {
+                final String endpoint;
+                final boolean armed;
+                synchronized (WakeSpeechHelper.class) {
+                    endpoint = realtimeSpeakerEndpoint;
+                    armed = realtimeSpeakerActive && endpoint != null && !endpoint.isEmpty();
+                    if (!armed) {
+                        if (track != null) {
+                            releaseRealtimeSpeakerTrack(track);
+                            track = null;
+                            synchronized (WakeSpeechHelper.class) {
+                                if (realtimeSpeakerTrack != null) {
+                                    realtimeSpeakerTrack = null;
+                                }
+                            }
+                        }
+                        try {
+                            WakeSpeechHelper.class.wait(250L);
+                        } catch (InterruptedException ignored) {
+                        }
+                        if (mySeq != realtimeSpeakerSeq) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if (track == null) {
+                    track = openRealtimeSpeakerTrack();
+                    synchronized (WakeSpeechHelper.class) {
+                        realtimeSpeakerTrack = track;
+                    }
+                    track.play();
+                    Log.i(TAG, "realtime_speaker track play seq=" + mySeq);
+                }
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(endpoint);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(3000);
+                    conn.setReadTimeout(15000);
+                    conn.setRequestMethod("GET");
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        Log.w(TAG, "realtime_speaker pull failed code=" + code + " seq=" + mySeq);
+                        SystemClock.sleep(200L);
+                        continue;
+                    }
+                    byte[] buf = new byte[4096];
+                    try (InputStream in = conn.getInputStream()) {
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            synchronized (WakeSpeechHelper.class) {
+                                if (mySeq != realtimeSpeakerSeq
+                                        || !realtimeSpeakerActive
+                                        || realtimeSpeakerEndpoint == null) {
+                                    break;
+                                }
+                            }
+                            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                track.play();
+                            }
+                            int offset = 0;
+                            while (offset < n) {
+                                int wrote;
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    wrote = track.write(buf, offset, n - offset, AudioTrack.WRITE_BLOCKING);
+                                } else {
+                                    wrote = track.write(buf, offset, n - offset);
+                                }
+                                if (wrote <= 0) {
+                                    break;
+                                }
+                                offset += wrote;
+                            }
+                        }
+                    }
+                    flushRealtimeSpeakerTrack(track);
+                    Log.i(TAG, "realtime_speaker stream ended -> flush seq=" + mySeq);
+                } catch (Throwable t) {
+                    Log.w(TAG, "realtime_speaker pull error seq=" + mySeq, t);
+                    SystemClock.sleep(200L);
+                } finally {
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                }
+                synchronized (WakeSpeechHelper.class) {
+                    if (!realtimeSpeakerActive || mySeq != realtimeSpeakerSeq) {
+                        break;
+                    }
+                }
+            }
+        } finally {
+            synchronized (WakeSpeechHelper.class) {
+                if (realtimeSpeakerTrack == track) {
+                    realtimeSpeakerTrack = null;
+                }
+            }
+            releaseRealtimeSpeakerTrack(track);
+            Log.i(TAG, "realtime_speaker stopped seq=" + mySeq);
+        }
     }
 
     /**
@@ -664,6 +900,7 @@ public final class WakeSpeechHelper {
                 Log.i(TAG, "realtime_mic stop requested epoch=" + ep);
             }
         }
+        stopRealtimeSpeakerDownlink(epoch);
     }
 
     private static void releaseAudioRecord(AudioRecord rec) {

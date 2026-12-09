@@ -8,8 +8,8 @@ AcousticEchoCanceler on that object's session. Leaving the uplink, including
 an abnormal exit, restores the saved mode and speakerphone and releases the
 canceler. Standby must not stay in communication mode.
 
-Downlink stays on the host adb speaker_alarm path. This test does not accept
-an AudioTrack(STREAM_VOICE_CALL) replacement. MiVpm is not stopped.
+Downlink uses one persistent AudioTrack (STREAM_VOICE_CALL, 24 kHz mono PCM16)
+pulling raw PCM from GET /api/realtime/speaker on the host. MiVpm is not stopped.
 """
 
 from __future__ import annotations
@@ -211,10 +211,25 @@ def test_realtime_capture_keeps_voice_communication_and_enables_aec_before_start
 
     assert "sherpa" not in src.lower()
     assert "你好问问" not in src
-    assert "new AudioTrack(" not in src
 
 
-def test_realtime_route_does_not_stop_mivpm_or_replace_speaker_alarm(
+def test_realtime_downlink_uses_persistent_voice_call_audiotrack() -> None:
+    src = _helper()
+    assert "new AudioTrack(" in src
+    assert "AudioTrack.MODE_STREAM" in src
+    assert "STREAM_VOICE_CALL" in src
+    assert "REALTIME_SPEAKER_SAMPLE_RATE" in src
+    assert "24000" in src
+    assert "CHANNEL_OUT_MONO" in src
+    assert "ENCODING_PCM_16BIT" in src
+    assert "/api/realtime/speaker" in src
+    assert "Math.max(4800" in src
+    speaker_loop = _body(src, "runRealtimeSpeakerLoop")
+    assert "flushRealtimeSpeakerTrack" in speaker_loop
+    assert "WRITE_BLOCKING" in speaker_loop or "track.write(" in speaker_loop
+
+
+def test_realtime_route_does_not_stop_mivpm_and_uses_speaker_stream_sink(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def adb_must_not_run(*args: str, **kwargs: object) -> None:
@@ -227,9 +242,8 @@ def test_realtime_route_does_not_stop_mivpm_or_replace_speaker_alarm(
     assert 'adb("shell", "stop", "mivpm")' not in bridge_src
     assert 'kill", "-STOP"' not in bridge_src
     assert "VOICE_COMMUNICATION" in bridge_src
+    assert "speaker_stream" in bridge_src
 
     playback = PLAYBACK.read_text(encoding="utf-8")
-    assert "class SpeakerAlarmRealtimePlaybackSink" in playback
-    assert "build_speaker_alarm_play_adb_args" in playback
-    assert "STREAM_VOICE_CALL" not in playback
-    assert "AudioTrack" not in playback
+    assert "class SpeakerStreamRealtimePlaybackSink" in playback
+    assert "iter_stream_chunks" in playback
