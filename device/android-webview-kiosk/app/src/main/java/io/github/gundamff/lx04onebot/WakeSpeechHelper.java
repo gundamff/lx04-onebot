@@ -395,8 +395,46 @@ public final class WakeSpeechHelper {
                 AudioTrack.MODE_STREAM);
     }
 
+    private static boolean isRealtimeSpeakerTrackInitialized(AudioTrack track) {
+        return track != null && track.getState() == AudioTrack.STATE_INITIALIZED;
+    }
+
+    private static boolean startRealtimeSpeakerPlayback(AudioTrack track) {
+        if (!isRealtimeSpeakerTrackInitialized(track)) {
+            Log.w(TAG, "realtime_speaker play skipped uninitialized state="
+                    + (track == null ? "null" : track.getState()));
+            return false;
+        }
+        try {
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                track.play();
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_speaker play failed", t);
+            return false;
+        }
+    }
+
+    private static int writeRealtimeSpeakerPcm(AudioTrack track, byte[] buf, int offset, int length) {
+        if (!isRealtimeSpeakerTrackInitialized(track)) {
+            return -1;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                return track.write(buf, offset, length, AudioTrack.WRITE_BLOCKING);
+            }
+            return track.write(buf, offset, length);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_speaker write failed", t);
+            return -1;
+        }
+    }
+
     private static void flushRealtimeSpeakerTrack(AudioTrack track) {
-        if (track == null) {
+        if (!isRealtimeSpeakerTrackInitialized(track)) {
+            Log.w(TAG, "realtime_speaker flush skipped uninitialized state="
+                    + (track == null ? "null" : track.getState()));
             return;
         }
         try {
@@ -404,7 +442,7 @@ public final class WakeSpeechHelper {
                 track.pause();
             }
             track.flush();
-            track.play();
+            startRealtimeSpeakerPlayback(track);
         } catch (Throwable t) {
             Log.w(TAG, "realtime_speaker flush failed", t);
         }
@@ -429,95 +467,145 @@ public final class WakeSpeechHelper {
         AudioTrack track = null;
         try {
             while (mySeq == realtimeSpeakerSeq) {
-                final String endpoint;
-                final boolean armed;
-                synchronized (WakeSpeechHelper.class) {
-                    endpoint = realtimeSpeakerEndpoint;
-                    armed = realtimeSpeakerActive && endpoint != null && !endpoint.isEmpty();
-                    if (!armed) {
-                        if (track != null) {
-                            releaseRealtimeSpeakerTrack(track);
-                            track = null;
-                            synchronized (WakeSpeechHelper.class) {
+                try {
+                    final String endpoint;
+                    synchronized (WakeSpeechHelper.class) {
+                        endpoint = realtimeSpeakerEndpoint;
+                        final boolean armed = realtimeSpeakerActive
+                                && endpoint != null && !endpoint.isEmpty();
+                        if (!armed) {
+                            if (track != null) {
+                                releaseRealtimeSpeakerTrack(track);
+                                track = null;
                                 if (realtimeSpeakerTrack != null) {
                                     realtimeSpeakerTrack = null;
                                 }
                             }
+                            try {
+                                WakeSpeechHelper.class.wait(250L);
+                            } catch (InterruptedException ignored) {
+                            }
+                            if (mySeq != realtimeSpeakerSeq) {
+                                break;
+                            }
+                            continue;
                         }
-                        try {
-                            WakeSpeechHelper.class.wait(250L);
-                        } catch (InterruptedException ignored) {
+                        if (track == null && !realtimeCallRouteHeld) {
+                            try {
+                                WakeSpeechHelper.class.wait(250L);
+                            } catch (InterruptedException ignored) {
+                            }
+                            if (mySeq != realtimeSpeakerSeq) {
+                                break;
+                            }
+                            continue;
                         }
-                        if (mySeq != realtimeSpeakerSeq) {
+                    }
+                    if (track == null) {
+                        AudioTrack opened = openRealtimeSpeakerTrack();
+                        if (!isRealtimeSpeakerTrackInitialized(opened)) {
+                            Log.w(TAG, "realtime_speaker track open uninitialized state="
+                                    + (opened == null ? "null" : opened.getState())
+                                    + " seq=" + mySeq);
+                            releaseRealtimeSpeakerTrack(opened);
+                            SystemClock.sleep(200L);
+                            continue;
+                        }
+                        if (!startRealtimeSpeakerPlayback(opened)) {
+                            releaseRealtimeSpeakerTrack(opened);
+                            SystemClock.sleep(200L);
+                            continue;
+                        }
+                        track = opened;
+                        synchronized (WakeSpeechHelper.class) {
+                            realtimeSpeakerTrack = track;
+                        }
+                        Log.i(TAG, "realtime_speaker track play seq=" + mySeq);
+                    }
+                    HttpURLConnection conn = null;
+                    try {
+                        URL url = new URL(endpoint);
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setConnectTimeout(3000);
+                        conn.setReadTimeout(15000);
+                        conn.setRequestMethod("GET");
+                        int code = conn.getResponseCode();
+                        if (code < 200 || code >= 300) {
+                            Log.w(TAG, "realtime_speaker pull failed code=" + code + " seq=" + mySeq);
+                            SystemClock.sleep(200L);
+                            continue;
+                        }
+                        byte[] buf = new byte[4096];
+                        try (InputStream in = conn.getInputStream()) {
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                synchronized (WakeSpeechHelper.class) {
+                                    if (mySeq != realtimeSpeakerSeq
+                                            || !realtimeSpeakerActive
+                                            || realtimeSpeakerEndpoint == null) {
+                                        break;
+                                    }
+                                }
+                                if (!startRealtimeSpeakerPlayback(track)) {
+                                    releaseRealtimeSpeakerTrack(track);
+                                    synchronized (WakeSpeechHelper.class) {
+                                        if (realtimeSpeakerTrack == track) {
+                                            realtimeSpeakerTrack = null;
+                                        }
+                                    }
+                                    track = null;
+                                    break;
+                                }
+                                int offset = 0;
+                                while (offset < n) {
+                                    int wrote = writeRealtimeSpeakerPcm(track, buf, offset, n - offset);
+                                    if (wrote <= 0) {
+                                        releaseRealtimeSpeakerTrack(track);
+                                        synchronized (WakeSpeechHelper.class) {
+                                            if (realtimeSpeakerTrack == track) {
+                                                realtimeSpeakerTrack = null;
+                                            }
+                                        }
+                                        track = null;
+                                        offset = n;
+                                        break;
+                                    }
+                                    offset += wrote;
+                                }
+                                if (track == null) {
+                                    break;
+                                }
+                            }
+                        }
+                        if (track != null) {
+                            flushRealtimeSpeakerTrack(track);
+                            Log.i(TAG, "realtime_speaker stream ended -> flush seq=" + mySeq);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "realtime_speaker pull error seq=" + mySeq, t);
+                        SystemClock.sleep(200L);
+                    } finally {
+                        if (conn != null) {
+                            conn.disconnect();
+                        }
+                    }
+                    synchronized (WakeSpeechHelper.class) {
+                        if (!realtimeSpeakerActive || mySeq != realtimeSpeakerSeq) {
                             break;
                         }
-                        continue;
                     }
-                }
-                if (track == null) {
-                    track = openRealtimeSpeakerTrack();
-                    synchronized (WakeSpeechHelper.class) {
-                        realtimeSpeakerTrack = track;
-                    }
-                    track.play();
-                    Log.i(TAG, "realtime_speaker track play seq=" + mySeq);
-                }
-                HttpURLConnection conn = null;
-                try {
-                    URL url = new URL(endpoint);
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(3000);
-                    conn.setReadTimeout(15000);
-                    conn.setRequestMethod("GET");
-                    int code = conn.getResponseCode();
-                    if (code < 200 || code >= 300) {
-                        Log.w(TAG, "realtime_speaker pull failed code=" + code + " seq=" + mySeq);
-                        SystemClock.sleep(200L);
-                        continue;
-                    }
-                    byte[] buf = new byte[4096];
-                    try (InputStream in = conn.getInputStream()) {
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            synchronized (WakeSpeechHelper.class) {
-                                if (mySeq != realtimeSpeakerSeq
-                                        || !realtimeSpeakerActive
-                                        || realtimeSpeakerEndpoint == null) {
-                                    break;
-                                }
-                            }
-                            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                                track.play();
-                            }
-                            int offset = 0;
-                            while (offset < n) {
-                                int wrote;
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    wrote = track.write(buf, offset, n - offset, AudioTrack.WRITE_BLOCKING);
-                                } else {
-                                    wrote = track.write(buf, offset, n - offset);
-                                }
-                                if (wrote <= 0) {
-                                    break;
-                                }
-                                offset += wrote;
+                } catch (Throwable t) {
+                    Log.e(TAG, "realtime_speaker loop iteration failed seq=" + mySeq, t);
+                    if (track != null) {
+                        releaseRealtimeSpeakerTrack(track);
+                        synchronized (WakeSpeechHelper.class) {
+                            if (realtimeSpeakerTrack == track) {
+                                realtimeSpeakerTrack = null;
                             }
                         }
+                        track = null;
                     }
-                    flushRealtimeSpeakerTrack(track);
-                    Log.i(TAG, "realtime_speaker stream ended -> flush seq=" + mySeq);
-                } catch (Throwable t) {
-                    Log.w(TAG, "realtime_speaker pull error seq=" + mySeq, t);
                     SystemClock.sleep(200L);
-                } finally {
-                    if (conn != null) {
-                        conn.disconnect();
-                    }
-                }
-                synchronized (WakeSpeechHelper.class) {
-                    if (!realtimeSpeakerActive || mySeq != realtimeSpeakerSeq) {
-                        break;
-                    }
                 }
             }
         } finally {

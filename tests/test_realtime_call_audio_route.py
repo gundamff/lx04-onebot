@@ -226,7 +226,23 @@ def test_realtime_downlink_uses_persistent_voice_call_audiotrack() -> None:
     assert "Math.max(4800" in src
     speaker_loop = _body(src, "runRealtimeSpeakerLoop")
     assert "flushRealtimeSpeakerTrack" in speaker_loop
-    assert "WRITE_BLOCKING" in speaker_loop or "track.write(" in speaker_loop
+    assert "WRITE_BLOCKING" in speaker_loop or "writeRealtimeSpeakerPcm" in speaker_loop
+
+
+def test_realtime_downlink_waits_for_call_route_and_validates_audiotrack_state() -> None:
+    src = _helper()
+    speaker_loop = _body(src, "runRealtimeSpeakerLoop")
+    open_idx = speaker_loop.index("openRealtimeSpeakerTrack")
+    assert "realtimeCallRouteHeld" in speaker_loop
+    assert speaker_loop.index("realtimeCallRouteHeld") < open_idx
+    assert "STATE_INITIALIZED" in src
+    assert "isRealtimeSpeakerTrackInitialized" in src
+    assert "startRealtimeSpeakerPlayback" in src
+    assert speaker_loop.count("track.play()") == 0
+    flush_body = _body(src, "flushRealtimeSpeakerTrack")
+    assert flush_body.count("track.play()") == 0
+    assert "startRealtimeSpeakerPlayback" in flush_body
+    assert "realtime_speaker loop iteration failed" in speaker_loop
 
 
 def test_realtime_route_does_not_stop_mivpm_and_uses_speaker_stream_sink(
