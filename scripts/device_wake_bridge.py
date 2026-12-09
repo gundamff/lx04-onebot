@@ -315,9 +315,11 @@ _mute_guard: AudioServiceMuteGuard | None = None
 _runtime_conversation_mode: str | None = None
 _runtime_realtime_handoff: bool | None = None
 _realtime_session_active: bool = False
-# True while this bridge owes a SIGCONT to MiVpmService (SIGSTOP'd for realtime mic).
+# True while this bridge owes a start mivpm (init svc stopped for realtime mic).
 _mivpm_paused_for_realtime: bool = False
 _mivpm_lock = threading.RLock()
+# Monotonic time when the first continuous mic PCM arrived (ceiling clock).
+_realtime_first_pcm_at: float = 0.0
 _realtime_poll_error_since: float = 0.0
 _realtime_activity_sig: tuple | None = None
 _realtime_activity_at: float = 0.0
@@ -1716,36 +1718,39 @@ def _mivpm_proc_state(pid: str) -> str:
 
 
 def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
-    """SIGSTOP Xiaomi always-on VPM so continuous AudioRecord can hear the mic.
+    """Stop init service ``mivpm`` so continuous AudioRecord can hear the mic.
 
-    LX04 keeps ``MiVpmService`` on VOICE_RECOGNITION (AudioIn) forever. A second
-    AudioRecord then reads near-silence (peak ~0-10) even with RECORD_AUDIO
-    granted — which is why human Path B handoffs posted thousands of frames with
-    ``user_speech_seen=false``. Freezing VPM for the realtime window lets our
-    recorder own the builtin mic; ``_resume_mivpm_after_realtime_mic`` CONT/start
-    restores wake-word pickup.
+    LX04 keeps ``MiVpmService`` (init svc ``mivpm``) on VOICE_RECOGNITION
+    (AudioIn) forever. ``kill -STOP`` freezes the process but **does not**
+    release the HAL input — a second AudioRecord then reads near-silence
+    (peak ~0-10). ``adb shell stop mivpm`` tears the service down and the
+    AudioIn thread disappears; ``_resume_mivpm_after_realtime_mic`` runs
+    ``start mivpm`` to restore wake-word pickup.
     """
     if not SERIAL:
         return False
-    try:
-        res = adb("shell", "pidof", "MiVpmService")
-        pid = (res.stdout or "").strip()
-    except Exception as exc:
-        log(f"MiVpm pidof failed ({reason}): {exc}")
-        return False
-    if not pid:
-        log(f"MiVpm not running ({reason})")
-        return False
-    pid = pid.split()[0]
-    # Mark BEFORE the STOP so any exit path owes a resume even if adb dies mid-call.
+    # Mark BEFORE the stop so any exit path owes a resume even if adb dies mid-call.
     _set_mivpm_paused(True)
     try:
-        res = adb("shell", "kill", "-STOP", str(pid))
-        log(f"MiVpm SIGSTOP pid={pid} rc={res.returncode} ({reason})")
-        return res.returncode == 0
+        res = adb("shell", "stop", "mivpm")
+        log(f"MiVpm stop mivpm rc={res.returncode} ({reason})")
     except Exception as exc:
-        log(f"MiVpm SIGSTOP failed pid={pid} ({reason}): {exc}")
+        log(f"MiVpm stop mivpm failed ({reason}): {exc}")
         return False
+    # Confirm the process is gone (init ctl is the source of truth).
+    time.sleep(0.15)
+    try:
+        pid = (adb("shell", "pidof", "MiVpmService").stdout or "").strip()
+        svc = (adb("shell", "getprop", "init.svc.mivpm").stdout or "").strip()
+    except Exception as exc:
+        log(f"MiVpm stop verify failed ({reason}): {exc}")
+        return res.returncode == 0
+    ok = (not pid) and svc in {"stopped", ""}
+    log(f"MiVpm after stop pid={pid or 'none'} svc={svc or 'unknown'} ok={ok} ({reason})")
+    if not ok and res.returncode == 0:
+        # Race: init may still be shutting down; treat ctl success as pause owed.
+        ok = True
+    return ok
 
 
 def _set_mivpm_paused(value: bool) -> None:
@@ -1758,49 +1763,47 @@ def is_mivpm_paused_for_realtime() -> bool:
 
 
 def _resume_mivpm_after_realtime_mic(*, reason: str = "", force: bool = False) -> bool:
-    """Idempotently SIGCONT / start MiVpmService after the realtime mic is released.
+    """Idempotently ``start mivpm`` after the realtime mic is released.
 
     Runs when this bridge paused MiVpm (``_mivpm_paused_for_realtime``) or when
-    ``force`` is set (bridge exit / startup / hangup belt-and-suspenders). The
-    process is verified via /proc state: if it is still ``T`` after SIGCONT, or the
-    pid is missing, ``start MiVpmService`` is issued. Returns True when MiVpm is
-    running and not stopped (or when there is nothing to do).
+    ``force`` is set (bridge exit / startup / hangup belt-and-suspenders).
+    Returns True when ``init.svc.mivpm`` is running with a live pid (or when
+    there is nothing to do).
     """
     if not SERIAL:
         return True
     with _mivpm_lock:
         if not _mivpm_paused_for_realtime and not force:
             return True
-        pid = ""
-        try:
-            res = adb("shell", "pidof", "MiVpmService")
-            pid = (res.stdout or "").strip()
-        except Exception as exc:
-            log(f"MiVpm pidof failed ({reason}): {exc}")
         ok = False
-        if pid:
-            pid = pid.split()[0]
-            for attempt in (1, 2):
-                try:
-                    res = adb("shell", "kill", "-CONT", str(pid))
-                    log(f"MiVpm SIGCONT pid={pid} rc={res.returncode} try={attempt} ({reason})")
-                except Exception as exc:
-                    log(f"MiVpm SIGCONT failed pid={pid} ({reason}): {exc}")
-                state = _mivpm_proc_state(pid)
-                if state != "T":
-                    ok = True
-                    break
-                log(f"MiVpm still State: T after SIGCONT pid={pid} ({reason})")
-        if not ok:
+        for attempt in (1, 2, 3):
             try:
-                adb("shell", "start", "MiVpmService")
-                log(f"MiVpm start service ({reason}; pid={pid or 'missing'})")
-                time.sleep(0.4)
+                # Prefer init ctl. Also CONT any leftover T-state pid from older bridges.
+                pid = (adb("shell", "pidof", "MiVpmService").stdout or "").strip()
+                if pid:
+                    pid = pid.split()[0]
+                    state = _mivpm_proc_state(pid)
+                    if state == "T":
+                        try:
+                            adb("shell", "kill", "-CONT", str(pid))
+                            log(f"MiVpm SIGCONT leftover pid={pid} try={attempt} ({reason})")
+                        except Exception as exc:
+                            log(f"MiVpm leftover CONT failed pid={pid} ({reason}): {exc}")
+                res = adb("shell", "start", "mivpm")
+                log(f"MiVpm start mivpm rc={res.returncode} try={attempt} ({reason})")
+                time.sleep(0.35)
                 new_pid = ((adb("shell", "pidof", "MiVpmService").stdout or "").strip().split() or [""])[0]
-                ok = bool(new_pid) and _mivpm_proc_state(new_pid) != "T"
-                log(f"MiVpm after start pid={new_pid or 'missing'} ok={ok} ({reason})")
+                svc = (adb("shell", "getprop", "init.svc.mivpm").stdout or "").strip()
+                state = _mivpm_proc_state(new_pid) if new_pid else ""
+                ok = bool(new_pid) and svc == "running" and state != "T"
+                log(
+                    f"MiVpm after start pid={new_pid or 'missing'} svc={svc or 'unknown'} "
+                    f"state={state or '?'} ok={ok} ({reason})"
+                )
+                if ok:
+                    break
             except Exception as exc:
-                log(f"MiVpm start failed ({reason}): {exc}")
+                log(f"MiVpm start mivpm failed try={attempt} ({reason}): {exc}")
         if ok:
             _set_mivpm_paused(False)
         # On failure keep the owed-resume flag so the next release path retries.
@@ -2333,17 +2336,30 @@ def poll_realtime_session_status(
         return "standby_stopped"
 
     elapsed = time.monotonic() - started_at
-    # Hard no-speech ceiling: nobody spoke, no transcript, no reply. End the session
-    # (resumes MiVpm) instead of idling with the wake word frozen.
+    # Ceiling clock starts at first continuous PCM (not arbitration), so the
+    # 12–15s mic-open delay does not burn the whole no-speech budget. If the
+    # mic never opens, fall back to session elapsed. Skip while speaking /
+    # thinking — stall watchdog still ends stuck sessions and resumes mivpm.
+    global _realtime_first_pcm_at
+    if _realtime_first_pcm_at <= 0.0 and (mic_frames > 0 or mic_bytes > 0):
+        _realtime_first_pcm_at = time.monotonic()
+        log(f"realtime first PCM clock armed (frames={mic_frames} bytes={mic_bytes})")
+    ceiling_elapsed = (
+        (time.monotonic() - _realtime_first_pcm_at)
+        if _realtime_first_pcm_at > 0.0
+        else elapsed
+    )
     if (
         not _realtime_turn_has_content(st)
         and REALTIME_NO_SPEECH_SECONDS > 0
-        and elapsed >= REALTIME_NO_SPEECH_SECONDS
+        and ceiling_elapsed >= REALTIME_NO_SPEECH_SECONDS
+        and orb_state not in {"speaking", "thinking"}
     ):
         log(
             f"realtime no-speech ceiling hit elapsed={elapsed:.1f}s "
+            f"ceiling_elapsed={ceiling_elapsed:.1f}s "
             f"(speech_seen={st.get('user_speech_seen')} idle_waiting={st.get('idle_waiting_for_user_audio')} "
-            f"orb={orb_state}) -> stop host + standby"
+            f"orb={orb_state} pcm_armed={_realtime_first_pcm_at > 0.0}) -> stop host + standby"
         )
         try:
             api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
@@ -2566,25 +2582,26 @@ def _start_realtime_handoff_session_impl(
 
     if use_adb:
         _suppress_official_record_audio("realtime_mic")
-        # Freeze always-on MiVpmService first; otherwise AudioRecord stays near-silent.
+        # stop mivpm (init ctl) first — SIGSTOP does not release AudioIn HAL.
         try:
             _pause_mivpm_for_realtime_mic(reason=f"handoff_epoch_{epoch}")
         except Exception as exc:
             log(f"realtime MiVpm pause failed: {exc}")
-        # Release XiaoAI capture BEFORE arming AudioRecord. Waiting until after
-        # session/start left a long window where official ASR kept the mic and
-        # our recorder posted near-silence (speech_seen=false, no downlink).
-        try:
-            _release_official_capture_for_realtime(ui_mode=ui_mode, use_adb=use_adb)
-        except Exception as exc:
-            log(f"realtime early official release failed: {exc}")
     origin = _device_reachable_service_origin(api_base) if use_adb else ""
+    # Arm continuous mic IMMEDIATELY after mivpm is down. Do not wait for
+    # KEYCODE_BACK (that alone cost ~4–5s on the morning handoffs).
     if use_adb and origin:
         arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
-    # Intent is only a backup: the main looper may not run it until ASR ends.
-    # An injected frame pump waits until the host session accepts PCM.
     if not mic_factory_set:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
+    # Official release / BACK in parallel — never block mic open on it.
+    if use_adb:
+        threading.Thread(
+            target=_release_official_capture_for_realtime,
+            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
+            name=f"lx04-rt-release-{epoch}",
+            daemon=True,
+        ).start()
 
     payload: dict[str, Any] = {
         "device_handoff": True,
@@ -2628,6 +2645,8 @@ def _start_realtime_handoff_session_impl(
         _realtime_session_epoch = epoch
         _realtime_session_started_at = time.monotonic()
         _realtime_session_seen_non_idle = True  # we already forced listening
+        global _realtime_first_pcm_at
+        _realtime_first_pcm_at = 0.0
 
     log(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
