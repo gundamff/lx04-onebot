@@ -1,0 +1,235 @@
+"""Nabu Doubao-tier call route for the speaker realtime uplink.
+
+The speaker app must follow the takeover Doubao sequence already checked in
+``el.java``: save the current audio mode, switch to MODE_IN_COMMUNICATION,
+force the speakerphone only when no wired headset and no Bluetooth SCO are
+present, open a new VOICE_COMMUNICATION AudioRecord, then enable
+AcousticEchoCanceler on that object's session. Leaving the uplink, including
+an abnormal exit, restores the saved mode and speakerphone and releases the
+canceler. Standby must not stay in communication mode.
+
+Downlink stays on the host adb speaker_alarm path. This test does not accept
+an AudioTrack(STREAM_VOICE_CALL) replacement. MiVpm is not stopped.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+APK_JAVA_DIR = (
+    REPO_ROOT
+    / "device"
+    / "android-webview-kiosk"
+    / "app"
+    / "src"
+    / "main"
+    / "java"
+    / "io"
+    / "github"
+    / "gundamff"
+    / "lx04onebot"
+)
+HELPER = APK_JAVA_DIR / "WakeSpeechHelper.java"
+MANIFEST = REPO_ROOT / "device" / "android-webview-kiosk" / "app" / "src" / "main" / "AndroidManifest.xml"
+PLAYBACK = REPO_ROOT / "src" / "lx04_onebot" / "realtime" / "playback.py"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import device_wake_bridge as bridge  # noqa: E402
+
+
+def _helper() -> str:
+    return HELPER.read_text(encoding="utf-8")
+
+
+def _method_bodies(src: str, name: str) -> list[str]:
+    """Return each Java method body declared as ``name`` (overloads included)."""
+    needle = name + "("
+    bodies: list[str] = []
+    start = 0
+    while True:
+        idx = src.find(needle, start)
+        if idx < 0:
+            break
+        # Skip call sites. A declaration's previous non-space token is a type or "void".
+        prev = src[:idx].rstrip()
+        if prev.endswith(".") or prev.endswith(">"):
+            start = idx + len(needle)
+            continue
+        paren = 0
+        i = idx + len(name)
+        while i < len(src):
+            if src[i] == "(":
+                paren += 1
+            elif src[i] == ")":
+                paren -= 1
+                if paren == 0:
+                    break
+            i += 1
+        brace = src.find("{", i)
+        if brace < 0 or src[i + 1:brace].strip().startswith(";"):
+            start = idx + len(needle)
+            continue
+        # Ignore a call that happens to be preceded by a newline inside arguments.
+        between = src[i + 1:brace]
+        if ";" in between:
+            start = idx + len(needle)
+            continue
+        depth = 0
+        for j in range(brace, len(src)):
+            if src[j] == "{":
+                depth += 1
+            elif src[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append(src[brace:j + 1])
+                    start = j + 1
+                    break
+        else:
+            break
+    return bodies
+
+
+def _body(src: str, name: str) -> str:
+    bodies = _method_bodies(src, name)
+    assert bodies, f"missing method {name}"
+    assert len(bodies) == 1, f"expected one {name}, found {len(bodies)}"
+    return bodies[0]
+
+
+def _strip_first_block(src: str, header: str) -> str:
+    """Remove the first ``header { ... }`` block, braces matched."""
+    idx = src.find(header)
+    assert idx >= 0, header
+    brace = src.find("{", idx)
+    depth = 0
+    for j in range(brace, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[:idx] + src[j + 1:]
+    raise AssertionError(f"unclosed block {header}")
+
+
+def test_realtime_uplink_enters_mode_in_communication_before_capture() -> None:
+    src = _helper()
+    enter = _body(src, "enterRealtimeCallRoute")
+    mode_at = enter.index("setMode(AudioManager.MODE_IN_COMMUNICATION)")
+    assert enter.index("getMode()") < mode_at
+    assert enter.index("isSpeakerphoneOn()") < mode_at
+    assert mode_at < enter.index("isWiredHeadsetOn()")
+    assert enter.index("isWiredHeadsetOn()") < enter.index("isBluetoothScoOn()")
+    speaker_at = enter.index("setSpeakerphoneOn(")
+    assert enter.index("isBluetoothScoOn()") < speaker_at
+    # Speakerphone is forced on only after both route checks. Do not turn it on
+    # unconditionally, and do not skip the call when a headset or SCO is active:
+    # Nabu sets it false on that path.
+    assert "setSpeakerphoneOn(true)" not in enter[:enter.index("isWiredHeadsetOn()")]
+    assert "setSpeakerphoneOn(speakerphone)" in enter or "setSpeakerphoneOn(useSpeaker" in enter
+    assert "realtimeCallRouteHeld" in enter
+    assert "realtimeSavedMode" in enter
+    assert "realtimeSavedSpeakerphone" in enter
+
+    loop = _body(src, "runRealtimeMicLoop")
+    assert loop.index("enterRealtimeCallRoute(") < loop.index("REALTIME_CALL_AUDIO_SOURCES")
+    opened = loop[loop.index("REALTIME_CALL_AUDIO_SOURCES"):loop.index("REALTIME_CALL_AUDIO_SOURCES") + 96]
+    assert "true" in opened
+
+    manifest = MANIFEST.read_text(encoding="utf-8")
+    assert 'android.permission.MODIFY_AUDIO_SETTINGS' in manifest
+
+
+def test_realtime_uplink_restores_mode_on_stop_and_on_failure() -> None:
+    src = _helper()
+    leave = _body(src, "leaveRealtimeCallRoute")
+    assert leave.index("releaseRealtimeAcousticEchoCanceler(") < leave.index("setSpeakerphoneOn(")
+    assert leave.index("setSpeakerphoneOn(") < leave.index("setMode(")
+    assert "realtimeSavedSpeakerphone" in leave
+    assert "realtimeSavedMode" in leave
+    assert "MODE_NORMAL" not in leave
+    assert "MODE_IN_COMMUNICATION" not in leave
+
+    loop = _body(src, "runRealtimeMicLoop")
+    unarmed = loop[:loop.index("enterRealtimeCallRoute(")]
+    assert "if (!armed)" in unarmed
+    # Restore even when the recorder never opened, so standby is not left in call mode.
+    without_recorder_if = _strip_first_block(unarmed, "if (rec != null)")
+    assert "leaveRealtimeCallRoute(" in without_recorder_if
+
+    read_fail = loop[loop.index("realtime_mic read failed"):loop.rindex("finally")]
+    assert "parkRecorder(" in read_fail
+    assert "leaveRealtimeCallRoute(" not in read_fail
+
+    finally_block = loop[loop.rindex("finally"):]
+    assert "leaveRealtimeCallRoute(" in finally_block
+    assert loop.count("leaveRealtimeCallRoute(") == 2
+
+    # A stale STOP must not restore from the caller thread. The capture thread
+    # observes the flag and restores, so a newer epoch cannot be clobbered.
+    stop_src = "\n".join(_method_bodies(src, "stopRealtimeMicUplink"))
+    assert "setMode(" not in stop_src
+    assert "leaveRealtimeCallRoute(" not in stop_src
+
+    mode2 = _body(src, "startAudioRecordFallback")
+    assert "enterRealtimeCallRoute(" not in mode2
+    assert "MODE_IN_COMMUNICATION" not in mode2
+
+
+def test_realtime_capture_keeps_voice_communication_and_enables_aec_before_start() -> None:
+    src = _helper()
+    realtime_list = src.split("REALTIME_CALL_AUDIO_SOURCES", 1)[1].split(";", 1)[0]
+    assert "AudioSource.VOICE_COMMUNICATION" in realtime_list
+    assert "AudioSource.MIC" not in realtime_list
+    assert "AudioSource.VOICE_RECOGNITION" not in realtime_list
+
+    opens = _method_bodies(src, "openAudioRecordWithRetryInternal")
+    mode2 = [body for body in opens if "MODE2_AUDIO_SOURCES" in body]
+    assert mode2 and "false" in mode2[0]
+    realtime_open = [body for body in opens if "startRecording()" in body and "attachRealtimeAcousticEchoCanceler(" in body]
+    assert len(realtime_open) == 1
+    opened = realtime_open[0]
+    assert opened.index("attachRealtimeAcousticEchoCanceler(") < opened.index("startRecording()")
+    after_start = opened.split("startRecording()", 1)[1]
+    assert after_start.count("releaseRealtimeAcousticEchoCanceler(") >= 2
+
+    attach = _body(src, "attachRealtimeAcousticEchoCanceler")
+    assert attach.index("AcousticEchoCanceler.isAvailable()") < attach.index("AcousticEchoCanceler.create(")
+    assert "getAudioSessionId()" in attach
+    assert attach.index("getAudioSessionId()") < attach.index("setEnabled(true)")
+    assert attach.index("AcousticEchoCanceler.create(") < attach.index("setEnabled(true)")
+
+    park = _body(src, "parkRecorder")
+    assert park.index("releaseRealtimeAcousticEchoCanceler(") < park.index("releaseAudioRecord(")
+
+    assert "sherpa" not in src.lower()
+    assert "你好问问" not in src
+    assert "new AudioTrack(" not in src
+
+
+def test_realtime_route_does_not_stop_mivpm_or_replace_speaker_alarm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def adb_must_not_run(*args: str, **kwargs: object) -> None:
+        raise AssertionError(f"realtime route must not call adb: {args}")
+
+    monkeypatch.setattr(bridge, "adb", adb_must_not_run)
+    assert bridge._pause_mivpm_for_realtime_mic(reason="call-route") is True
+
+    bridge_src = (SCRIPTS_DIR / "device_wake_bridge.py").read_text(encoding="utf-8")
+    assert 'adb("shell", "stop", "mivpm")' not in bridge_src
+    assert 'kill", "-STOP"' not in bridge_src
+    assert "VOICE_COMMUNICATION" in bridge_src
+
+    playback = PLAYBACK.read_text(encoding="utf-8")
+    assert "class SpeakerAlarmRealtimePlaybackSink" in playback
+    assert "build_speaker_alarm_play_adb_args" in playback
+    assert "STREAM_VOICE_CALL" not in playback
+    assert "AudioTrack" not in playback

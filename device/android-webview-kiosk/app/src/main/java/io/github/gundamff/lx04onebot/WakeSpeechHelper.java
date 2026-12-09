@@ -9,6 +9,7 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -76,10 +77,12 @@ public final class WakeSpeechHelper {
             MediaRecorder.AudioSource.DEFAULT
     };
     /**
-     * Doubao realtime: Android call-capture source (AEC/AGC), MediaRecorder
-     * AudioSource.VOICE_COMMUNICATION. deploy-nabu-lx04 says the Doubao tier
-     * uses this source. The coexist "reuse wake mic session" path needs the
-     * wake engine's own AudioRecord, which this app does not own.
+     * Doubao realtime opens a new AudioRecord on VOICE_COMMUNICATION
+     * (16 kHz, mono, PCM16). Before that recorder starts, the capture thread
+     * switches the device to MODE_IN_COMMUNICATION and, when no wired headset
+     * and no Bluetooth SCO are connected, turns the speakerphone on.
+     * AcousticEchoCanceler is attached to this recorder's own session.
+     * MiVpm keeps the wake mic. Downlink stays on the host speaker_alarm path.
      */
     private static final int[] REALTIME_CALL_AUDIO_SOURCES = new int[]{
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
@@ -123,6 +126,15 @@ public final class WakeSpeechHelper {
     private static volatile int realtimeMicStoppedEpoch = 0;
     private static Thread realtimeMicThread = null;
     private static AudioRecord realtimeMicRecord = null;
+    /** Application context captured when the uplink is armed. The capture thread reads it. */
+    private static volatile Context realtimeMicContext;
+    /** True only while this process has switched the device into the call route. Capture thread only. */
+    private static boolean realtimeCallRouteHeld;
+    private static int realtimeSavedMode;
+    private static boolean realtimeSavedSpeakerphone;
+    private static AudioManager realtimeCallAudioManager;
+    private static AcousticEchoCanceler realtimeMicAec;
+    private static boolean realtimeCallRouteMissingLogged;
     private static volatile int sessionSeq = 0;
     private static long lastStartAtMs = 0L;
 
@@ -271,6 +283,10 @@ public final class WakeSpeechHelper {
                         + " prev_stopped=" + realtimeMicStoppedEpoch);
                 realtimeMicStoppedEpoch = Math.max(0, ep - 1);
             }
+            if (context != null) {
+                Context app = context.getApplicationContext();
+                realtimeMicContext = app != null ? app : context;
+            }
             realtimeMicArmedEpoch = ep;
             realtimeMicEndpoint = endpoint;
             realtimeMicActive = true;
@@ -282,7 +298,8 @@ public final class WakeSpeechHelper {
     /**
      * Capture thread: opens the call-capture AudioRecord off the main looper and
      * keeps it across host 400s. MiVpm stays the owner of wake and arbitration.
-     * Parks this recorder only when disarmed. A second wake re-arms it.
+     * The device stays in MODE_IN_COMMUNICATION only while this uplink is armed.
+     * Parking, stop, and an abnormal exit restore the previous mode and speakerphone.
      */
     private static void runRealtimeMicLoop(final int myMicSeq) {
         Log.i(TAG, "realtime_mic worker loop seq=" + myMicSeq);
@@ -304,6 +321,8 @@ public final class WakeSpeechHelper {
                         capturePrepared = false;
                         Log.i(TAG, "realtime_mic parked seq=" + myMicSeq);
                     }
+                    // Standby must not keep MODE_IN_COMMUNICATION, including when open never succeeded.
+                    leaveRealtimeCallRoute();
                     synchronized (WakeSpeechHelper.class) {
                         if (myMicSeq != realtimeMicSeq) {
                             return;
@@ -329,12 +348,14 @@ public final class WakeSpeechHelper {
                     capturePrepared = true;
                 }
                 if (rec == null) {
+                    enterRealtimeCallRoute();
                     rec = openAudioRecordWithRetryInternal(
                             () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
                             "realtimeMic=" + myMicSeq,
                             REALTIME_MIC_OPEN_ATTEMPTS,
                             REALTIME_MIC_RETRY_SLEEP_MS,
-                            REALTIME_CALL_AUDIO_SOURCES
+                            REALTIME_CALL_AUDIO_SOURCES,
+                            true
                     );
                     if (rec == null) {
                         if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
@@ -462,12 +483,146 @@ public final class WakeSpeechHelper {
             if (rec != null) {
                 parkRecorder(rec);
             }
+            // Abnormal exit and worker replacement restore the route too.
+            leaveRealtimeCallRoute();
             Log.i(TAG, "realtime_mic stopped seq=" + myMicSeq);
+        }
+    }
+
+    /**
+     * Save the current route, then switch the device to call mode before the
+     * realtime recorder starts. Idempotent while the uplink stays armed.
+     * Speakerphone is on only when neither a wired headset nor Bluetooth SCO is active.
+     */
+    private static void enterRealtimeCallRoute() {
+        if (realtimeCallRouteHeld) {
+            return;
+        }
+        Context context = realtimeMicContext;
+        if (context == null) {
+            if (!realtimeCallRouteMissingLogged) {
+                realtimeCallRouteMissingLogged = true;
+                Log.w(TAG, "realtime_mic call route skipped: no context");
+            }
+            return;
+        }
+        AudioManager am;
+        try {
+            am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_mic call route skipped: AudioManager", t);
+            return;
+        }
+        if (am == null) {
+            Log.w(TAG, "realtime_mic call route skipped: AudioManager null");
+            return;
+        }
+        final int savedMode = am.getMode();
+        final boolean savedSpeaker = am.isSpeakerphoneOn();
+        realtimeSavedMode = savedMode;
+        realtimeSavedSpeakerphone = savedSpeaker;
+        realtimeCallAudioManager = am;
+        try {
+            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        } catch (Throwable t) {
+            Log.e(TAG, "realtime_mic setMode MODE_IN_COMMUNICATION failed", t);
+            return;
+        }
+        realtimeCallRouteHeld = true;
+        realtimeCallRouteMissingLogged = false;
+        boolean speakerphone = false;
+        try {
+            if (!am.isWiredHeadsetOn() && !am.isBluetoothScoOn()) {
+                speakerphone = true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_mic headset check failed", t);
+        }
+        try {
+            am.setSpeakerphoneOn(speakerphone);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_mic setSpeakerphoneOn failed", t);
+        }
+        Log.i(TAG, "realtime_mic call route MODE_IN_COMMUNICATION savedMode=" + savedMode
+                + " speakerphone=" + speakerphone);
+    }
+
+    /**
+     * Release the echo canceler, then restore the speakerphone and audio mode
+     * saved when the call route was entered. Safe to call more than once.
+     */
+    private static void leaveRealtimeCallRoute() {
+        releaseRealtimeAcousticEchoCanceler();
+        if (!realtimeCallRouteHeld) {
+            return;
+        }
+        realtimeCallRouteHeld = false;
+        AudioManager am = realtimeCallAudioManager;
+        realtimeCallAudioManager = null;
+        final int savedMode = realtimeSavedMode;
+        final boolean savedSpeaker = realtimeSavedSpeakerphone;
+        if (am == null) {
+            Log.w(TAG, "realtime_mic call route restore skipped: AudioManager null savedMode=" + savedMode);
+            return;
+        }
+        try {
+            am.setSpeakerphoneOn(savedSpeaker);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime_mic restore speakerphone failed", t);
+        }
+        try {
+            am.setMode(savedMode);
+        } catch (Throwable t) {
+            Log.e(TAG, "realtime_mic restore mode failed savedMode=" + savedMode, t);
+        }
+        Log.i(TAG, "realtime_mic call route restored mode=" + savedMode
+                + " speakerphone=" + savedSpeaker);
+    }
+
+    /** Enable the platform echo canceler on this recorder's session, before startRecording. */
+    private static void attachRealtimeAcousticEchoCanceler(AudioRecord rec) {
+        releaseRealtimeAcousticEchoCanceler();
+        if (rec == null) {
+            return;
+        }
+        if (!AcousticEchoCanceler.isAvailable()) {
+            Log.i(TAG, "realtime_mic AcousticEchoCanceler unavailable");
+            return;
+        }
+        AcousticEchoCanceler created = AcousticEchoCanceler.create(rec.getAudioSessionId());
+        if (created == null) {
+            Log.i(TAG, "realtime_mic AcousticEchoCanceler create returned null session="
+                    + rec.getAudioSessionId());
+            return;
+        }
+        try {
+            created.setEnabled(true);
+        } catch (Throwable t) {
+            try {
+                created.release();
+            } catch (Throwable ignored) {
+            }
+            throw t;
+        }
+        realtimeMicAec = created;
+        Log.i(TAG, "realtime_mic AcousticEchoCanceler enabled session=" + rec.getAudioSessionId());
+    }
+
+    private static void releaseRealtimeAcousticEchoCanceler() {
+        AcousticEchoCanceler aec = realtimeMicAec;
+        realtimeMicAec = null;
+        if (aec == null) {
+            return;
+        }
+        try {
+            aec.release();
+        } catch (Throwable ignored) {
         }
     }
 
     private static void parkRecorder(AudioRecord rec) {
         if (rec == null) {
+            releaseRealtimeAcousticEchoCanceler();
             return;
         }
         synchronized (WakeSpeechHelper.class) {
@@ -475,6 +630,7 @@ public final class WakeSpeechHelper {
                 realtimeMicRecord = null;
             }
         }
+        releaseRealtimeAcousticEchoCanceler();
         releaseAudioRecord(rec);
     }
 
@@ -975,7 +1131,7 @@ public final class WakeSpeechHelper {
             long retrySleepMs
     ) {
         return openAudioRecordWithRetryInternal(
-                continueCheck, label, maxAttempts, retrySleepMs, MODE2_AUDIO_SOURCES);
+                continueCheck, label, maxAttempts, retrySleepMs, MODE2_AUDIO_SOURCES, false);
     }
 
     private static AudioRecord openAudioRecordWithRetryInternal(
@@ -983,7 +1139,8 @@ public final class WakeSpeechHelper {
             String label,
             int maxAttempts,
             long retrySleepMs,
-            int[] sources
+            int[] sources,
+            boolean communicationEchoCancel
     ) {
         // Mode 2 prefers MIC before VOICE_RECOGNITION: on LX04, aivs loopback can
         // distort or attenuate VOICE_RECOGNITION. Realtime passes its own list.
@@ -1018,6 +1175,9 @@ public final class WakeSpeechHelper {
                             rec.release();
                             continue;
                         }
+                        if (communicationEchoCancel) {
+                            attachRealtimeAcousticEchoCanceler(rec);
+                        }
                         rec.startRecording();
                         if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                             int actualRate = rec.getSampleRate();
@@ -1033,6 +1193,9 @@ public final class WakeSpeechHelper {
                             if (actualRate <= 0) {
                                 Log.i(TAG, "AudioRecord invalid actualRate=" + actualRate + ", retrying next source");
                                 try { rec.stop(); } catch (Throwable ignored) {}
+                                if (communicationEchoCancel) {
+                                    releaseRealtimeAcousticEchoCanceler();
+                                }
                                 rec.release();
                                 continue;
                             }
@@ -1042,12 +1205,18 @@ public final class WakeSpeechHelper {
                             }
                             return rec;
                         }
+                        if (communicationEchoCancel) {
+                            releaseRealtimeAcousticEchoCanceler();
+                        }
                         rec.release();
                     } catch (Throwable t) {
                         Log.i(TAG, "AudioRecord open error source=" + audioSourceName(src)
                                 + " reqRate=" + reqRate
                                 + " attempt=" + (attempt + 1)
                                 + " err=" + t.getMessage());
+                        if (communicationEchoCancel) {
+                            releaseRealtimeAcousticEchoCanceler();
+                        }
                         if (rec != null) {
                             try { rec.release(); } catch (Throwable ignored) {}
                         }
