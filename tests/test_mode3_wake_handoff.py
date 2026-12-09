@@ -261,24 +261,22 @@ def test_mode3_wake_handoff_starts_realtime_session_and_skips_onebot_asr(
         assert pb_gotos == [DEFAULT_ORB_PAGE_ID]
         assert device_wake_bridge.is_realtime_session_active() is True
         assert device_wake_bridge._no_asr_timer is None  # Path B 16s no-ASR timer must NOT run in Mode 3
-        # Mic arm must be on the wire before KEYCODE_BACK. The service intent used to be
-        # sent only after that slow adb sequence, then sat on the main looper until ASR ended.
+        # Call-capture arm must not wait on, or be preceded by, tearing down MiVpm.
         arm_at = next(i for i, cmd in enumerate(bridge_adb_calls) if cmd.startswith("forward "))
         mic_at = next(
             i for i, cmd in enumerate(bridge_adb_calls) if device_wake_bridge.ACTION_START_REALTIME_MIC in cmd
         )
         before_mic = bridge_adb_calls[:mic_at]
-        assert any("RECORD_AUDIO ignore" in cmd for cmd in before_mic)
+        assert not any("RECORD_AUDIO ignore" in cmd for cmd in before_mic)
+        assert not any("stop mivpm" in cmd for cmd in before_mic)
+        assert not any("-STOP" in cmd for cmd in before_mic)
         assert "mic_epoch" in bridge_adb_calls[mic_at]
         assert not any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in cmd for cmd in before_mic)
-        # KEYCODE_BACK runs in a background release thread and must NOT gate the mic Intent.
-        _wait_until(
-            lambda: len(dismiss_calls) >= 2 and any("KEYCODE_BACK" in cmd for cmd in bridge_adb_calls),
-            timeout=2.0,
-        )
-        back_at = next(i for i, cmd in enumerate(bridge_adb_calls) if "KEYCODE_BACK" in cmd)
-        assert arm_at < back_at
-        assert mic_at < back_at
+        _wait_until(lambda: len(dismiss_calls) >= 1, timeout=2.0)
+        assert not any("KEYCODE_BACK" in cmd for cmd in bridge_adb_calls)
+        assert not any("stop mivpm" in cmd for cmd in bridge_adb_calls)
+        assert not any("-STOP" in cmd for cmd in bridge_adb_calls)
+        assert arm_at >= 0 and mic_at > arm_at
         assert pb_gotos[-1] == DEFAULT_ORB_PAGE_ID
         # Listening "正在听" is forced at handoff (not idle/standby).
         _, orb_listen = _http_json(f"{base}/api/orb")
@@ -732,7 +730,10 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         assert pb_gotos[-1] == "home"
         assert any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in c for c in adb_cmds)
         assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
-        assert any("RECORD_AUDIO allow" in c for c in adb_cmds)
+        assert not any("RECORD_AUDIO ignore" in c for c in adb_cmds)
+        assert not any("RECORD_AUDIO allow" in c for c in adb_cmds)
+        assert not any("stop mivpm" in c for c in adb_cmds)
+        assert not any("-STOP" in c for c in adb_cmds)
         assert any("ACTION_AUDIO_RESTORE" in c for c in adb_cmds)
         assert any(ev.startswith("release:hangup_to_standby") for ev in mute_guard.events)
 
@@ -944,6 +945,12 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "/api/realtime/mic?rate=" in helper_src
     assert "realtime_mic local capture released" in helper_src
     assert "realtime_mic waiting for mic" in helper_src
+    assert "REALTIME_CALL_AUDIO_SOURCES" in helper_src
+    assert "AudioSource.VOICE_COMMUNICATION" in helper_src
+    assert "MODE2_AUDIO_SOURCES" in helper_src
+    mode2_list = helper_src.split("MODE2_AUDIO_SOURCES", 1)[1].split(";", 1)[0]
+    assert "AudioSource.MIC" in mode2_list
+    assert "AudioSource.VOICE_COMMUNICATION" not in mode2_list
     attempts = re.search(r"REALTIME_MIC_OPEN_ATTEMPTS = (\d+)", helper_src)
     assert attempts is not None and int(attempts.group(1)) >= 100
     assert "RETRY_SLEEP_MS = 80L" in helper_src
@@ -952,6 +959,9 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "official ASR final -> realtime user text" not in bridge_src
     assert "/api/realtime/session/user_text" not in bridge_src
     assert "continuous mic is the realtime uplink" in bridge_src
+    assert 'adb("shell", "stop", "mivpm")' not in bridge_src
+    assert 'kill", "-STOP"' not in bridge_src
+    assert "VOICE_COMMUNICATION" in bridge_src
     http_src = (APK_JAVA_DIR / "SpeakerHttpServer.java").read_text(encoding="utf-8")
     contract_src = (APK_JAVA_DIR / "SpeakerApiContract.java").read_text(encoding="utf-8")
     assert "/v1/realtime-mic/start" in contract_src

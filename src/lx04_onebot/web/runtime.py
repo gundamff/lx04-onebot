@@ -296,7 +296,7 @@ AORA_STATE_MAPPING: dict[str, dict[str, str]] = {
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
 _SAFE_DEVICE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
 _SAFE_SERVICE_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
-# Device wake handoff: nobody-spoke ceiling (host closes; bridge then resumes MiVpm).
+# Device wake handoff: nobody-spoke ceiling (host closes; MiVpm was never stopped).
 _DEVICE_HANDOFF_NO_INPUT_SECONDS = 50.0
 # 16 kHz mono PCM16. Speech during session.open must survive until the socket accepts it.
 _REALTIME_MIC_PREROLL_MAX_BYTES = 16000 * 2 * 4
@@ -3182,7 +3182,7 @@ class PreviewRuntime:
             no_input_timeout_seconds=(
                 float(no_input_timeout_seconds)
                 if no_input_timeout_seconds is not None and float(no_input_timeout_seconds) > 0
-                # Device handoff freezes MiVpm while waiting: keep the no-speech wait short.
+                # Device handoff: keep the nobody-spoke wait short, then return to standby.
                 else (_DEVICE_HANDOFF_NO_INPUT_SECONDS if device_handoff else default_host_cfg.no_input_timeout_seconds)
             ),
             early_feedback=cfg.early_feedback,

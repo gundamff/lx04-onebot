@@ -778,7 +778,7 @@ class RealtimeHostSession:
                 # Do not treat "session is up, user has not spoken" as a finished turn.
                 # Speech (or a transcript) replaces this with idle_timeout_seconds.
                 # no_input_timeout_seconds is the ceiling for "nobody spoke"; do not
-                # stretch it to idle_timeout_seconds (device MiVpm stays frozen meanwhile).
+                # stretch it to idle_timeout_seconds.
                 no_input = float(self._config.no_input_timeout_seconds)
                 self._arm_idle_timer(
                     no_input if no_input > 0 else float(self._config.idle_timeout_seconds)

@@ -315,7 +315,8 @@ _mute_guard: AudioServiceMuteGuard | None = None
 _runtime_conversation_mode: str | None = None
 _runtime_realtime_handoff: bool | None = None
 _realtime_session_active: bool = False
-# True while this bridge owes a start mivpm (init svc stopped for realtime mic).
+# True only if an older build stopped init svc mivpm and this process still owes start.
+# Current realtime handoff never sets this: MiVpm stays up.
 _mivpm_paused_for_realtime: bool = False
 _mivpm_lock = threading.RLock()
 # Monotonic time when the first continuous mic PCM arrived (ceiling clock).
@@ -330,8 +331,8 @@ _realtime_monitor_stop: threading.Event | None = None
 _realtime_monitor_thread: threading.Thread | None = None
 _realtime_mic_uplink: Any | None = None
 _realtime_mic_uplink_factory: Callable[..., Any] | None = None
-# Realtime handoff denies micolauncher RECORD_AUDIO so XiaoAI drops the mic.
-# Restored on hangup. Path B onebot turns never set this.
+# Legacy latch: older builds denied micolauncher RECORD_AUDIO for realtime.
+# Current handoff does not. Hangup still restores the op if a latch is set.
 _official_record_audio_suppressed: bool = False
 # After wake-ack master_mute, ALARM downlink stays silent until first mic PCM.
 _realtime_downlink_unmuted: bool = False
@@ -1678,18 +1679,12 @@ def _stop_tts_via_service() -> None:
 
 
 def _suppress_official_record_audio(reason: str) -> None:
-    """Deny micolauncher RECORD_AUDIO so an in-flight XiaoAI recognizer drops the mic."""
-    global _official_record_audio_suppressed
-    if is_official_alarm_active():
-        log(f"official alarm active -> skip micolauncher RECORD_AUDIO ignore ({reason})")
-        return
-    try:
-        adb("shell", f"cmd appops set {MICO_LAUNCHER_PKG} RECORD_AUDIO ignore")
-        with _lock:
-            _official_record_audio_suppressed = True
-        log(f"micolauncher RECORD_AUDIO -> ignore ({reason})")
-    except Exception as exc:
-        log(f"micolauncher RECORD_AUDIO ignore failed ({reason}): {exc}")
+    """Leave micolauncher RECORD_AUDIO alone.
+
+    Ignoring it makes the official recognizer drop the mic. Realtime keeps
+    that path and captures on VOICE_COMMUNICATION instead.
+    """
+    log(f"micolauncher RECORD_AUDIO left unchanged ({reason})")
 
 
 def _restore_official_record_audio(reason: str) -> None:
@@ -1718,39 +1713,16 @@ def _mivpm_proc_state(pid: str) -> str:
 
 
 def _pause_mivpm_for_realtime_mic(*, reason: str = "") -> bool:
-    """Stop init service ``mivpm`` so continuous AudioRecord can hear the mic.
+    """Keep ``MiVpmService`` running. Realtime capture must not stop it.
 
-    LX04 keeps ``MiVpmService`` (init svc ``mivpm``) on VOICE_RECOGNITION
-    (AudioIn) forever. ``kill -STOP`` freezes the process but **does not**
-    release the HAL input — a second AudioRecord then reads near-silence
-    (peak ~0-10). ``adb shell stop mivpm`` tears the service down and the
-    AudioIn thread disappears; ``_resume_mivpm_after_realtime_mic`` runs
-    ``start mivpm`` to restore wake-word pickup.
+    ``kill -STOP`` freezes the process without releasing HAL AudioIn, so a
+    second MIC reads near-silence. ``adb shell stop mivpm`` does release the
+    input, and also tears down wake-word pickup and nearby arbitration.
+    Doubao realtime opens ``VOICE_COMMUNICATION`` on the speaker instead and
+    leaves this service alone. Returns True when this call did not stop it.
     """
-    if not SERIAL:
-        return False
-    # Mark BEFORE the stop so any exit path owes a resume even if adb dies mid-call.
-    _set_mivpm_paused(True)
-    try:
-        res = adb("shell", "stop", "mivpm")
-        log(f"MiVpm stop mivpm rc={res.returncode} ({reason})")
-    except Exception as exc:
-        log(f"MiVpm stop mivpm failed ({reason}): {exc}")
-        return False
-    # Confirm the process is gone (init ctl is the source of truth).
-    time.sleep(0.15)
-    try:
-        pid = (adb("shell", "pidof", "MiVpmService").stdout or "").strip()
-        svc = (adb("shell", "getprop", "init.svc.mivpm").stdout or "").strip()
-    except Exception as exc:
-        log(f"MiVpm stop verify failed ({reason}): {exc}")
-        return res.returncode == 0
-    ok = (not pid) and svc in {"stopped", ""}
-    log(f"MiVpm after stop pid={pid or 'none'} svc={svc or 'unknown'} ok={ok} ({reason})")
-    if not ok and res.returncode == 0:
-        # Race: init may still be shutting down; treat ctl success as pause owed.
-        ok = True
-    return ok
+    log(f"MiVpm kept running for realtime call capture ({reason})")
+    return True
 
 
 def _set_mivpm_paused(value: bool) -> None:
@@ -1819,28 +1791,22 @@ def _atexit_resume_mivpm() -> None:
 
 
 def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_adb: bool = True) -> None:
-    """Drop XiaoAI's recognizer so the continuous realtime AudioRecord can open.
+    """Keep Xiaomi capture. Only cover the official card and its playback.
 
-    Path B onebot turns still consume official ASR text. This runs only after a
-    realtime handoff. A bare KEYCODE_BACK used to dismiss our own orb, so the
-    BACK that cancels official dictation is always followed by a UI re-assert.
-    Conflict stays on the continuous mic: this never injects official text.
+    Takeover keeps MiVpm, nearby arbitration, and micolauncher RECORD_AUDIO.
+    PLAY_AUDIO ignore stops the factory desktop from speaking over Seeduplex.
+    KEYCODE_BACK is not sent: it used to cancel the official dialog and our orb.
+    Official ASR text is ignored while the realtime session is up; it is not
+    forwarded into Seeduplex.
     """
-    log("realtime handoff: release official capture for continuous mic")
+    log("realtime handoff: keep official capture; suppress official playback only")
     if not use_adb:
         return
     if is_official_alarm_active():
-        log("official alarm active -> skip realtime mic release keys")
+        log("official alarm active -> skip realtime playback suppress")
         return
     _dismiss_official_speech_ui(ui_mode=ui_mode)
     _suppress_competing_playback()
-    _suppress_official_record_audio("realtime_mic")
-    try:
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")
-        log("realtime handoff: KEYCODE_BACK cancelled official dictation")
-    except Exception as exc:
-        log(f"realtime handoff KEYCODE_BACK failed: {exc}")
-    _dismiss_official_speech_ui(ui_mode=ui_mode)
 
 
 def _host_lan_ipv4() -> str | None:
@@ -1991,7 +1957,7 @@ def _realtime_turn_has_content(st: dict[str, Any]) -> bool:
     """True once there is a transcript or model reply. Ignores ``user_speech_seen``.
 
     Ambient noise flips ``user_speech_seen`` on a quiet-room mic, so it cannot gate
-    the no-input ceiling (that was the stuck-listening bug: MiVpm frozen forever).
+    the no-input ceiling (an empty session must still return to standby).
     """
     if str(st.get("user_text") or "").strip() or str(st.get("assistant_text") or "").strip():
         return True
@@ -2207,7 +2173,7 @@ def _finish_realtime_handoff_to_standby(
     with _lock:
         inactive = not _realtime_session_active
     if inactive:
-        # Ownership already released elsewhere; MiVpm must still not stay frozen.
+        # An older process may still owe a start. A normal handoff does not.
         if _mivpm_paused_for_realtime:
             try:
                 _resume_mivpm_after_realtime_mic(reason=f"finish_inactive_{reason}")
@@ -2229,8 +2195,10 @@ def _finish_realtime_handoff_to_standby(
     if stop_ev is not None:
         stop_ev.set()
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
+    # Do not `start mivpm` here. This handoff never stops it; a forced start
+    # retries when adb cannot prove the pid and delays hangup across the next wake.
     try:
-        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_owned", force=True)
+        _resume_mivpm_after_realtime_mic(reason="realtime_session_end_owned")
     except Exception as exc:
         log(f"MiVpm resume failed: {exc}")
     with _lock:
@@ -2520,12 +2488,10 @@ def _start_realtime_session_monitor(
 
 
 def start_realtime_handoff_session(**kwargs: Any) -> dict[str, Any] | None:
-    """Start the realtime handoff; guarantee MiVpm is resumed if the start fails.
+    """Start the realtime handoff. MiVpm is not stopped.
 
-    ``_start_realtime_handoff_session_impl`` SIGSTOPs MiVpmService early. Any
-    failure after that (HTTP start error, exception) is an ownership release with
-    no later session end, so resume here instead of waiting for a hangup that may
-    never reach this code.
+    A failed start still force-resumes, so a previous bridge that left the init
+    service stopped does not stay that way.
     """
     try:
         res = _start_realtime_handoff_session_impl(**kwargs)
@@ -2552,11 +2518,11 @@ def _start_realtime_handoff_session_impl(
     start_monitor: bool = True,
     poll_interval_seconds: float | None = None,
 ) -> dict[str, Any] | None:
-    """Start host RealtimeHostSession after XiaoAi wake and hand off mic + speaker + orb.
+    """Start host RealtimeHostSession after XiaoAi wake and hand off speaker + orb.
 
-    Mic uplink and Seeduplex session start in parallel. Continuous AudioRecord is
-    kicked as soon as official RECORD_AUDIO is denied — it must not wait for the
-    HTTP session/start round-trip or the slower KEYCODE_BACK release path.
+    MiVpm keeps the wake mic. The speaker opens VOICE_COMMUNICATION and posts
+    continuous PCM. That arm must not wait for the HTTP session/start round-trip.
+    Downlink uses the on-device speaker sink (``speaker_alarm``).
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
@@ -2581,15 +2547,12 @@ def _start_realtime_handoff_session_impl(
         log(f"realtime listening orb push failed: {exc}")
 
     if use_adb:
-        _suppress_official_record_audio("realtime_mic")
-        # stop mivpm (init ctl) first — SIGSTOP does not release AudioIn HAL.
         try:
             _pause_mivpm_for_realtime_mic(reason=f"handoff_epoch_{epoch}")
         except Exception as exc:
-            log(f"realtime MiVpm pause failed: {exc}")
+            log(f"realtime MiVpm keep-running note failed: {exc}")
     origin = _device_reachable_service_origin(api_base) if use_adb else ""
-    # Arm continuous mic IMMEDIATELY after mivpm is down. Do not wait for
-    # KEYCODE_BACK (that alone cost ~4–5s on the morning handoffs).
+    # Arm the call-capture uplink immediately. Do not stop mivpm first.
     if use_adb and origin:
         arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
     if not mic_factory_set:
@@ -2609,7 +2572,7 @@ def _start_realtime_handoff_session_impl(
         # Continuous mic is the user turn. Idle covers a real reply and a pause,
         # not an official-ASR text bypass or an empty commit.
         "idle_timeout_seconds": 60,
-        # Shorter than the host default (180s): no speech => host closes, bridge resumes MiVpm.
+        # Shorter than the host default (180s): no speech => host closes and returns to standby.
         "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
         "playback_sink": "speaker_alarm" if use_adb else "wav_orb",
     }
@@ -4470,8 +4433,8 @@ def main(argv: list[str] | None = None) -> int:
     mute_hold_mode = normalize_mute_hold_mode(args.mute_hold_mode)
     require_arb_won = os.environ.get("LX04_INTERCEPT_REQUIRE_ARB_WON", "1").strip().lower() not in {"0", "false", "no"}
 
-    # Orphan recovery: a previous bridge killed mid-session (taskkill / crash) leaves
-    # MiVpmService SIGSTOPped. Unfreeze it on every bridge start, and on any exit.
+    # Orphan recovery: an older bridge may have stopped mivpm or left it in T state.
+    # ``start`` is a no-op when the init service is already running. This path never stops it.
     if not args.no_adb:
         try:
             _resume_mivpm_after_realtime_mic(reason="bridge_startup", force=True)

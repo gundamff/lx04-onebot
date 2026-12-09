@@ -62,13 +62,28 @@ public final class WakeSpeechHelper {
     private static final long SETTLE_DELAY_MS = 35L;
     private static final long RETRY_SLEEP_MS = 80L;
     /**
-     * Path A single-turn capture gives up after 5 x 80ms. Realtime must not:
-     * XiaoAI still holds the mic for a moment after the bridge releases it.
-     * 600 x 100ms covers the handoff idle window. The loop also stops when the
-     * uplink is cancelled. Host sends input_audio_unmute only after PCM arrives.
+     * Realtime retries the call-capture source while MiVpm keeps AudioIn.
+     * 600 x 100ms covers a brief open failure. The loop stops when the uplink
+     * is cancelled. There is no MIC fallback: a second MIC beside a live MiVpm
+     * reads near-silence. Host sends input_audio_unmute only after PCM arrives.
      */
     private static final int REALTIME_MIC_OPEN_ATTEMPTS = 600;
     private static final long REALTIME_MIC_RETRY_SLEEP_MS = 100L;
+    /** Mode 2 one-shot capture. Realtime must not use this list. */
+    private static final int[] MODE2_AUDIO_SOURCES = new int[]{
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.DEFAULT
+    };
+    /**
+     * Doubao realtime: Android call-capture source (AEC/AGC), MediaRecorder
+     * AudioSource.VOICE_COMMUNICATION. deploy-nabu-lx04 says the Doubao tier
+     * uses this source. The coexist "reuse wake mic session" path needs the
+     * wake engine's own AudioRecord, which this app does not own.
+     */
+    private static final int[] REALTIME_CALL_AUDIO_SOURCES = new int[]{
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+    };
     /** Keep ~2s of PCM while host returns 400 (session race); paced flush on first 2xx. */
     private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 50;
     private static final double VAD_MIN_THRESHOLD = 65.0;
@@ -265,9 +280,9 @@ public final class WakeSpeechHelper {
     }
 
     /**
-     * Capture thread: opens AudioRecord off the main looper and keeps it across
-     * host 400s. Parks (releases the mic) only when disarmed, so the next wake
-     * word can use XiaoAI again. A second wake re-arms the same recorder.
+     * Capture thread: opens the call-capture AudioRecord off the main looper and
+     * keeps it across host 400s. MiVpm stays the owner of wake and arbitration.
+     * Parks this recorder only when disarmed. A second wake re-arms it.
      */
     private static void runRealtimeMicLoop(final int myMicSeq) {
         Log.i(TAG, "realtime_mic worker loop seq=" + myMicSeq);
@@ -318,7 +333,8 @@ public final class WakeSpeechHelper {
                             () -> realtimeMicActive && myMicSeq == realtimeMicSeq,
                             "realtimeMic=" + myMicSeq,
                             REALTIME_MIC_OPEN_ATTEMPTS,
-                            REALTIME_MIC_RETRY_SLEEP_MS
+                            REALTIME_MIC_RETRY_SLEEP_MS,
+                            REALTIME_CALL_AUDIO_SOURCES
                     );
                     if (rec == null) {
                         if (!realtimeMicActive || myMicSeq != realtimeMicSeq) {
@@ -928,6 +944,7 @@ public final class WakeSpeechHelper {
         switch (src) {
             case MediaRecorder.AudioSource.MIC: return "MIC";
             case MediaRecorder.AudioSource.VOICE_RECOGNITION: return "VOICE_RECOGNITION";
+            case MediaRecorder.AudioSource.VOICE_COMMUNICATION: return "VOICE_COMMUNICATION";
             case MediaRecorder.AudioSource.DEFAULT: return "DEFAULT";
             default: return "SRC_" + src;
         }
@@ -957,12 +974,19 @@ public final class WakeSpeechHelper {
             int maxAttempts,
             long retrySleepMs
     ) {
-        // Prefer MIC before VOICE_RECOGNITION: on LX04, aivs loopback can distort/attenuate VOICE_RECOGNITION.
-        int[] sources = new int[]{
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.DEFAULT
-        };
+        return openAudioRecordWithRetryInternal(
+                continueCheck, label, maxAttempts, retrySleepMs, MODE2_AUDIO_SOURCES);
+    }
+
+    private static AudioRecord openAudioRecordWithRetryInternal(
+            CaptureContinueCheck continueCheck,
+            String label,
+            int maxAttempts,
+            long retrySleepMs,
+            int[] sources
+    ) {
+        // Mode 2 prefers MIC before VOICE_RECOGNITION: on LX04, aivs loopback can
+        // distort or attenuate VOICE_RECOGNITION. Realtime passes its own list.
         int[] candidateRates = new int[]{SAMPLE_RATE, 48000, 44100};
 
         final long openStartMs = SystemClock.elapsedRealtime();

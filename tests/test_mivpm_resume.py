@@ -1,4 +1,4 @@
-"""Offline tests: every realtime-session ownership release must resume MiVpmService."""
+"""Offline tests: realtime handoff must not stop MiVpm; orphaned stops still resume."""
 
 from __future__ import annotations
 
@@ -76,19 +76,28 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeMiVpm:
     bridge._set_mivpm_paused(False)
 
 
-def test_pause_marks_owed_resume_and_resume_clears(fake: FakeMiVpm) -> None:
+def _owe_stopped(fake: FakeMiVpm) -> None:
+    """Simulate an older bridge that already stopped mivpm. The handoff itself must not."""
+    fake.pid = ""
+    fake.svc = "stopped"
+    fake.state = "S"
+    bridge._set_mivpm_paused(True)
+
+
+def test_realtime_pause_does_not_stop_mivpm(fake: FakeMiVpm) -> None:
     assert bridge._pause_mivpm_for_realtime_mic(reason="t")
-    assert fake.svc == "stopped" and fake.pid == "" and bridge.is_mivpm_paused_for_realtime()
-    assert ("shell", "stop", "mivpm") in fake.calls
+    assert fake.svc == "running" and fake.pid == "374"
+    assert not bridge.is_mivpm_paused_for_realtime()
+    assert ("shell", "stop", "mivpm") not in fake.calls
+    assert not any(c[:3] == ("shell", "kill", "-STOP") for c in fake.calls)
     assert bridge._resume_mivpm_after_realtime_mic(reason="t")
-    assert fake.svc == "running" and fake.pid and not bridge.is_mivpm_paused_for_realtime()
-    assert ("shell", "start", "mivpm") in fake.calls
+    assert ("shell", "start", "mivpm") not in fake.calls
 
 
 def test_resume_is_idempotent_and_noop_when_not_paused(fake: FakeMiVpm) -> None:
     assert bridge._resume_mivpm_after_realtime_mic(reason="noop")
     assert fake.count("mivpm") == 0
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    _owe_stopped(fake)
     bridge._resume_mivpm_after_realtime_mic(reason="a")
     bridge._resume_mivpm_after_realtime_mic(reason="b")
     assert sum(1 for c in fake.calls if c[:3] == ("shell", "start", "mivpm")) == 1
@@ -104,7 +113,9 @@ def test_force_resume_unfreezes_orphaned_stop(fake: FakeMiVpm) -> None:
 
 def test_resume_starts_service_when_cont_does_not_help(fake: FakeMiVpm) -> None:
     fake.cont_works = False
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    fake.state = "T"
+    fake.svc = "stopped"
+    bridge._set_mivpm_paused(True)
     assert bridge._resume_mivpm_after_realtime_mic(reason="t")
     assert ("shell", "start", "mivpm") in fake.calls
     assert fake.svc == "running" and fake.state == "S"
@@ -120,7 +131,7 @@ def test_resume_starts_service_when_pid_missing(fake: FakeMiVpm) -> None:
 
 
 def test_failed_resume_keeps_flag_for_retry(fake: FakeMiVpm, monkeypatch: pytest.MonkeyPatch) -> None:
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    _owe_stopped(fake)
 
     def boom(*a: str) -> subprocess.CompletedProcess[str]:
         raise OSError("adb gone")
@@ -131,7 +142,7 @@ def test_failed_resume_keeps_flag_for_retry(fake: FakeMiVpm, monkeypatch: pytest
 
 
 def test_mic_stop_with_adb_resumes(fake: FakeMiVpm) -> None:
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    _owe_stopped(fake)
     bridge._stop_realtime_mic_uplink(use_adb=False)  # soft stop between wakes: still stopped
     assert fake.svc == "stopped" and fake.pid == ""
     bridge._stop_realtime_mic_uplink(use_adb=True)
@@ -160,13 +171,13 @@ def test_start_exception_after_pause_resumes(fake: FakeMiVpm, monkeypatch: pytes
 
 
 def test_reset_handoff_state_resumes(fake: FakeMiVpm) -> None:
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    _owe_stopped(fake)
     bridge.reset_realtime_handoff_state()
     assert fake.svc == "running" and fake.pid
 
 
 def test_finish_when_inactive_still_resumes(fake: FakeMiVpm) -> None:
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
+    _owe_stopped(fake)
     with bridge._lock:
         bridge._realtime_session_active = False
     assert bridge._finish_realtime_handoff_to_standby(reason="x", use_adb=False) is False
@@ -185,7 +196,6 @@ def _arm_active_session(started_ago: float) -> int:
 
 def test_no_speech_ceiling_ends_session_and_resumes(fake: FakeMiVpm, monkeypatch: pytest.MonkeyPatch) -> None:
     bridge.reset_realtime_handoff_state()
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
     epoch = _arm_active_session(started_ago=bridge.REALTIME_NO_SPEECH_SECONDS + 1)
     status = {
         "running": True,
@@ -250,7 +260,6 @@ def test_noise_only_speech_seen_still_hits_no_speech_ceiling(
 ) -> None:
     """Ambient noise flips user_speech_seen but yields no transcript: must still end."""
     bridge.reset_realtime_handoff_state()
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
     _arm_active_session(started_ago=bridge.REALTIME_NO_SPEECH_SECONDS + 1)
     status = {
         "running": True,
@@ -272,7 +281,6 @@ def test_stall_watchdog_ends_stuck_session_and_resumes(
     fake: FakeMiVpm, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bridge.reset_realtime_handoff_state()
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
     _arm_active_session(started_ago=500.0)
     status = {
         "running": True,
@@ -291,7 +299,6 @@ def test_stall_watchdog_ends_stuck_session_and_resumes(
 
 def test_host_unreachable_ends_session_and_resumes(fake: FakeMiVpm, monkeypatch: pytest.MonkeyPatch) -> None:
     bridge.reset_realtime_handoff_state()
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
     _arm_active_session(started_ago=5.0)
 
     def down(*a, **k):  # noqa: ANN002, ANN003
@@ -307,7 +314,6 @@ def test_host_unreachable_ends_session_and_resumes(fake: FakeMiVpm, monkeypatch:
 
 def test_thinking_orb_skips_no_speech_ceiling(fake: FakeMiVpm, monkeypatch: pytest.MonkeyPatch) -> None:
     bridge.reset_realtime_handoff_state()
-    bridge._pause_mivpm_for_realtime_mic(reason="t")
     _arm_active_session(started_ago=bridge.REALTIME_NO_SPEECH_SECONDS + 5)
     status = {
         "running": True,
@@ -323,6 +329,11 @@ def test_thinking_orb_skips_no_speech_ceiling(fake: FakeMiVpm, monkeypatch: pyte
     }
     monkeypatch.setattr(bridge, "api_json", lambda *a, **k: dict(status))
     _patch_standby(monkeypatch)
-    assert bridge.poll_realtime_session_status(use_adb=False) == "running"
-    assert bridge.is_mivpm_paused_for_realtime()
+    try:
+        assert bridge.poll_realtime_session_status(use_adb=False) == "running"
+        assert not bridge.is_mivpm_paused_for_realtime()
+        assert fake.svc == "running"
+        assert ("shell", "stop", "mivpm") not in fake.calls
+    finally:
+        bridge.reset_realtime_handoff_state()
 
