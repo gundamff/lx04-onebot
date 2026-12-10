@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 import pytest
@@ -56,6 +57,138 @@ def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.Monkey
     assert scheduled
     assert scheduled[0][1] == 7
     assert scheduled[0][2] == "handoff_wake_ack"
+
+
+def test_handoff_uses_fast_call_route_when_wake_ack_suppressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduled: list[float] = []
+    monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
+    monkeypatch.setattr(bridge, "post_device_realtime_call_route_allowed", lambda **_: True)
+    monkeypatch.setattr(
+        bridge,
+        "_schedule_realtime_call_route_allow",
+        lambda delay, **_: scheduled.append(delay),
+    )
+    monkeypatch.setattr(bridge, "get_wake_ack_mode", lambda: bridge.WAKE_ACK_MODE_SUPPRESS)
+    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
+    monkeypatch.setattr(
+        bridge,
+        "api_json",
+        lambda path, payload, **_: {"provider": "x", "playback_sink": "speaker_stream", "running": True},
+    )
+    monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
+    monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
+    monkeypatch.setattr(bridge, "_ensure_mute_guard_unmuted", lambda *a, **k: True)
+
+    bridge._start_realtime_handoff_session_impl(epoch=2, use_adb=True, start_monitor=False)
+
+    assert scheduled
+    assert scheduled[0] == pytest.approx(bridge.REALTIME_CALL_ROUTE_FAST_SECONDS, rel=0, abs=0.01)
+
+
+def test_handoff_session_start_failure_revokes_call_route_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancelled: list[str] = []
+    posts: list[tuple[bool, int, str]] = []
+
+    monkeypatch.setattr(
+        bridge,
+        "_cancel_realtime_call_route_timer",
+        lambda: cancelled.append("cancel") or None,
+    )
+    monkeypatch.setattr(
+        bridge,
+        "post_device_realtime_call_route_allowed",
+        lambda *, allowed, epoch, use_adb=True, reason="": posts.append((allowed, epoch, reason))
+        or True,
+    )
+    monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
+    def boom_session_start(path: str, payload: dict, **_: object) -> dict[str, object]:
+        raise RuntimeError("session down")
+
+    monkeypatch.setattr(bridge, "api_json", boom_session_start)
+    monkeypatch.setattr(bridge, "_schedule_hangup", lambda *a, **k: None)
+
+    assert bridge._start_realtime_handoff_session_impl(epoch=11, use_adb=True, start_monitor=False) is None
+
+    assert cancelled
+    assert posts[0] == (False, 11, "handoff_arm")
+    assert (False, 11, "handoff_session_failed") in posts
+
+
+def test_handoff_arms_mic_while_session_start_is_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mic/speaker arm must not wait on blocking /api/realtime/session/start (Nabu parallel handoff)."""
+    order: list[str] = []
+    session_block = threading.Event()
+
+    def slow_session_start(path: str, payload: dict, **_: object) -> dict[str, object]:
+        order.append("session_start_begin")
+        session_block.wait(timeout=5.0)
+        order.append("session_start_end")
+        return {"provider": "x", "playback_sink": "speaker_stream", "running": True}
+
+    monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
+    monkeypatch.setattr(bridge, "post_device_realtime_call_route_allowed", lambda **_: True)
+    monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
+    monkeypatch.setattr(
+        bridge,
+        "arm_device_realtime_mic",
+        lambda **_: order.append("arm_mic") or True,
+    )
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
+    monkeypatch.setattr(bridge, "api_json", slow_session_start)
+    monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
+    monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
+    monkeypatch.setattr(bridge, "_ensure_mute_guard_unmuted", lambda *a, **k: True)
+
+    result: list[object | None] = [None]
+
+    def run_handoff() -> None:
+        result[0] = bridge._start_realtime_handoff_session_impl(epoch=5, use_adb=True, start_monitor=False)
+
+    worker = threading.Thread(target=run_handoff, name="handoff-test", daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if "arm_mic" in order:
+            break
+        time.sleep(0.01)
+    assert "arm_mic" in order
+    assert "session_start_end" not in order
+    session_block.set()
+    worker.join(timeout=5.0)
+    assert not worker.is_alive()
+    assert result[0] is not None
+    assert order.index("arm_mic") < order.index("session_start_end")
 
 
 def test_native_speak_during_realtime_parks_call_route(monkeypatch: pytest.MonkeyPatch) -> None:

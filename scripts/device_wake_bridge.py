@@ -150,6 +150,10 @@ REALTIME_POLL_ERROR_ABORT_SECONDS = float(
 REALTIME_CALL_ROUTE_MIN_DELAY_SECONDS = float(
     os.environ.get("LX04_REALTIME_CALL_ROUTE_MIN_DELAY_SEC", "1.6")
 )
+# When wake ack is suppressed (no native「我在」), enter call route sooner — matches Nabu takeover.
+REALTIME_CALL_ROUTE_FAST_SECONDS = float(
+    os.environ.get("LX04_REALTIME_CALL_ROUTE_FAST_SEC", "0.35")
+)
 # After native Speak during realtime, park call mode this long before re-entering.
 REALTIME_NATIVE_SPEAK_ROUTE_COOLDOWN_SECONDS = float(
     os.environ.get("LX04_REALTIME_NATIVE_ROUTE_COOLDOWN_SEC", "2.5")
@@ -1919,6 +1923,13 @@ def _ensure_device_mic_http_forward() -> int:
     return local
 
 
+def _handoff_call_route_delay_seconds() -> float:
+    """Seconds after mic arm before allowing MODE_IN_COMMUNICATION on the speaker."""
+    if get_wake_ack_mode() == WAKE_ACK_MODE_SUPPRESS:
+        return max(0.05, float(REALTIME_CALL_ROUTE_FAST_SECONDS))
+    return max(0.05, float(REALTIME_CALL_ROUTE_MIN_DELAY_SECONDS))
+
+
 def _cancel_realtime_call_route_timer() -> None:
     global _realtime_call_route_timer
     with _lock:
@@ -2681,32 +2692,6 @@ def _start_realtime_handoff_session_impl(
         except Exception as exc:
             log(f"realtime MiVpm keep-running note failed: {exc}")
     origin = _device_reachable_service_origin(api_base) if use_adb else ""
-    # Arm the call-capture uplink immediately. Do not stop mivpm first.
-    if use_adb and origin:
-        arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
-        _cancel_realtime_call_route_timer()
-        post_device_realtime_call_route_allowed(
-            allowed=False,
-            epoch=int(epoch),
-            use_adb=True,
-            reason="handoff_arm",
-        )
-        _schedule_realtime_call_route_allow(
-            REALTIME_CALL_ROUTE_MIN_DELAY_SECONDS,
-            epoch=int(epoch),
-            use_adb=True,
-            reason="handoff_wake_ack",
-        )
-    if not mic_factory_set:
-        _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
-    # Official release / BACK in parallel — never block mic open on it.
-    if use_adb:
-        threading.Thread(
-            target=_release_official_capture_for_realtime,
-            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
-            name=f"lx04-rt-release-{epoch}",
-            daemon=True,
-        ).start()
 
     payload: dict[str, Any] = {
         "device_handoff": True,
@@ -2723,11 +2708,76 @@ def _start_realtime_handoff_session_impl(
     if origin:
         payload["service_origin"] = origin
 
-    try:
-        res = api_json("/api/realtime/session/start", payload, api_base=api_base, timeout=20.0)
-    except Exception as exc:
+    session_result: dict[str, Any] | None = None
+    session_error: BaseException | None = None
+    session_done = threading.Event()
+
+    def _start_host_session_async() -> None:
+        nonlocal session_result, session_error
+        try:
+            session_result = api_json(
+                "/api/realtime/session/start", payload, api_base=api_base, timeout=20.0
+            )
+        except BaseException as exc:
+            session_error = exc
+        finally:
+            session_done.set()
+
+    threading.Thread(
+        target=_start_host_session_async,
+        name=f"lx04-rt-session-{epoch}",
+        daemon=True,
+    ).start()
+
+    # Arm uplink + open call route in parallel with cloud WS handshake (Nabu does not wait on HTTP).
+    if use_adb and origin:
+        arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
+        _cancel_realtime_call_route_timer()
+        post_device_realtime_call_route_allowed(
+            allowed=False,
+            epoch=int(epoch),
+            use_adb=True,
+            reason="handoff_arm",
+        )
+        _schedule_realtime_call_route_allow(
+            _handoff_call_route_delay_seconds(),
+            epoch=int(epoch),
+            use_adb=True,
+            reason="handoff_wake_ack",
+        )
+    if not mic_factory_set:
+        _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
+    # Official release / BACK in parallel — never block mic open on it.
+    if use_adb:
+        threading.Thread(
+            target=_release_official_capture_for_realtime,
+            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
+            name=f"lx04-rt-release-{epoch}",
+            daemon=True,
+        ).start()
+
+    if not session_done.wait(timeout=25.0):
+        session_error = TimeoutError("realtime session/start timed out after 25s")
+    if session_error is not None:
+        exc = session_error
+    else:
+        res = session_result if isinstance(session_result, dict) else None
+        if res is None:
+            exc = RuntimeError("realtime session/start returned no payload")
+        else:
+            exc = None
+
+    if exc is not None:
         err_msg = str(exc) or repr(exc)
         log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
+        if use_adb and origin:
+            _cancel_realtime_call_route_timer()
+            post_device_realtime_call_route_allowed(
+                allowed=False,
+                epoch=int(epoch),
+                use_adb=True,
+                reason="handoff_session_failed",
+            )
         _stop_realtime_mic_uplink(use_adb=use_adb)
         with _lock:
             _realtime_session_active = False

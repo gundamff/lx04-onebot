@@ -234,6 +234,16 @@ def test_realtime_capture_keeps_voice_communication_and_enables_aec_before_start
     assert "你好问问" not in src
 
 
+def test_realtime_uplink_uses_20ms_nabu_sized_frames() -> None:
+    src = _helper()
+    assert "REALTIME_MIC_FRAME_SAMPLES" in src
+    assert "REALTIME_MIC_FRAME_SAMPLES = 320" in src
+    assert "REALTIME_ROUTE_GATE_POLL_MS" in src
+    loop = _body(src, "runRealtimeMicLoop")
+    assert "REALTIME_MIC_FRAME_SAMPLES" in loop
+    assert "REALTIME_ROUTE_GATE_POLL_MS" in loop
+
+
 def test_realtime_downlink_uses_persistent_voice_call_audiotrack() -> None:
     src = _helper()
     assert "new AudioTrack(" in src

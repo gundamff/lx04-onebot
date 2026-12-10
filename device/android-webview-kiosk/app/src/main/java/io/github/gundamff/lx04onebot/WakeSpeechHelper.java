@@ -96,8 +96,12 @@ public final class WakeSpeechHelper {
     private static volatile int realtimeSpeakerStoppedEpoch = 0;
     private static Thread realtimeSpeakerThread = null;
     private static AudioTrack realtimeSpeakerTrack = null;
-    /** Keep ~2s of PCM while host returns 400 (session race); paced flush on first 2xx. */
-    private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 50;
+    /** 20 ms PCM16 mono frames (Nabu/Doubao ``input_audio_buffer.append`` pacing). */
+    private static final int REALTIME_MIC_FRAME_SAMPLES = 320;
+    /** Keep ~3s of PCM while host returns 400 (session race); paced flush on first 2xx. */
+    private static final int REALTIME_MIC_NOT_READY_BUFFER_FRAMES = 150;
+    /** Poll interval while waiting for bridge call-route gate (MODE_IN_COMMUNICATION). */
+    private static final long REALTIME_ROUTE_GATE_POLL_MS = 50L;
     private static final double VAD_MIN_THRESHOLD = 65.0;
     private static final double VAD_MAX_THRESHOLD = 900.0;
     private static final double VAD_NOISE_MULT = 1.9;
@@ -517,7 +521,7 @@ public final class WakeSpeechHelper {
                         }
                         if (track == null && !realtimeCallRouteHeld) {
                             try {
-                                WakeSpeechHelper.class.wait(250L);
+                                WakeSpeechHelper.class.wait(REALTIME_ROUTE_GATE_POLL_MS);
                             } catch (InterruptedException ignored) {
                             }
                             if (mySeq != realtimeSpeakerSeq) {
@@ -709,7 +713,7 @@ public final class WakeSpeechHelper {
                             return;
                         }
                         try {
-                            WakeSpeechHelper.class.wait(200L);
+                            WakeSpeechHelper.class.wait(REALTIME_ROUTE_GATE_POLL_MS);
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                         }
@@ -751,7 +755,9 @@ public final class WakeSpeechHelper {
                 int captureRate;
                 try {
                     captureRate = rec.getSampleRate() > 0 ? rec.getSampleRate() : SAMPLE_RATE;
-                    int frameSamples = Math.max(320, captureRate / 10);
+                    int frameSamples = Math.max(
+                            REALTIME_MIC_FRAME_SAMPLES,
+                            (captureRate * REALTIME_MIC_FRAME_SAMPLES) / SAMPLE_RATE);
                     frame = new short[frameSamples];
                     n = rec.read(frame, 0, frame.length);
                 } catch (Throwable readErr) {
@@ -836,7 +842,7 @@ public final class WakeSpeechHelper {
                         Log.i(TAG, "realtime_mic host not ready code=400 seq=" + myMicSeq
                                 + " buffered=" + notReadyBuf.size());
                     }
-                    SystemClock.sleep(40L);
+                    SystemClock.sleep(20L);
                 } else {
                     consecutiveErrors++;
                     if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {

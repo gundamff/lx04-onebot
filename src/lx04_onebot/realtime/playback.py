@@ -455,7 +455,7 @@ class SpeakerStreamRealtimePlaybackSink(RealtimePlaybackSink):
             self._cond.notify_all()
         super().close()
 
-    def iter_stream_chunks(self, *, read_timeout: float = 0.25, max_chunk: int = 8192):
+    def iter_stream_chunks(self, *, read_timeout: float = 0.08, max_chunk: int = 8192):
         """Yield PCM bytes for one device pull until barge-in ``stop()`` or session ``close()``."""
         if not isinstance(max_chunk, int) or max_chunk < 256:
             max_chunk = 8192
