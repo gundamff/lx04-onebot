@@ -294,3 +294,23 @@ def test_realtime_route_does_not_stop_mivpm_and_uses_speaker_stream_sink(
     playback = PLAYBACK.read_text(encoding="utf-8")
     assert "class SpeakerStreamRealtimePlaybackSink" in playback
     assert "iter_stream_chunks" in playback
+
+
+def test_same_epoch_rearm_keeps_call_route_allow_gate() -> None:
+    """Delayed START/keepalive re-arm must not clear an already-granted call_route allow."""
+    src = Path(
+        "device/android-webview-kiosk/app/src/main/java/io/github/gundamff/lx04onebot/WakeSpeechHelper.java"
+    ).read_text(encoding="utf-8")
+    arm = src[src.index("public static boolean armRealtimeMicUplink"): src.index("public static void setRealtimeCallRouteAllowed")]
+    assert "sameEpochReArm" in arm
+    assert "same-epoch re-arm keeps call_route allowed=" in arm
+    # First arm of a new epoch still clears the gate (avoid HAL fight / reboot).
+    assert "realtimeCallRouteAllowed = false" in arm
+    # Clearing must be inside the non-rearm branch.
+    keep_idx = arm.index("sameEpochReArm")
+    clear_idx = arm.index("realtimeCallRouteAllowed = false")
+    assert keep_idx < clear_idx
+    assert "if (sameEpochReArm)" in arm
+    assert "else" in arm[arm.index("if (sameEpochReArm)"): clear_idx + 10]
+
+

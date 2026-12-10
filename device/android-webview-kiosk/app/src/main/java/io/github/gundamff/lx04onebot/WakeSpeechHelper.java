@@ -303,6 +303,9 @@ public final class WakeSpeechHelper {
                         + " prev_stopped=" + realtimeMicStoppedEpoch);
                 realtimeMicStoppedEpoch = Math.max(0, ep - 1);
             }
+            // Same-epoch re-arm (delayed startForegroundService / keepalive) must NOT clear
+            // an already-granted call_route allow — that was the 16–19s parked delay on 757e499.
+            final boolean sameEpochReArm = realtimeMicActive && ep == realtimeMicArmedEpoch;
             if (context != null) {
                 Context app = context.getApplicationContext();
                 realtimeMicContext = app != null ? app : context;
@@ -310,7 +313,12 @@ public final class WakeSpeechHelper {
             realtimeMicArmedEpoch = ep;
             realtimeMicEndpoint = endpoint;
             realtimeMicActive = true;
-            realtimeCallRouteAllowed = false;
+            if (sameEpochReArm) {
+                Log.i(TAG, "realtime_mic same-epoch re-arm keeps call_route allowed="
+                        + realtimeCallRouteAllowed + " epoch=" + ep);
+            } else {
+                realtimeCallRouteAllowed = false;
+            }
             armedEp = ep;
             WakeSpeechHelper.class.notifyAll();
         }
