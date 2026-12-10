@@ -146,6 +146,14 @@ REALTIME_STALL_BUSY_SECONDS = float(os.environ.get("LX04_REALTIME_STALL_BUSY_SEC
 REALTIME_POLL_ERROR_ABORT_SECONDS = float(
     os.environ.get("LX04_REALTIME_POLL_ERROR_ABORT_SEC", "30")
 )
+# Do not enter MODE_IN_COMMUNICATION until native short wake ack has had time to finish.
+REALTIME_CALL_ROUTE_MIN_DELAY_SECONDS = float(
+    os.environ.get("LX04_REALTIME_CALL_ROUTE_MIN_DELAY_SEC", "1.6")
+)
+# After native Speak during realtime, park call mode this long before re-entering.
+REALTIME_NATIVE_SPEAK_ROUTE_COOLDOWN_SECONDS = float(
+    os.environ.get("LX04_REALTIME_NATIVE_ROUTE_COOLDOWN_SEC", "2.5")
+)
 # Speaker APK HTTP (in-process). adb forward avoids the main-looper service queue.
 DEVICE_MIC_HTTP_PORT = 8876
 DEVICE_MIC_FORWARD_LOCAL_PORT = int(os.environ.get("LX04_DEVICE_MIC_FORWARD_PORT", "18876"))
@@ -202,6 +210,10 @@ def get_wake_ack_mode() -> str:
 
 
 ARB_WON = re.compile(r"from\(1\)\s*=\s*MDSPPECH.*?WAKEUP_NORMAL|MDSPPECH.*?WAKEUP_NORMAL", re.I)
+_NATIVE_TTS_WAKEUP_ACK_RE = re.compile(
+    r"\[TtsCard\].*onWakeup,\s*isVoiceWakeup=true",
+    re.I,
+)
 WAKE_SPEECH_LINE = re.compile(r"Lx04WakeSpeech\s*:\s*(?P<msg>.+)$")
 NATIVE_SPEAK_RE = re.compile(
     r"(?:MICO\.cap.*?SpeechSynthesizer\.Speak|\"namespace\"\s*:\s*\"SpeechSynthesizer\".*?\"name\"\s*:\s*\"Speak\")",
@@ -336,6 +348,7 @@ _realtime_mic_uplink_factory: Callable[..., Any] | None = None
 _official_record_audio_suppressed: bool = False
 # After wake-ack master_mute, ALARM downlink stays silent until first mic PCM.
 _realtime_downlink_unmuted: bool = False
+_realtime_call_route_timer: threading.Timer | None = None
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -770,6 +783,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     _device_mic_forward_ready = False
     _realtime_mic_epoch = 0
     _realtime_downlink_unmuted = False
+    _cancel_realtime_call_route_timer()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
     if _mivpm_paused_for_realtime:
@@ -1905,6 +1919,120 @@ def _ensure_device_mic_http_forward() -> int:
     return local
 
 
+def _cancel_realtime_call_route_timer() -> None:
+    global _realtime_call_route_timer
+    with _lock:
+        if _realtime_call_route_timer is not None:
+            _realtime_call_route_timer.cancel()
+            _realtime_call_route_timer = None
+
+
+def post_device_realtime_call_route_allowed(
+    *,
+    allowed: bool,
+    epoch: int,
+    use_adb: bool = True,
+    reason: str = "",
+) -> bool:
+    """Tell the speaker APK when it may enter MODE_IN_COMMUNICATION / VOICE_COMMUNICATION."""
+    if not use_adb:
+        return False
+    try:
+        port = _ensure_device_mic_http_forward()
+    except Exception as exc:
+        log(f"realtime call_route forward failed ({reason}): {exc}")
+        return False
+    body = json.dumps({"allowed": bool(allowed), "mic_epoch": int(epoch)}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/realtime-mic/call-route",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=0.8) as resp:
+            ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+            log(
+                f"realtime call_route allowed={allowed} epoch={epoch} ok={ok} ({reason})"
+            )
+            return ok
+    except Exception as exc:
+        log(f"realtime call_route post failed allowed={allowed} epoch={epoch} ({reason}): {exc}")
+        return False
+
+
+def _schedule_realtime_call_route_allow(
+    delay_seconds: float,
+    *,
+    epoch: int,
+    use_adb: bool = True,
+    reason: str = "",
+) -> None:
+    global _realtime_call_route_timer
+    delay = max(0.05, float(delay_seconds))
+
+    def _fire() -> None:
+        if not is_realtime_session_active():
+            return
+        with _lock:
+            if epoch != _realtime_mic_epoch:
+                return
+        post_device_realtime_call_route_allowed(
+            allowed=True,
+            epoch=epoch,
+            use_adb=use_adb,
+            reason=reason or "scheduled_allow",
+        )
+
+    with _lock:
+        if _realtime_call_route_timer is not None:
+            _realtime_call_route_timer.cancel()
+        timer = threading.Timer(delay, _fire)
+        timer.daemon = True
+        _realtime_call_route_timer = timer
+        timer.start()
+    log(f"realtime call_route allow scheduled in {delay:.2f}s epoch={epoch} ({reason})")
+
+
+def _block_realtime_call_route_for_native(
+    *,
+    epoch: int,
+    use_adb: bool = True,
+    reason: str = "native_speak",
+    cooldown_seconds: float | None = None,
+    ui_mode: str | None = None,
+) -> None:
+    """Park MODE_IN_COMMUNICATION while native TTS/capture is active, then re-allow."""
+    _cancel_realtime_call_route_timer()
+    post_device_realtime_call_route_allowed(
+        allowed=False,
+        epoch=epoch,
+        use_adb=use_adb,
+        reason=reason,
+    )
+    if use_adb:
+        try:
+            _suppress_competing_playback()
+        except Exception as exc:
+            log(f"realtime native suppress playback failed: {exc}")
+        try:
+            _dismiss_official_speech_ui(ui_mode=ui_mode)
+        except Exception as exc:
+            log(f"realtime native dismiss ui failed: {exc}")
+    cooldown = (
+        REALTIME_NATIVE_SPEAK_ROUTE_COOLDOWN_SECONDS
+        if cooldown_seconds is None
+        else max(0.2, float(cooldown_seconds))
+    )
+    _schedule_realtime_call_route_allow(
+        cooldown,
+        epoch=epoch,
+        use_adb=use_adb,
+        reason=f"{reason}_cooldown",
+    )
+
+
 def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = True) -> bool:
     """Arm capture on the speaker HTTP thread.
 
@@ -2194,6 +2322,7 @@ def _finish_realtime_handoff_to_standby(
         _realtime_monitor_stop = None
     if stop_ev is not None:
         stop_ev.set()
+    _cancel_realtime_call_route_timer()
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
     # Do not `start mivpm` here. This handoff never stops it; a forced start
     # retries when adb cannot prove the pid and delays hangup across the next wake.
@@ -2555,6 +2684,19 @@ def _start_realtime_handoff_session_impl(
     # Arm the call-capture uplink immediately. Do not stop mivpm first.
     if use_adb and origin:
         arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
+        _cancel_realtime_call_route_timer()
+        post_device_realtime_call_route_allowed(
+            allowed=False,
+            epoch=int(epoch),
+            use_adb=True,
+            reason="handoff_arm",
+        )
+        _schedule_realtime_call_route_allow(
+            REALTIME_CALL_ROUTE_MIN_DELAY_SECONDS,
+            epoch=int(epoch),
+            use_adb=True,
+            reason="handoff_wake_ack",
+        )
     if not mic_factory_set:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
     # Official release / BACK in parallel — never block mic open on it.
@@ -3008,6 +3150,7 @@ def on_arbitration_won(
     _cancel_warm_timer()
     _cancel_reassert_timer()
     _cancel_early_filler(reason="arb_won")
+    _cancel_realtime_call_route_timer()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
 
@@ -4203,6 +4346,22 @@ def process_logcat_line(
         if ARB_WON.search(line):
             on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
+        if is_realtime_session_active() and _NATIVE_TTS_WAKEUP_ACK_RE.search(line):
+            with _lock:
+                rt_epoch = _realtime_mic_epoch
+            if rt_epoch > 0:
+                try:
+                    _ignore_mico_play_audio("realtime_tts_wakeup_ack")
+                    _suppress_competing_playback()
+                except Exception as exc:
+                    log(f"realtime native wakeup ack suppress failed: {exc}")
+                _schedule_realtime_call_route_allow(
+                    0.35,
+                    epoch=rt_epoch,
+                    use_adb=use_adb,
+                    reason="native_tts_wakeup_ack",
+                )
+
         if (asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_realtime_session_active()) and (
             NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
         ):
@@ -4244,9 +4403,30 @@ def process_logcat_line(
                         else:
                             _cancel_wake_ack_mute_timer()
                             if is_realtime_session_active():
-                                log(f"native {kind} during realtime -> appops only, master_mute stays off")
-                                if use_adb:
+                                with _lock:
+                                    rt_epoch = _realtime_mic_epoch
+                                log(
+                                    f"native {kind} during realtime -> park call_route "
+                                    f"+ suppress playback (epoch={rt_epoch})"
+                                )
+                                if use_adb and rt_epoch > 0:
+                                    block = lambda: _block_realtime_call_route_for_native(
+                                        epoch=rt_epoch,
+                                        use_adb=True,
+                                        reason=f"native_{kind.lower()}_during_realtime",
+                                        ui_mode=ui_mode,
+                                    )
+                                    if dispatch_async:
+                                        threading.Thread(
+                                            target=block,
+                                            name="lx04-rt-native-block",
+                                            daemon=True,
+                                        ).start()
+                                    else:
+                                        block()
+                                elif use_adb:
                                     _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
+                                    _suppress_competing_playback()
                                     _suppress_phonebox_audio()
                                     if dispatch_async:
                                         threading.Thread(

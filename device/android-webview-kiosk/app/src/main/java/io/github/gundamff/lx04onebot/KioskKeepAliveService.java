@@ -203,6 +203,11 @@ public class KioskKeepAliveService extends Service {
                     public void disarm(int epoch) {
                         WakeSpeechHelper.stopRealtimeMicUplink(epoch);
                     }
+
+                    @Override
+                    public void setCallRouteAllowed(boolean allowed, int epoch) {
+                        WakeSpeechHelper.setRealtimeCallRouteAllowed(allowed, epoch);
+                    }
                 }
         );
         try {

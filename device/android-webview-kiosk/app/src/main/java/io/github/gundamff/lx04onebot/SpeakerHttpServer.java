@@ -48,6 +48,8 @@ final class SpeakerHttpServer {
         boolean arm(String startUrl, int epoch);
 
         void disarm(int epoch);
+
+        void setCallRouteAllowed(boolean allowed, int epoch);
     }
 
     private final Object lifecycleLock = new Object();
@@ -287,7 +289,8 @@ final class SpeakerHttpServer {
         }
 
         if (SpeakerApiContract.ROUTE_REALTIME_MIC_START.equals(path)
-                || SpeakerApiContract.ROUTE_REALTIME_MIC_STOP.equals(path)) {
+                || SpeakerApiContract.ROUTE_REALTIME_MIC_STOP.equals(path)
+                || SpeakerApiContract.ROUTE_REALTIME_MIC_CALL_ROUTE.equals(path)) {
             return dispatchRealtimeMic(req, path);
         }
 
@@ -337,6 +340,26 @@ final class SpeakerHttpServer {
             ok.put("armed", false);
             ok.put("mic_epoch", epoch);
             return new ProactiveSpeakCoordinator.ApiResponse(200, ok);
+        }
+        if (SpeakerApiContract.ROUTE_REALTIME_MIC_CALL_ROUTE.equals(path)) {
+            Object allowRaw = body.get("allowed");
+            boolean allowed = allowRaw == null || Boolean.parseBoolean(String.valueOf(allowRaw));
+            try {
+                micControl.setCallRouteAllowed(allowed, epoch);
+            } catch (Throwable t) {
+                return new ProactiveSpeakCoordinator.ApiResponse(
+                        500,
+                        errorBody(
+                                "call_route_failed",
+                                t.getMessage() != null ? t.getMessage() : "call-route failed"
+                        )
+                );
+            }
+            Map<String, Object> okRoute = new LinkedHashMap<>();
+            okRoute.put("ok", true);
+            okRoute.put("allowed", allowed);
+            okRoute.put("mic_epoch", epoch);
+            return new ProactiveSpeakCoordinator.ApiResponse(200, okRoute);
         }
         Object urlRaw = body.get("start_url");
         String startUrl = urlRaw == null ? "" : String.valueOf(urlRaw).trim();

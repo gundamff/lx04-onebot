@@ -137,6 +137,12 @@ public final class WakeSpeechHelper {
     private static AudioRecord realtimeMicRecord = null;
     /** Application context captured when the uplink is armed. The capture thread reads it. */
     private static volatile Context realtimeMicContext;
+    /**
+     * Bridge clears this on arm. While false the uplink stays armed but does not call
+     * {@link #enterRealtimeCallRoute()} or open VOICE_COMMUNICATION (avoids HAL fights
+     * with native XiaoAI TTS still on the capture graph).
+     */
+    private static volatile boolean realtimeCallRouteAllowed;
     /** True only while this process has switched the device into the call route. Capture thread only. */
     private static boolean realtimeCallRouteHeld;
     private static int realtimeSavedMode;
@@ -300,11 +306,30 @@ public final class WakeSpeechHelper {
             realtimeMicArmedEpoch = ep;
             realtimeMicEndpoint = endpoint;
             realtimeMicActive = true;
+            realtimeCallRouteAllowed = false;
             armedEp = ep;
             WakeSpeechHelper.class.notifyAll();
         }
         armRealtimeSpeakerDownlink(origin, armedEp);
         return true;
+    }
+
+    /**
+     * Gate when {@link #enterRealtimeCallRoute()} may run. The bridge sets {@code true} after
+     * native wake ack / playback suppress, and {@code false} when native Speak reappears.
+     */
+    public static void setRealtimeCallRouteAllowed(boolean allowed, int epoch) {
+        synchronized (WakeSpeechHelper.class) {
+            if (epoch > 0 && realtimeMicActive && epoch != realtimeMicArmedEpoch) {
+                Log.i(TAG, "realtime_mic ignore call_route allow=" + allowed + " epoch=" + epoch
+                        + " armed=" + realtimeMicArmedEpoch);
+                return;
+            }
+            realtimeCallRouteAllowed = allowed;
+            Log.i(TAG, "realtime_mic call_route allowed=" + allowed + " epoch="
+                    + (epoch > 0 ? epoch : realtimeMicArmedEpoch));
+            WakeSpeechHelper.class.notifyAll();
+        }
     }
 
     private static void ensureRealtimeSpeakerWorker() {
@@ -671,6 +696,26 @@ public final class WakeSpeechHelper {
                     Log.i(TAG, "realtime_mic local capture released seq=" + myMicSeq);
                     capturePrepared = true;
                 }
+                if (!realtimeCallRouteAllowed) {
+                    if (rec != null) {
+                        parkRecorder(rec);
+                        rec = null;
+                        capturePrepared = false;
+                        Log.i(TAG, "realtime_mic parked pending call_route seq=" + myMicSeq);
+                    }
+                    leaveRealtimeCallRoute();
+                    synchronized (WakeSpeechHelper.class) {
+                        if (myMicSeq != realtimeMicSeq) {
+                            return;
+                        }
+                        try {
+                            WakeSpeechHelper.class.wait(200L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    continue;
+                }
                 if (rec == null) {
                     enterRealtimeCallRoute();
                     rec = openAudioRecordWithRetryInternal(
@@ -980,6 +1025,7 @@ public final class WakeSpeechHelper {
             boolean wasActive = realtimeMicActive || realtimeMicEndpoint != null;
             realtimeMicActive = false;
             realtimeMicEndpoint = null;
+            realtimeCallRouteAllowed = false;
             if (ep > realtimeMicStoppedEpoch) {
                 realtimeMicStoppedEpoch = ep;
             }

@@ -1,0 +1,126 @@
+"""Bridge gates MODE_IN_COMMUNICATION until native wake ack / suppress settles."""
+
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import device_wake_bridge as bridge  # noqa: E402
+
+
+def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduled: list[tuple[float, int, str]] = []
+    posts: list[tuple[bool, int, str]] = []
+
+    monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
+    monkeypatch.setattr(
+        bridge,
+        "post_device_realtime_call_route_allowed",
+        lambda *, allowed, epoch, use_adb=True, reason="": posts.append((allowed, epoch, reason)) or True,
+    )
+    monkeypatch.setattr(
+        bridge,
+        "_schedule_realtime_call_route_allow",
+        lambda delay, *, epoch, use_adb=True, reason="": scheduled.append((delay, epoch, reason)),
+    )
+    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
+    monkeypatch.setattr(bridge, "threading", bridge.threading)
+    monkeypatch.setattr(
+        bridge,
+        "api_json",
+        lambda path, payload, **_: {"provider": "x", "playback_sink": "speaker_stream", "running": True},
+    )
+    monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
+    monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
+    monkeypatch.setattr(bridge, "_ensure_mute_guard_unmuted", lambda *a, **k: True)
+
+    bridge._start_realtime_handoff_session_impl(epoch=7, use_adb=True, start_monitor=False)
+
+    assert posts and posts[0] == (False, 7, "handoff_arm")
+    assert scheduled
+    assert scheduled[0][1] == 7
+    assert scheduled[0][2] == "handoff_wake_ack"
+
+
+def test_native_speak_during_realtime_parks_call_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    blocks: list[str] = []
+    monkeypatch.setattr(bridge, "_lock", bridge.threading.RLock())
+    with bridge._lock:
+        bridge._realtime_session_active = True
+        bridge._realtime_mic_epoch = 3
+        bridge._in_call = True
+        bridge._last_won = time.time() - 5.0
+        bridge._last_hangup_at = 0.0
+
+    monkeypatch.setattr(bridge, "is_official_alarm_active", lambda: False)
+    monkeypatch.setattr(bridge, "get_wake_ack_mode", lambda: bridge.WAKE_ACK_MODE_ALLOW_SHORT)
+    monkeypatch.setattr(
+        bridge,
+        "_block_realtime_call_route_for_native",
+        lambda **kw: blocks.append(kw.get("reason", "")),
+    )
+
+    line = (
+        '12-10 11:11:14.000  1000  1001 I MICO.cap: '
+        'SpeechSynthesizer.Speak {"namespace":"SpeechSynthesizer","name":"Speak"}'
+    )
+    bridge.process_logcat_line(
+        line,
+        asr_mode=bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        mute_hold_mode=bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+        ui_mode=bridge.UI_MODE_AUTO,
+        api_base="http://127.0.0.1:8875",
+        use_adb=True,
+        dispatch_async=False,
+    )
+
+    assert blocks
+    assert "native_speak_during_realtime" in blocks[0]
+
+    with bridge._lock:
+        bridge._realtime_session_active = False
+        bridge._realtime_mic_epoch = 0
+
+
+def test_tts_wakeup_ack_schedules_allow(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduled: list[tuple[float, str]] = []
+    monkeypatch.setattr(bridge, "is_realtime_session_active", lambda: True)
+    with bridge._lock:
+        bridge._realtime_mic_epoch = 9
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_competing_playback", lambda: None)
+    monkeypatch.setattr(
+        bridge,
+        "_schedule_realtime_call_route_allow",
+        lambda delay, *, epoch, use_adb=True, reason="": scheduled.append((delay, reason)),
+    )
+
+    ack = "[TtsCard]: onWakeup, isVoiceWakeup=true, mute=false"
+    bridge.process_logcat_line(
+        f"12-10 11:10:24.000  1000  1001 I XiaoAi: {ack}",
+        asr_mode=bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+        mute_hold_mode=bridge.MUTE_HOLD_UNTIL_OUR_TTS,
+        ui_mode=bridge.UI_MODE_AUTO,
+        api_base="http://127.0.0.1:8875",
+        use_adb=True,
+        dispatch_async=False,
+    )
+
+    assert scheduled
+    assert scheduled[0][1] == "native_tts_wakeup_ack"

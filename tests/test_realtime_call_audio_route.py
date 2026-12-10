@@ -99,7 +99,9 @@ def _method_bodies(src: str, name: str) -> list[str]:
 def _body(src: str, name: str) -> str:
     bodies = _method_bodies(src, name)
     assert bodies, f"missing method {name}"
-    assert len(bodies) == 1, f"expected one {name}, found {len(bodies)}"
+    if len(bodies) > 1:
+        # Javadoc {@link #method()} must not win over the real method body.
+        bodies = sorted(bodies, key=len, reverse=True)
     return bodies[0]
 
 
@@ -139,9 +141,28 @@ def test_realtime_uplink_enters_mode_in_communication_before_capture() -> None:
     assert "realtimeSavedSpeakerphone" in enter
 
     loop = _body(src, "runRealtimeMicLoop")
+    assert "realtimeCallRouteAllowed" in loop
+    route_gate = loop[loop.index("realtimeCallRouteAllowed"):loop.index("enterRealtimeCallRoute(")]
+    assert "leaveRealtimeCallRoute(" in route_gate
     assert loop.index("enterRealtimeCallRoute(") < loop.index("REALTIME_CALL_AUDIO_SOURCES")
     opened = loop[loop.index("REALTIME_CALL_AUDIO_SOURCES"):loop.index("REALTIME_CALL_AUDIO_SOURCES") + 96]
     assert "true" in opened
+
+    assert "setRealtimeCallRouteAllowed" in src
+    assert "ROUTE_REALTIME_MIC_CALL_ROUTE" in (
+        REPO_ROOT
+        / "device"
+        / "android-webview-kiosk"
+        / "app"
+        / "src"
+        / "main"
+        / "java"
+        / "io"
+        / "github"
+        / "gundamff"
+        / "lx04onebot"
+        / "SpeakerApiContract.java"
+    ).read_text(encoding="utf-8")
 
     manifest = MANIFEST.read_text(encoding="utf-8")
     assert 'android.permission.MODIFY_AUDIO_SETTINGS' in manifest
@@ -170,7 +191,7 @@ def test_realtime_uplink_restores_mode_on_stop_and_on_failure() -> None:
 
     finally_block = loop[loop.rindex("finally"):]
     assert "leaveRealtimeCallRoute(" in finally_block
-    assert loop.count("leaveRealtimeCallRoute(") == 2
+    assert loop.count("leaveRealtimeCallRoute(") >= 2
 
     # A stale STOP must not restore from the caller thread. The capture thread
     # observes the flag and restores, so a newer epoch cannot be clobbered.
