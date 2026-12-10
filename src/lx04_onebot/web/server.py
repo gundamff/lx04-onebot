@@ -697,11 +697,23 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/realtime/device/duplex-bootstrap":
+                origin = body.get("service_origin") if isinstance(body.get("service_origin"), str) else ""
+                res = rt.build_device_duplex_bootstrap(service_origin=origin)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/realtime/device/telemetry":
+                res = rt.ingest_device_native_telemetry(body if isinstance(body, dict) else {})
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/session/start":
                 idle_sec = body.get("idle_timeout_seconds")
                 think_sec = body.get("thinking_delay_seconds")
                 play_host = body.get("play_on_host_speaker")
                 device_handoff = bool(body.get("device_handoff", False))
+                device_native_duplex = bool(body.get("device_native_duplex", False))
                 playback_sink_mode = body.get("playback_sink")
                 device_serial = body.get("device_serial")
                 service_origin = body.get("service_origin")
@@ -712,6 +724,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     thinking_delay_seconds=float(think_sec) if isinstance(think_sec, (int, float)) else None,
                     play_on_host_speaker=play_host if isinstance(play_host, bool) else None,
                     device_handoff=device_handoff,
+                    device_native_duplex=device_native_duplex,
                     playback_sink_mode=playback_sink_mode if isinstance(playback_sink_mode, str) else None,
                     device_serial=device_serial if isinstance(device_serial, str) else None,
                     service_origin=service_origin if isinstance(service_origin, str) else None,

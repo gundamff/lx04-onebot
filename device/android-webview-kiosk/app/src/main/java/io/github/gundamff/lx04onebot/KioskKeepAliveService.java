@@ -208,6 +208,21 @@ public class KioskKeepAliveService extends Service {
                     public void setCallRouteAllowed(boolean allowed, int epoch) {
                         WakeSpeechHelper.setRealtimeCallRouteAllowed(allowed, epoch);
                     }
+
+                    @Override
+                    public boolean startNativeDuplex(java.util.Map<String, Object> body, int epoch) {
+                        return WakeSpeechHelper.armRealtimeNativeDuplex(
+                                KioskKeepAliveService.this,
+                                body,
+                                epoch,
+                                conversationOverlay
+                        );
+                    }
+
+                    @Override
+                    public void stopNativeDuplex(int epoch) {
+                        WakeSpeechHelper.stopRealtimeMicUplink(epoch);
+                    }
                 }
         );
         try {

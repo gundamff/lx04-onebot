@@ -84,6 +84,7 @@ from lx04_onebot.phonebox import (
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
 from lx04_onebot.realtime import (
+    NullRealtimePlaybackSink,
     RealtimeAudioChunk,
     RealtimeHostConfig,
     RealtimeHostSession,
@@ -96,6 +97,13 @@ from lx04_onebot.realtime import (
     WavOrbRealtimePlaybackSink,
     create_realtime_backend,
     pcm_chunks_from_wav_bytes,
+)
+from lx04_onebot.realtime.device_native import DeviceNativeDuplexRealtimeBackend
+from lx04_onebot.realtime.doubao_seeduplex import (
+    DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT,
+    DEFAULT_DOUBAO_SEEDUPLEX_MODEL,
+    DEFAULT_DOUBAO_SEEDUPLEX_VOICE,
+    DoubaoSeeduplexRealtimeBackend,
 )
 from lx04_onebot.speaker_client import SpeakerApkClient
 from lx04_onebot.text import markdown_to_speaker_plain
@@ -3008,6 +3016,51 @@ class PreviewRuntime:
         if session is not None:
             session.set_tool_call_handler(handler)
 
+    def build_device_duplex_bootstrap(self, *, service_origin: str = "") -> dict[str, Any]:
+        """Build Doubao config for on-device duplex (contains secrets — loopback/bridge only)."""
+        cfg = self.config
+        if (cfg.realtime.provider or "").strip().lower() != "doubao_seeduplex":
+            raise ConfigError("device duplex requires realtime.provider=doubao_seeduplex")
+        api_key = cfg.realtime.resolve_api_key()
+        if not api_key:
+            raise ConfigError("Missing Doubao Seeduplex API key for device duplex.")
+        endpoint = (cfg.realtime.endpoint_url or "").strip()
+        if not endpoint or "<REALTIME_BACKEND_HOST>" in endpoint.upper():
+            endpoint = DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT
+        model = (cfg.realtime.model or "").strip() or DEFAULT_DOUBAO_SEEDUPLEX_MODEL
+        voice = (cfg.realtime.voice or "").strip()
+        if not voice or voice.lower() == "default":
+            voice = DEFAULT_DOUBAO_SEEDUPLEX_VOICE
+        origin = (service_origin or "").strip().rstrip("/") or self.resolve_public_base_url()
+        tmp = DoubaoSeeduplexRealtimeBackend(cfg.realtime)
+        app_id, access_key, resource_id = tmp._resolve_optional_legacy_fields()  # noqa: SLF001
+        payload: dict[str, Any] = {
+            "provider": "doubao_seeduplex",
+            "endpoint_url": endpoint,
+            "model": model,
+            "voice": voice,
+            "api_key": api_key,
+            "telemetry_origin": origin,
+        }
+        if app_id:
+            payload["app_id"] = app_id
+        if access_key:
+            payload["access_key"] = access_key
+        if resource_id:
+            payload["resource_id"] = resource_id
+        return payload
+
+    def ingest_device_native_telemetry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            session = self._realtime_session
+        if session is None:
+            return {"ok": False, "error": "no_active_session"}
+        backend = session._backend  # noqa: SLF001
+        if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
+            backend.ingest_telemetry(payload)
+        session.apply_device_native_telemetry(payload)
+        return {"ok": True}
+
     def realtime_host_status(self) -> dict[str, Any]:
         """Return current Mode 3 host-side realtime session status (secret-free)."""
         with self._lock:
@@ -3070,6 +3123,7 @@ class PreviewRuntime:
         thinking_delay_seconds: float | None = None,
         play_on_host_speaker: bool | None = None,
         device_handoff: bool = False,
+        device_native_duplex: bool = False,
         playback_sink_mode: str | None = None,
         device_serial: str | None = None,
         service_origin: str | None = None,
@@ -3092,11 +3146,16 @@ class PreviewRuntime:
             default_adb_runner = self._realtime_adb_runner
 
         norm_sink_mode = (playback_sink_mode or "auto").strip().lower() or "auto"
-        if norm_sink_mode not in {"auto", "speaker_alarm", "speaker_stream", "wav_orb"}:
+        if norm_sink_mode not in {"auto", "speaker_alarm", "speaker_stream", "wav_orb", "device_native"}:
             raise ValueError(
                 f"不支持的 playback_sink 模式：{playback_sink_mode!r}"
-                "（仅支持 auto / speaker_stream / speaker_alarm / wav_orb）。"
+                "（仅支持 auto / device_native / speaker_stream / speaker_alarm / wav_orb）。"
             )
+
+        provider_norm = (cfg.realtime.provider or "").strip().lower()
+        use_device_native = bool(device_native_duplex) or norm_sink_mode == "device_native"
+        if use_device_native and provider_norm != "doubao_seeduplex":
+            raise ConfigError("device_native_duplex 仅支持 doubao_seeduplex。")
 
         eff_serial = (device_serial or "").strip() or (os.environ.get("LX04_SERIAL", "").strip() or None)
         if eff_serial is not None and not _SAFE_DEVICE_SERIAL_RE.match(eff_serial):
@@ -3110,6 +3169,10 @@ class PreviewRuntime:
         else:
             eff_origin = self.resolve_public_base_url(request_host=request_host)
 
+        if norm_sink_mode == "auto" and bool(device_handoff) and provider_norm == "doubao_seeduplex":
+            if handoff_origin_explicit or eff_serial is not None:
+                use_device_native = True
+
         # Accept early device PCM immediately. Bridge arms the mic before this
         # HTTP call returns; without arming=True those POSTs become HTTP 400.
         with self._lock:
@@ -3118,7 +3181,12 @@ class PreviewRuntime:
         # Cleanly stop any prior session before starting a fresh one.
         self._stop_realtime_host_session_quiet(preserve_mic_arming=True)
 
-        eff_backend = backend if backend is not None else create_realtime_backend(cfg.realtime)
+        if backend is not None:
+            eff_backend = backend
+        elif use_device_native:
+            eff_backend = DeviceNativeDuplexRealtimeBackend(cfg.realtime)
+        else:
+            eff_backend = create_realtime_backend(cfg.realtime)
         eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
 
         def _on_wav_audio_ready(audio_url: str, duration_ms: int) -> None:
@@ -3153,48 +3221,52 @@ class PreviewRuntime:
                 )
             )
         else:
-            use_speaker_stream = norm_sink_mode == "speaker_stream" or (
-                norm_sink_mode == "auto"
-                and bool(device_handoff)
-                and (handoff_origin_explicit or eff_serial is not None)
-            )
-            use_speaker_alarm = norm_sink_mode == "speaker_alarm"
-            if use_speaker_stream:
-                eff_sink = SpeakerStreamRealtimePlaybackSink(
-                    output_dir=cfg.tts.output_dir,
-                    on_audio_ready=_on_wav_audio_ready,
-                )
-                sink_name = "speaker_stream"
-            elif use_speaker_alarm or (
-                norm_sink_mode == "auto"
-                and bool(device_handoff)
-                and (
-                    eff_play_hook is not None
-                    or eff_stop_hook is not None
-                    or default_adb_runner is not None
-                    or eff_serial is not None
-                )
-            ):
-                eff_adb_path = os.environ.get("LX04_ADB", "").strip() or "adb"
-                eff_sink = SpeakerAlarmRealtimePlaybackSink(
-                    output_dir=cfg.tts.output_dir,
-                    on_audio_ready=_on_wav_audio_ready,
-                    play_hook=eff_play_hook,
-                    stop_hook=eff_stop_hook,
-                    service_origin=eff_origin,
-                    adb_path=eff_adb_path,
-                    device_serial=eff_serial,
-                    adb_runner=default_adb_runner,
-                    auto_flush_ms=320,
-                )
-                sink_name = "speaker_alarm"
+            if use_device_native:
+                eff_sink = NullRealtimePlaybackSink()
+                sink_name = "device_native"
             else:
-                eff_sink = WavOrbRealtimePlaybackSink(
-                    output_dir=cfg.tts.output_dir,
-                    on_audio_ready=_on_wav_audio_ready,
-                    play_locally=bool(play_on_host_speaker) if play_on_host_speaker is not None else False,
+                use_speaker_stream = norm_sink_mode == "speaker_stream" or (
+                    norm_sink_mode == "auto"
+                    and bool(device_handoff)
+                    and (handoff_origin_explicit or eff_serial is not None)
                 )
-                sink_name = "wav_orb"
+                use_speaker_alarm = norm_sink_mode == "speaker_alarm"
+                if use_speaker_stream:
+                    eff_sink = SpeakerStreamRealtimePlaybackSink(
+                        output_dir=cfg.tts.output_dir,
+                        on_audio_ready=_on_wav_audio_ready,
+                    )
+                    sink_name = "speaker_stream"
+                elif use_speaker_alarm or (
+                    norm_sink_mode == "auto"
+                    and bool(device_handoff)
+                    and (
+                        eff_play_hook is not None
+                        or eff_stop_hook is not None
+                        or default_adb_runner is not None
+                        or eff_serial is not None
+                    )
+                ):
+                    eff_adb_path = os.environ.get("LX04_ADB", "").strip() or "adb"
+                    eff_sink = SpeakerAlarmRealtimePlaybackSink(
+                        output_dir=cfg.tts.output_dir,
+                        on_audio_ready=_on_wav_audio_ready,
+                        play_hook=eff_play_hook,
+                        stop_hook=eff_stop_hook,
+                        service_origin=eff_origin,
+                        adb_path=eff_adb_path,
+                        device_serial=eff_serial,
+                        adb_runner=default_adb_runner,
+                        auto_flush_ms=320,
+                    )
+                    sink_name = "speaker_alarm"
+                else:
+                    eff_sink = WavOrbRealtimePlaybackSink(
+                        output_dir=cfg.tts.output_dir,
+                        on_audio_ready=_on_wav_audio_ready,
+                        play_locally=bool(play_on_host_speaker) if play_on_host_speaker is not None else False,
+                    )
+                    sink_name = "wav_orb"
 
         default_host_cfg = RealtimeHostConfig()
         default_think_delay = 0.0 if cfg.early_feedback.enabled else 0.25
@@ -3340,6 +3412,8 @@ class PreviewRuntime:
         with self._lock:
             if self.config.conversation.mode != ConversationMode.REALTIME_VOICE.value:
                 raise ConfigError("仅在 conversation.mode='realtime_voice' 模式下接受实时麦克风上行。")
+            if self._realtime_playback_sink_name == "device_native":
+                raise ValueError("device_native_duplex：麦克风上行在音箱本机，不接受 host /api/realtime/mic。")
             session = self._realtime_session
             arming = self._realtime_mic_arming
             if session is None or not session.is_running:

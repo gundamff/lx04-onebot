@@ -15,6 +15,20 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import device_wake_bridge as bridge  # noqa: E402
 
+_BOOTSTRAP = {
+    "endpoint_url": "wss://example.test/duplex",
+    "model": "1.2.6.1",
+    "voice": "zh_female_vv_jupiter_bigtts",
+    "api_key": "test-key",
+    "telemetry_origin": "http://192.168.1.9:8875",
+}
+
+
+def _api_default(path: str, payload: dict, **_: object) -> dict[str, object]:
+    if "duplex-bootstrap" in path:
+        return dict(_BOOTSTRAP)
+    return {"provider": "x", "playback_sink": "device_native", "running": True}
+
 
 def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.MonkeyPatch) -> None:
     scheduled: list[tuple[float, int, str]] = []
@@ -31,7 +45,7 @@ def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.Monkey
         "_schedule_realtime_call_route_allow",
         lambda delay, *, epoch, use_adb=True, reason="": scheduled.append((delay, epoch, reason)),
     )
-    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: True)
     monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
     monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
     monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
@@ -40,11 +54,7 @@ def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.Monkey
     monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
     monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
     monkeypatch.setattr(bridge, "threading", bridge.threading)
-    monkeypatch.setattr(
-        bridge,
-        "api_json",
-        lambda path, payload, **_: {"provider": "x", "playback_sink": "speaker_stream", "running": True},
-    )
+    monkeypatch.setattr(bridge, "api_json", _api_default)
     monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
     monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
     monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
@@ -71,7 +81,7 @@ def test_handoff_uses_fast_call_route_when_wake_ack_suppressed(
         lambda delay, **_: scheduled.append(delay),
     )
     monkeypatch.setattr(bridge, "get_wake_ack_mode", lambda: bridge.WAKE_ACK_MODE_SUPPRESS)
-    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: True)
     monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
     monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
     monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
@@ -79,11 +89,7 @@ def test_handoff_uses_fast_call_route_when_wake_ack_suppressed(
     monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
     monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
     monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
-    monkeypatch.setattr(
-        bridge,
-        "api_json",
-        lambda path, payload, **_: {"provider": "x", "playback_sink": "speaker_stream", "running": True},
-    )
+    monkeypatch.setattr(bridge, "api_json", _api_default)
     monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
     monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
     monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
@@ -114,7 +120,7 @@ def test_handoff_session_start_failure_revokes_call_route_gate(
         or True,
     )
     monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
-    monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: True)
     monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
     monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
     monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
@@ -122,7 +128,10 @@ def test_handoff_session_start_failure_revokes_call_route_gate(
     monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
     monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
     monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
+
     def boom_session_start(path: str, payload: dict, **_: object) -> dict[str, object]:
+        if "duplex-bootstrap" in path:
+            return dict(_BOOTSTRAP)
         raise RuntimeError("session down")
 
     monkeypatch.setattr(bridge, "api_json", boom_session_start)
@@ -138,23 +147,25 @@ def test_handoff_session_start_failure_revokes_call_route_gate(
 def test_handoff_arms_mic_while_session_start_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mic/speaker arm must not wait on blocking /api/realtime/session/start (Nabu parallel handoff)."""
+    """Duplex arm must not wait on blocking /api/realtime/session/start (Nabu parallel handoff)."""
     order: list[str] = []
     session_block = threading.Event()
 
-    def slow_session_start(path: str, payload: dict, **_: object) -> dict[str, object]:
+    def slow_api(path: str, payload: dict, **_: object) -> dict[str, object]:
+        if "duplex-bootstrap" in path:
+            return dict(_BOOTSTRAP)
         order.append("session_start_begin")
         session_block.wait(timeout=5.0)
         order.append("session_start_end")
-        return {"provider": "x", "playback_sink": "speaker_stream", "running": True}
+        return {"provider": "x", "playback_sink": "device_native", "running": True}
 
     monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
     monkeypatch.setattr(bridge, "post_device_realtime_call_route_allowed", lambda **_: True)
     monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
     monkeypatch.setattr(
         bridge,
-        "arm_device_realtime_mic",
-        lambda **_: order.append("arm_mic") or True,
+        "arm_device_realtime_native_duplex",
+        lambda **_: order.append("arm_duplex") or True,
     )
     monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
     monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
@@ -163,7 +174,7 @@ def test_handoff_arms_mic_while_session_start_is_in_flight(
     monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
     monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
     monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", lambda **_: bridge.RealtimeMicUplink())
-    monkeypatch.setattr(bridge, "api_json", slow_session_start)
+    monkeypatch.setattr(bridge, "api_json", slow_api)
     monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
     monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
     monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
@@ -179,16 +190,16 @@ def test_handoff_arms_mic_while_session_start_is_in_flight(
     worker.start()
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
-        if "arm_mic" in order:
+        if "arm_duplex" in order:
             break
         time.sleep(0.01)
-    assert "arm_mic" in order
+    assert "arm_duplex" in order
     assert "session_start_end" not in order
     session_block.set()
     worker.join(timeout=5.0)
     assert not worker.is_alive()
     assert result[0] is not None
-    assert order.index("arm_mic") < order.index("session_start_end")
+    assert order.index("arm_duplex") < order.index("session_start_end")
 
 
 def test_native_speak_during_realtime_parks_call_route(monkeypatch: pytest.MonkeyPatch) -> None:

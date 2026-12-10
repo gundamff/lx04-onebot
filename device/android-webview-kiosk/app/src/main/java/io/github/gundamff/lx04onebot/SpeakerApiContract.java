@@ -31,6 +31,8 @@ final class SpeakerApiContract {
     static final String ROUTE_REALTIME_MIC_START = "/v1/realtime-mic/start";
     static final String ROUTE_REALTIME_MIC_STOP = "/v1/realtime-mic/stop";
     static final String ROUTE_REALTIME_MIC_CALL_ROUTE = "/v1/realtime-mic/call-route";
+    static final String ROUTE_REALTIME_DUPLEX_START = "/v1/realtime-duplex/start";
+    static final String ROUTE_REALTIME_DUPLEX_STOP = "/v1/realtime-duplex/stop";
 
     private static final Set<String> VALID_ORB_STATES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("idle", "listening", "thinking", "speaking", "error"))

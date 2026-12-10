@@ -50,6 +50,15 @@ final class SpeakerHttpServer {
         void disarm(int epoch);
 
         void setCallRouteAllowed(boolean allowed, int epoch);
+
+        /** On-device Doubao duplex (no host PCM relay). Default unsupported. */
+        default boolean startNativeDuplex(Map<String, Object> body, int epoch) {
+            return false;
+        }
+
+        default void stopNativeDuplex(int epoch) {
+            disarm(epoch);
+        }
     }
 
     private final Object lifecycleLock = new Object();
@@ -294,9 +303,71 @@ final class SpeakerHttpServer {
             return dispatchRealtimeMic(req, path);
         }
 
+        if (SpeakerApiContract.ROUTE_REALTIME_DUPLEX_START.equals(path)
+                || SpeakerApiContract.ROUTE_REALTIME_DUPLEX_STOP.equals(path)) {
+            return dispatchRealtimeDuplex(req, path);
+        }
+
         return new ProactiveSpeakCoordinator.ApiResponse(
                 404, errorBody("not_found", "Unknown route: " + path)
         );
+    }
+
+    private ProactiveSpeakCoordinator.ApiResponse dispatchRealtimeDuplex(ParsedRequest req, String path) {
+        if (!"POST".equals(req.method)) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    405, errorBody("method_not_allowed", "Use POST for " + path)
+            );
+        }
+        if (micControl == null) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    503, errorBody("duplex_unavailable", "Realtime duplex control is not wired")
+            );
+        }
+        Map<String, Object> body;
+        try {
+            body = MiniJson.parseObject(req.body == null || req.body.isEmpty() ? "{}" : req.body);
+        } catch (IllegalArgumentException iae) {
+            return new ProactiveSpeakCoordinator.ApiResponse(400, errorBody("invalid_request", iae.getMessage()));
+        }
+        int epoch = 0;
+        Object epochRaw = body.get("mic_epoch");
+        if (epochRaw instanceof Number) {
+            epoch = ((Number) epochRaw).intValue();
+        } else if (epochRaw != null) {
+            try {
+                epoch = Integer.parseInt(String.valueOf(epochRaw).trim());
+            } catch (NumberFormatException ignored) {
+                epoch = 0;
+            }
+        }
+        if (SpeakerApiContract.ROUTE_REALTIME_DUPLEX_STOP.equals(path)) {
+            try {
+                micControl.stopNativeDuplex(epoch);
+            } catch (Throwable t) {
+                return new ProactiveSpeakCoordinator.ApiResponse(
+                        500, errorBody("duplex_stop_failed", t.getMessage() != null ? t.getMessage() : "stop failed")
+                );
+            }
+            Map<String, Object> ok = new LinkedHashMap<>();
+            ok.put("ok", true);
+            ok.put("armed", false);
+            ok.put("mic_epoch", epoch);
+            return new ProactiveSpeakCoordinator.ApiResponse(200, ok);
+        }
+        boolean started;
+        try {
+            started = micControl.startNativeDuplex(body, epoch);
+        } catch (Throwable t) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    500, errorBody("duplex_start_failed", t.getMessage() != null ? t.getMessage() : "start failed")
+            );
+        }
+        Map<String, Object> okStart = new LinkedHashMap<>();
+        okStart.put("ok", started);
+        okStart.put("armed", started);
+        okStart.put("mic_epoch", epoch);
+        return new ProactiveSpeakCoordinator.ApiResponse(started ? 200 : 409, okStart);
     }
 
     private ProactiveSpeakCoordinator.ApiResponse dispatchRealtimeMic(ParsedRequest req, String path) {

@@ -9,7 +9,8 @@ an abnormal exit, restores the saved mode and speakerphone and releases the
 canceler. Standby must not stay in communication mode.
 
 Downlink uses one persistent AudioTrack (STREAM_VOICE_CALL, 24 kHz mono PCM16)
-pulling raw PCM from GET /api/realtime/speaker on the host. MiVpm is not stopped.
+fed by on-device Doubao Seeduplex (no GET /api/realtime/speaker on the host).
+MiVpm is not stopped.
 """
 
 from __future__ import annotations
@@ -246,34 +247,26 @@ def test_realtime_uplink_uses_20ms_nabu_sized_frames() -> None:
 
 def test_realtime_downlink_uses_persistent_voice_call_audiotrack() -> None:
     src = _helper()
-    assert "new AudioTrack(" in src
-    assert "AudioTrack.MODE_STREAM" in src
-    assert "STREAM_VOICE_CALL" in src
-    assert "REALTIME_SPEAKER_SAMPLE_RATE" in src
-    assert "24000" in src
-    assert "CHANNEL_OUT_MONO" in src
-    assert "ENCODING_PCM_16BIT" in src
-    assert "/api/realtime/speaker" in src
-    assert "Math.max(4800" in src
-    speaker_loop = _body(src, "runRealtimeSpeakerLoop")
-    assert "flushRealtimeSpeakerTrack" in speaker_loop
-    assert "WRITE_BLOCKING" in speaker_loop or "writeRealtimeSpeakerPcm" in speaker_loop
+    native_src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    assert "DoubaoSeeduplexNativeSession" in src or "armRealtimeNativeDuplex" in src
+    assert "new AudioTrack(" in native_src
+    assert "AudioTrack.MODE_STREAM" in native_src
+    assert "STREAM_VOICE_CALL" in native_src
+    assert "24000" in native_src
+    assert "CHANNEL_OUT_MONO" in native_src
+    assert "ENCODING_PCM_16BIT" in native_src
+    assert "Math.max(4800" in native_src
+    assert "openspeech.bytedance.com" in native_src
+    assert "/api/realtime/speaker" not in _body(src, "postRealtimeMicFrame")
 
 
 def test_realtime_downlink_waits_for_call_route_and_validates_audiotrack_state() -> None:
     src = _helper()
-    speaker_loop = _body(src, "runRealtimeSpeakerLoop")
-    open_idx = speaker_loop.index("openRealtimeSpeakerTrack")
-    assert "realtimeCallRouteHeld" in speaker_loop
-    assert speaker_loop.index("realtimeCallRouteHeld") < open_idx
-    assert "STATE_INITIALIZED" in src
-    assert "isRealtimeSpeakerTrackInitialized" in src
-    assert "startRealtimeSpeakerPlayback" in src
-    assert speaker_loop.count("track.play()") == 0
-    flush_body = _body(src, "flushRealtimeSpeakerTrack")
-    assert flush_body.count("track.play()") == 0
-    assert "startRealtimeSpeakerPlayback" in flush_body
-    assert "realtime_speaker loop iteration failed" in speaker_loop
+    mic_loop = _body(src, "runRealtimeMicLoop")
+    assert "realtimeCallRouteAllowed" in mic_loop
+    assert "enterRealtimeCallRoute(" in mic_loop
+    assert "realtimeDuplexNative" in src
+    assert "postRealtimeMicFrame" in src
 
 
 def test_realtime_route_does_not_stop_mivpm_and_uses_speaker_stream_sink(
@@ -289,11 +282,12 @@ def test_realtime_route_does_not_stop_mivpm_and_uses_speaker_stream_sink(
     assert 'adb("shell", "stop", "mivpm")' not in bridge_src
     assert 'kill", "-STOP"' not in bridge_src
     assert "VOICE_COMMUNICATION" in bridge_src
-    assert "speaker_stream" in bridge_src
+    assert "device_native" in bridge_src
+    assert "arm_device_realtime_native_duplex" in bridge_src
 
-    playback = PLAYBACK.read_text(encoding="utf-8")
-    assert "class SpeakerStreamRealtimePlaybackSink" in playback
-    assert "iter_stream_chunks" in playback
+    runtime_src = (REPO_ROOT / "src" / "lx04_onebot" / "web" / "runtime.py").read_text(encoding="utf-8")
+    assert "DeviceNativeDuplexRealtimeBackend" in runtime_src
+    assert "device_native" in runtime_src
 
 
 def test_same_epoch_rearm_keeps_call_route_allow_gate() -> None:

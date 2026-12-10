@@ -945,12 +945,17 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "reclaim after idle" in helper_src
     assert "ignore arm already stopped" in helper_src
     assert "ignore stop epoch=" in helper_src
-    assert "host not ready code=400" in helper_src
+    assert "realtime_mic not ready code=" in helper_src
     assert "stopped by host code=400" not in helper_src
     assert "/api/realtime/mic?rate=" in helper_src
-    assert "/api/realtime/speaker" in helper_src
-    assert "runRealtimeSpeakerLoop" in helper_src
-    assert "STREAM_VOICE_CALL" in helper_src
+    assert "armRealtimeNativeDuplex" in helper_src
+    assert "DoubaoSeeduplexNativeSession" in helper_src
+    contract_src = (APK_JAVA_DIR / "SpeakerApiContract.java").read_text(encoding="utf-8")
+    assert "realtime-duplex/start" in contract_src
+    overlay_src = (APK_JAVA_DIR / "ConversationOverlayHelper.java").read_text(encoding="utf-8")
+    assert "TYPE_APPLICATION_OVERLAY" in overlay_src
+    assert "LX04 Realtime Call" in overlay_src
+    assert "FLAG_NOT_TOUCHABLE" in overlay_src
     assert "realtime_mic local capture released" in helper_src
     assert "realtime_mic waiting for mic" in helper_src
     assert "REALTIME_CALL_AUDIO_SOURCES" in helper_src

@@ -396,6 +396,38 @@ class RealtimeHostSession:
                 last_error=self._last_error,
             )
 
+    def apply_device_native_telemetry(self, payload: dict[str, Any]) -> None:
+        """Merge speaker-reported duplex stats (no PCM on the host)."""
+        with self._state_lock:
+            self._mic_bytes_sent = max(
+                self._mic_bytes_sent, int(payload.get("mic_bytes_sent") or 0)
+            )
+            self._mic_frames_sent = max(
+                self._mic_frames_sent, int(payload.get("mic_frames_sent") or 0)
+            )
+            self._audio_bytes_played = max(
+                self._audio_bytes_played, int(payload.get("audio_bytes_played") or 0)
+            )
+            self._audio_chunks_played = max(
+                self._audio_chunks_played, int(payload.get("audio_chunks_played") or 0)
+            )
+            if payload.get("user_speech_seen"):
+                self._user_speech_seen = True
+            ut = str(payload.get("user_text") or "").strip()
+            if ut:
+                self._user_text = ut
+            at = str(payload.get("assistant_text") or "").strip()
+            if at:
+                self._assistant_text = at
+            orb = str(payload.get("orb_state") or "").strip().lower()
+            if orb in {"listening", "thinking", "speaking", "idle", "error"}:
+                self._orb_state = orb
+            if not self._ready and bool(payload.get("ready")):
+                self._ready = True
+            err = str(payload.get("last_error") or "").strip()
+            if err:
+                self._last_error = err
+
     def status_dict(self) -> dict[str, Any]:
         snap = self.snapshot()
         with self._state_lock:

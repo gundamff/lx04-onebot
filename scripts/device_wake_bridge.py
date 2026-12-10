@@ -2044,6 +2044,39 @@ def _block_realtime_call_route_for_native(
     )
 
 
+def arm_device_realtime_native_duplex(
+    *, duplex_body: dict[str, Any], epoch: int, use_adb: bool = True
+) -> bool:
+    """Start on-device Doubao duplex on the speaker HTTP thread (no host PCM relay)."""
+    if not use_adb:
+        return False
+    if not isinstance(duplex_body, dict) or not duplex_body:
+        return False
+    try:
+        port = _ensure_device_mic_http_forward()
+    except Exception as exc:
+        log(f"realtime duplex http forward failed: {exc}")
+        return False
+    payload = dict(duplex_body)
+    payload["mic_epoch"] = int(epoch)
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/realtime-duplex/start",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=2.5) as resp:
+            ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+            log(f"realtime duplex arm via speaker http ok={ok} epoch={epoch}")
+            return ok
+    except Exception as exc:
+        log(f"realtime duplex arm via speaker http failed epoch={epoch}: {exc}")
+        return False
+
+
 def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = True) -> bool:
     """Arm capture on the speaker HTTP thread.
 
@@ -2662,7 +2695,8 @@ def _start_realtime_handoff_session_impl(
 
     MiVpm keeps the wake mic. The speaker opens VOICE_COMMUNICATION and posts
     continuous PCM. That arm must not wait for the HTTP session/start round-trip.
-    Downlink uses the on-device ``speaker_stream`` AudioTrack pull (``GET /api/realtime/speaker``).
+    Doubao Seeduplex duplex runs on the speaker (mic + downlink); the host session
+    only tracks telemetry for orb/timeouts (no ``/api/realtime/mic`` or speaker pull).
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
@@ -2695,18 +2729,31 @@ def _start_realtime_handoff_session_impl(
 
     payload: dict[str, Any] = {
         "device_handoff": True,
+        "device_native_duplex": bool(use_adb),
         "close_on_idle_timeout": True,
         # Continuous mic is the user turn. Idle covers a real reply and a pause,
         # not an official-ASR text bypass or an empty commit.
         "idle_timeout_seconds": 60,
         # Shorter than the host default (180s): no speech => host closes and returns to standby.
         "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
-        "playback_sink": "speaker_stream" if use_adb else "wav_orb",
+        "playback_sink": "device_native" if use_adb else "wav_orb",
     }
     if use_adb and SERIAL:
         payload["device_serial"] = SERIAL
     if origin:
         payload["service_origin"] = origin
+
+    duplex_bootstrap: dict[str, Any] | None = None
+    if use_adb and origin:
+        try:
+            duplex_bootstrap = api_json(
+                "/api/realtime/device/duplex-bootstrap",
+                {"service_origin": origin},
+                api_base=api_base,
+                timeout=8.0,
+            )
+        except Exception as exc:
+            log(f"realtime duplex bootstrap failed (epoch={epoch}): {exc}")
 
     session_result: dict[str, Any] | None = None
     session_error: BaseException | None = None
@@ -2729,9 +2776,11 @@ def _start_realtime_handoff_session_impl(
         daemon=True,
     ).start()
 
-    # Arm uplink + open call route in parallel with cloud WS handshake (Nabu does not wait on HTTP).
-    if use_adb and origin:
-        arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
+    # Arm capture + call-route gate in parallel with host session/start (Nabu does not wait on HTTP).
+    if use_adb and origin and isinstance(duplex_bootstrap, dict):
+        arm_device_realtime_native_duplex(
+            duplex_body=duplex_bootstrap, epoch=int(epoch), use_adb=True
+        )
         _cancel_realtime_call_route_timer()
         post_device_realtime_call_route_allowed(
             allowed=False,
