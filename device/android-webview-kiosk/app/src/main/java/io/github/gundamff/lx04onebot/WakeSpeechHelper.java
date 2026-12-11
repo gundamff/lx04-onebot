@@ -331,6 +331,12 @@ public final class WakeSpeechHelper {
         ensureRealtimeMicWorker();
         int armedEp = 0;
         synchronized (WakeSpeechHelper.class) {
+            if (realtimeDuplexNative) {
+                int reqEp = epoch > 0 ? epoch : realtimeMicArmedEpoch;
+                Log.i(TAG, "realtime_mic ignore arm; native duplex active epoch=" + reqEp
+                        + " armed=" + realtimeMicArmedEpoch);
+                return true;
+            }
             realtimeDuplexNative = false;
             int ep = epoch;
             if (ep <= 0) {

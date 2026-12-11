@@ -30,6 +30,70 @@ def _api_default(path: str, payload: dict, **_: object) -> dict[str, object]:
     return {"provider": "x", "playback_sink": "device_native", "running": True}
 
 
+def test_handoff_skips_mic_uplink_when_native_duplex_arm_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mic_starts: list[dict[str, object]] = []
+
+    def track_mic(**kw: object) -> bridge.RealtimeMicUplink:
+        mic_starts.append(dict(kw))
+        return bridge.RealtimeMicUplink()
+
+    monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
+    monkeypatch.setattr(bridge, "post_device_realtime_call_route_allowed", lambda **_: True)
+    monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: True)
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", track_mic)
+    monkeypatch.setattr(bridge, "api_json", _api_default)
+    monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
+    monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
+    monkeypatch.setattr(bridge, "_ensure_mute_guard_unmuted", lambda *a, **k: True)
+
+    bridge._start_realtime_handoff_session_impl(epoch=39, use_adb=True, start_monitor=False)
+
+    assert mic_starts == []
+
+
+def test_handoff_starts_mic_uplink_when_native_duplex_arm_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mic_starts: list[dict[str, object]] = []
+
+    def track_mic(**kw: object) -> bridge.RealtimeMicUplink:
+        mic_starts.append(dict(kw))
+        return bridge.RealtimeMicUplink()
+
+    monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
+    monkeypatch.setattr(bridge, "post_device_realtime_call_route_allowed", lambda **_: True)
+    monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: False)
+    monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
+    monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_try_phonebox_push_orb", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_pause_mivpm_for_realtime_mic", lambda **_: True)
+    monkeypatch.setattr(bridge, "_stop_realtime_session_monitor", lambda: None)
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: None)
+    monkeypatch.setattr(bridge, "_start_realtime_mic_uplink", track_mic)
+    monkeypatch.setattr(bridge, "api_json", _api_default)
+    monkeypatch.setattr(bridge, "_start_realtime_session_monitor", lambda **_: None)
+    monkeypatch.setattr(bridge, "_release_official_capture_for_realtime", lambda **_: None)
+    monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda _: None)
+    monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
+    monkeypatch.setattr(bridge, "_ensure_mute_guard_unmuted", lambda *a, **k: True)
+
+    bridge._start_realtime_handoff_session_impl(epoch=40, use_adb=True, start_monitor=False)
+
+    assert len(mic_starts) == 1
+
+
 def test_handoff_schedules_call_route_allow_after_arm(monkeypatch: pytest.MonkeyPatch) -> None:
     scheduled: list[tuple[float, int, str]] = []
     posts: list[tuple[bool, int, str]] = []

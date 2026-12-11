@@ -2755,6 +2755,7 @@ def _start_realtime_handoff_session_impl(
         except Exception as exc:
             log(f"realtime duplex bootstrap failed (epoch={epoch}): {exc}")
 
+    native_duplex_armed = False
     session_result: dict[str, Any] | None = None
     session_error: BaseException | None = None
     session_done = threading.Event()
@@ -2778,7 +2779,7 @@ def _start_realtime_handoff_session_impl(
 
     # Arm capture + call-route gate in parallel with host session/start (Nabu does not wait on HTTP).
     if use_adb and origin and isinstance(duplex_bootstrap, dict):
-        arm_device_realtime_native_duplex(
+        native_duplex_armed = arm_device_realtime_native_duplex(
             duplex_body=duplex_bootstrap, epoch=int(epoch), use_adb=True
         )
         _cancel_realtime_call_route_timer()
@@ -2794,7 +2795,7 @@ def _start_realtime_handoff_session_impl(
             use_adb=True,
             reason="handoff_wake_ack",
         )
-    if not mic_factory_set:
+    if not mic_factory_set and not native_duplex_armed:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
     # Official release / BACK in parallel — never block mic open on it.
     if use_adb:
@@ -2872,7 +2873,7 @@ def _start_realtime_handoff_session_impl(
                 _realtime_downlink_unmuted = True
         except Exception as exc:
             log(f"realtime handoff unmute failed: {exc}")
-    if mic_factory_set:
+    if mic_factory_set and not native_duplex_armed:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
     set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
