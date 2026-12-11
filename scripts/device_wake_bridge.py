@@ -339,6 +339,8 @@ _mivpm_lock = threading.RLock()
 _realtime_first_pcm_at: float = 0.0
 _realtime_poll_error_since: float = 0.0
 _realtime_activity_sig: tuple | None = None
+_realtime_phonebox_push_sig: tuple | None = None
+_realtime_poll_tick: int = 0
 _realtime_activity_at: float = 0.0
 _realtime_session_epoch: int = -1
 _realtime_session_started_at: float = 0.0
@@ -2594,6 +2596,47 @@ def poll_realtime_session_status(
         )
         return "standby_error"
 
+    global _realtime_phonebox_push_sig, _realtime_poll_tick
+    _realtime_poll_tick += 1
+    if use_adb:
+        eff_ui_poll = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
+        if eff_ui_poll in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+            push_sig = (
+                orb_state,
+                str(st.get("user_text") or ""),
+                str(st.get("assistant_text") or ""),
+            )
+            if push_sig != _realtime_phonebox_push_sig:
+                _realtime_phonebox_push_sig = push_sig
+                assistant_txt = str(st.get("assistant_text") or "")
+                user_txt = str(st.get("user_text") or "")
+                if orb_state == "speaking" and assistant_txt:
+                    push_sub = assistant_txt
+                elif orb_state == "thinking":
+                    push_sub = ""
+                elif orb_state == "listening":
+                    push_sub = "正在听"
+                else:
+                    push_sub = ""
+                try:
+                    _try_phonebox_push_orb(
+                        orb_state,
+                        push_sub,
+                        user_txt,
+                        thinking_detail=assistant_txt if orb_state == "thinking" else "",
+                        thinking_stage="waiting_realtime" if orb_state == "thinking" else "",
+                        tts_active=orb_state == "speaking",
+                        keep_orb=orb_state not in {"idle", "error"},
+                    )
+                except Exception:
+                    pass
+        if _realtime_poll_tick % 6 == 0:
+            try:
+                _dismiss_official_speech_ui(ui_mode=ui_mode)
+                _bring_phonebox_to_front()
+            except Exception:
+                pass
+
     return "running"
 
 
@@ -2702,8 +2745,11 @@ def _start_realtime_handoff_session_impl(
     global _realtime_session_started_at, _realtime_session_seen_non_idle
     global _realtime_mic_epoch, _realtime_downlink_unmuted
     global _realtime_activity_sig, _realtime_activity_at
+    global _realtime_phonebox_push_sig, _realtime_poll_tick
     _realtime_activity_sig = None
     _realtime_activity_at = 0.0
+    _realtime_phonebox_push_sig = None
+    _realtime_poll_tick = 0
     _stop_realtime_session_monitor()
     # Keep the capture thread across a second wake. Sending STOP here queues an
     # intent that the main looper runs later, in front of the new START.

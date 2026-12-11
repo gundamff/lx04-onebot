@@ -59,3 +59,12 @@ def test_device_native_backend_module() -> None:
     src = (REPO_ROOT / "src" / "lx04_onebot" / "realtime" / "device_native.py").read_text(encoding="utf-8")
     assert "class DeviceNativeDuplexRealtimeBackend" in src
     assert "device_native_duplex" in src
+
+
+def test_device_native_telemetry_updates_preview_orb() -> None:
+    runtime_src = (REPO_ROOT / "src" / "lx04_onebot" / "web" / "runtime.py").read_text(encoding="utf-8")
+    assert "set_preview_orb_state" in runtime_src.split("def ingest_device_native_telemetry", 1)[1]
+    host_src = (REPO_ROOT / "src" / "lx04_onebot" / "realtime" / "host_session.py").read_text(encoding="utf-8")
+    assert "prev_orb" in host_src.split("def apply_device_native_telemetry", 1)[1]
+    bridge_src = (SCRIPTS_DIR / "device_wake_bridge.py").read_text(encoding="utf-8")
+    assert "_try_phonebox_push_orb" in bridge_src.split("def poll_realtime_session_status", 1)[1]

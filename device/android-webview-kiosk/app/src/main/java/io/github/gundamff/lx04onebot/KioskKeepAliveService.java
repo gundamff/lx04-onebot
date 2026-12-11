@@ -126,6 +126,8 @@ public class KioskKeepAliveService extends Service {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         conversationOverlay = new ConversationOverlayHelper(this);
+        conversationOverlay.setForegroundCallback(
+                () -> new AndroidDeviceBridge().bringPhoneBoxToFrontBestEffort());
         promoteToForeground();
         // Capture thread exists before the first wake. Arming it later does not
         // wait on this main looper (XiaoAI defers startForegroundService until ASR ends).

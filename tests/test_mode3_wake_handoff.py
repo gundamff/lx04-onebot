@@ -953,9 +953,13 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     contract_src = (APK_JAVA_DIR / "SpeakerApiContract.java").read_text(encoding="utf-8")
     assert "realtime-duplex/start" in contract_src
     overlay_src = (APK_JAVA_DIR / "ConversationOverlayHelper.java").read_text(encoding="utf-8")
-    assert "TYPE_APPLICATION_OVERLAY" in overlay_src
-    assert "LX04 Realtime Call" in overlay_src
-    assert "FLAG_NOT_TOUCHABLE" in overlay_src
+    assert "ForegroundCallback" in overlay_src
+    assert "no opaque overlay" in overlay_src.lower() or "no opaque" in overlay_src
+    assert "0xFF141720" not in overlay_src
+    assert "PixelFormat.OPAQUE" not in overlay_src
+    duplex_src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    assert "computeOrbStateForTelemetry" in duplex_src
+    assert "audioBytesPlayed.get() > 0 ? \"speaking\"" not in duplex_src
     assert "realtime_mic local capture released" in helper_src
     assert "realtime_mic waiting for mic" in helper_src
     assert "REALTIME_CALL_AUDIO_SOURCES" in helper_src

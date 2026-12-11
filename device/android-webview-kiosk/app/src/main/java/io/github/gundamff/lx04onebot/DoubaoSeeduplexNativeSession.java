@@ -116,6 +116,7 @@ final class DoubaoSeeduplexNativeSession {
     private volatile String assistantText = "";
     private volatile boolean userSpeechSeen;
     private volatile boolean wsReady;
+    private volatile boolean modelResponsePending;
     private volatile String lastError = "";
 
     private DoubaoSeeduplexNativeSession() {
@@ -145,6 +146,7 @@ final class DoubaoSeeduplexNativeSession {
             userText = "";
             assistantText = "";
             userSpeechSeen = false;
+            modelResponsePending = false;
             lastError = "";
             overlayHelper = overlay;
         }
@@ -217,6 +219,7 @@ final class DoubaoSeeduplexNativeSession {
         } catch (Throwable ignored) {
         }
         flushTrack();
+        modelResponsePending = false;
     }
 
     private void connectWebSocket(final Config config) {
@@ -342,10 +345,19 @@ final class DoubaoSeeduplexNativeSession {
                 }
                 if (!delta.isEmpty()) {
                     assistantText = delta;
+                    modelResponsePending = true;
                 }
                 return;
             }
+            if (type.startsWith("response.") && !type.contains("audio.delta")) {
+                if ("response.created".equals(type)
+                        || "response.output_item.added".equals(type)
+                        || "response.output_text.delta".equals(type)) {
+                    modelResponsePending = true;
+                }
+            }
             if ("response.output_audio.delta".equals(type) || "response.audio.delta".equals(type)) {
+                modelResponsePending = true;
                 String b64 = msg.optString("delta", msg.optString("audio", ""));
                 if (!b64.isEmpty()) {
                     byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
@@ -357,6 +369,10 @@ final class DoubaoSeeduplexNativeSession {
             }
             if ("response.output_audio.done".equals(type) || "response.audio.done".equals(type)) {
                 flushTrack();
+                modelResponsePending = false;
+            }
+            if ("response.done".equals(type) || "response.completed".equals(type)) {
+                modelResponsePending = false;
             }
             if ("error".equals(type)) {
                 lastError = "server_error";
@@ -524,7 +540,7 @@ final class DoubaoSeeduplexNativeSession {
             body.put("user_speech_seen", userSpeechSeen);
             body.put("running", active && wsReady);
             body.put("ready", wsReady);
-            body.put("orb_state", audioBytesPlayed.get() > 0 ? "speaking" : (userSpeechSeen ? "listening" : "listening"));
+            body.put("orb_state", computeOrbStateForTelemetry());
             if (!lastError.isEmpty()) {
                 body.put("last_error", lastError);
             }
@@ -552,6 +568,29 @@ final class DoubaoSeeduplexNativeSession {
             conn.disconnect();
         } catch (Throwable ignored) {
         }
+    }
+
+    private boolean isDownlinkAudible() {
+        AudioTrack t = track;
+        return t != null
+                && t.getState() == AudioTrack.STATE_INITIALIZED
+                && t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
+    }
+
+    private String computeOrbStateForTelemetry() {
+        if (!active) {
+            return "idle";
+        }
+        if (!wsReady) {
+            return "listening";
+        }
+        if (isDownlinkAudible()) {
+            return "speaking";
+        }
+        if (modelResponsePending) {
+            return "thinking";
+        }
+        return "listening";
     }
 
     private static String sanitizeEndpoint(String url) {

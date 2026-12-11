@@ -399,6 +399,7 @@ class RealtimeHostSession:
     def apply_device_native_telemetry(self, payload: dict[str, Any]) -> None:
         """Merge speaker-reported duplex stats (no PCM on the host)."""
         with self._state_lock:
+            prev_orb = self._orb_state
             self._mic_bytes_sent = max(
                 self._mic_bytes_sent, int(payload.get("mic_bytes_sent") or 0)
             )
@@ -427,6 +428,15 @@ class RealtimeHostSession:
             err = str(payload.get("last_error") or "").strip()
             if err:
                 self._last_error = err
+            if (
+                orb == "listening"
+                and prev_orb in {"speaking", "thinking"}
+                and self._running
+                and not self._stopping
+            ):
+                self._arm_idle_timer(self._config.idle_timeout_seconds)
+            elif orb in {"speaking", "thinking"}:
+                self._cancel_idle_timer()
 
     def status_dict(self) -> dict[str, Any]:
         snap = self.snapshot()

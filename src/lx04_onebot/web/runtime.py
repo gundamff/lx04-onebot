@@ -3059,6 +3059,32 @@ class PreviewRuntime:
         if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
             backend.ingest_telemetry(payload)
         session.apply_device_native_telemetry(payload)
+        orb = str(payload.get("orb_state") or "").strip().lower()
+        if orb not in {"listening", "thinking", "speaking", "idle", "error"}:
+            return {"ok": True}
+        user_txt = str(payload.get("user_text") or "").strip()
+        assistant_txt = str(payload.get("assistant_text") or "").strip()
+        if orb == "speaking" and assistant_txt:
+            subtitle = assistant_txt
+        elif orb == "thinking":
+            subtitle = assistant_txt or self._thinking_label()
+        elif orb == "listening":
+            subtitle = "正在听"
+        elif orb == "error":
+            subtitle = str(payload.get("last_error") or "实时语音异常")
+        else:
+            subtitle = ""
+        orb_kwargs: dict[str, Any] = {
+            "keep_orb": orb not in {"idle", "error"},
+            "tts_active": orb == "speaking",
+        }
+        if user_txt:
+            orb_kwargs["user_text"] = user_txt
+        if orb == "thinking":
+            orb_kwargs["thinking_stage"] = "waiting_realtime"
+            if assistant_txt:
+                orb_kwargs["thinking_detail"] = assistant_txt
+        self.set_preview_orb_state(orb, subtitle=subtitle, **orb_kwargs)
         return {"ok": True}
 
     def realtime_host_status(self) -> dict[str, Any]:
