@@ -2,6 +2,7 @@ package io.github.gundamff.lx04onebot;
 
 import android.content.Context;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Build;
 import android.os.SystemClock;
@@ -410,7 +411,7 @@ final class DoubaoSeeduplexNativeSession {
             minBuf = 4800;
         }
         AudioTrack opened = new AudioTrack(
-                AudioTrack.STREAM_VOICE_CALL,
+                AudioManager.STREAM_VOICE_CALL,
                 OUTPUT_RATE,
                 channel,
                 format,
