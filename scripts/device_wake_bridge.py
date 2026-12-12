@@ -331,6 +331,8 @@ _mute_guard: AudioServiceMuteGuard | None = None
 _runtime_conversation_mode: str | None = None
 _runtime_realtime_handoff: bool | None = None
 _realtime_session_active: bool = False
+# Set when handoff session/start begins (before _realtime_session_active). Blocks post_wake_ack master_mute.
+_realtime_handoff_pending_epoch: int = -1
 # True only if an older build stopped init svc mivpm and this process still owes start.
 # Current realtime handoff never sets this: MiVpm stays up.
 _mivpm_paused_for_realtime: bool = False
@@ -773,6 +775,32 @@ def is_realtime_session_active() -> bool:
         return bool(_realtime_session_active)
 
 
+def is_realtime_handoff_pending() -> bool:
+    """True while session/start is in flight for the current wake epoch (Mode 3 handoff)."""
+    with _lock:
+        if _realtime_handoff_pending_epoch < 0:
+            return False
+        return bool(_in_call) and _realtime_handoff_pending_epoch == _wake_epoch
+
+
+def _realtime_suppresses_master_mute() -> bool:
+    """Realtime handoff must not use master_mute (silences STREAM_ALARM downlink)."""
+    return is_realtime_session_active() or is_realtime_handoff_pending()
+
+
+def _mark_realtime_handoff_pending(epoch: int) -> None:
+    global _realtime_handoff_pending_epoch
+    with _lock:
+        _realtime_handoff_pending_epoch = int(epoch)
+
+
+def _clear_realtime_handoff_pending(*, epoch: int | None = None) -> None:
+    global _realtime_handoff_pending_epoch
+    with _lock:
+        if epoch is None or _realtime_handoff_pending_epoch == int(epoch):
+            _realtime_handoff_pending_epoch = -1
+
+
 def set_realtime_mic_uplink_factory(factory: Callable[..., Any] | None) -> None:
     """Inject a custom Mode 3 mic uplink controller factory (e.g. for tests or custom capture)."""
     global _realtime_mic_uplink_factory
@@ -785,6 +813,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _runtime_conversation_mode, _runtime_realtime_handoff, _official_record_audio_suppressed
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
+    global _realtime_handoff_pending_epoch
     global _device_mic_forward_ready, _realtime_mic_epoch, _realtime_downlink_unmuted
     _device_mic_forward_ready = False
     _realtime_mic_epoch = 0
@@ -800,6 +829,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     with _lock:
         _realtime_session_active = False
         _realtime_session_epoch = -1
+        _realtime_handoff_pending_epoch = -1
         _realtime_session_started_at = 0.0
         _realtime_session_seen_non_idle = False
         _realtime_downlink_unmuted = False
@@ -1402,7 +1432,7 @@ def _engage_official_mute(reason: str, *, use_adb: bool = True) -> bool:
     if is_official_alarm_active():
         log(f"official alarm active -> skip official mute ({reason})")
         return False
-    if is_realtime_session_active():
+    if _realtime_suppresses_master_mute():
         # Appops holds micolauncher/PhoneBox. master_mute would also silence our ALARM reply.
         _ignore_mico_play_audio(reason)
         _suppress_phonebox_audio()
@@ -1432,7 +1462,14 @@ def _schedule_wake_ack_mute(delay_seconds: float, *, epoch: int, use_adb: bool =
         with _lock:
             if epoch != _wake_epoch or not _in_call or _device_speech_active:
                 return
-        log(f"wake-ack grace ended ({delay_seconds:.2f}s, epoch={epoch}) -> muting official NLP/Speak")
+            handoff_blocks = _realtime_handoff_pending_epoch == epoch or _realtime_session_active
+        if handoff_blocks:
+            log(
+                f"wake-ack grace ended ({delay_seconds:.2f}s, epoch={epoch}) -> "
+                "appops only (realtime handoff pending/active)"
+            )
+        else:
+            log(f"wake-ack grace ended ({delay_seconds:.2f}s, epoch={epoch}) -> muting official NLP/Speak")
         _engage_official_mute("post_wake_ack", use_adb=use_adb)
 
     with _lock:
@@ -2362,6 +2399,7 @@ def _finish_realtime_handoff_to_standby(
         owned_mic_epoch = _realtime_mic_epoch
         _realtime_session_active = False
         _realtime_session_epoch = -1
+        _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
         _realtime_downlink_unmuted = False
         stop_ev = _realtime_monitor_stop
@@ -2743,9 +2781,12 @@ def _start_realtime_handoff_session_impl(
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
+    global _realtime_handoff_pending_epoch
     global _realtime_mic_epoch, _realtime_downlink_unmuted
     global _realtime_activity_sig, _realtime_activity_at
     global _realtime_phonebox_push_sig, _realtime_poll_tick
+    _mark_realtime_handoff_pending(epoch)
+    _cancel_wake_ack_mute_timer()
     _realtime_activity_sig = None
     _realtime_activity_at = 0.0
     _realtime_phonebox_push_sig = None
@@ -2878,6 +2919,7 @@ def _start_realtime_handoff_session_impl(
         with _lock:
             _realtime_session_active = False
             _realtime_session_epoch = -1
+            _realtime_handoff_pending_epoch = -1
             _realtime_session_seen_non_idle = False
         set_orb("error", f"实时语音启动失败：{err_msg[:80]}", api_base=api_base, keep_orb=False)
         _schedule_hangup(
@@ -2894,6 +2936,7 @@ def _start_realtime_handoff_session_impl(
     with _lock:
         _realtime_session_active = True
         _realtime_session_epoch = epoch
+        _realtime_handoff_pending_epoch = -1
         _realtime_session_started_at = time.monotonic()
         _realtime_session_seen_non_idle = True  # we already forced listening
         global _realtime_first_pcm_at
@@ -3264,6 +3307,7 @@ def on_arbitration_won(
     global _last_won, _last_hangup_at, _in_call, _device_speech_active, _turn_complete, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
+    global _realtime_handoff_pending_epoch
     now = time.time()
     with _lock:
         if now - _last_won <= 1.2:
@@ -3286,6 +3330,7 @@ def on_arbitration_won(
         _last_at = 0.0
         _realtime_session_active = False
         _realtime_session_epoch = -1
+        _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
         epoch = _wake_epoch
 
@@ -3307,6 +3352,10 @@ def on_arbitration_won(
         f"arbitration WON -> orb (epoch={epoch} asr_mode={eff_mode} ui_mode={eff_ui} "
         f"wake_ack={eff_wake_ack})"
     )
+
+    handoff_will_start = is_realtime_handoff_enabled(api_base=api_base)
+    if handoff_will_start:
+        _mark_realtime_handoff_pending(epoch)
 
     wake_ack_policy_applied = False
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
@@ -3353,6 +3402,7 @@ def on_arbitration_won(
             asr_mode=eff_mode,
         )
     else:
+        _clear_realtime_handoff_pending(epoch=epoch)
         # Not a realtime handoff: any MiVpm freeze left from a prior session ends now.
         if _mivpm_paused_for_realtime and use_adb:
             try:

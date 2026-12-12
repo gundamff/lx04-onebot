@@ -818,6 +818,66 @@ def test_realtime_official_mute_does_not_master_mute_alarm(monkeypatch: pytest.M
         _reset_bridge()
 
 
+def test_post_wake_ack_while_handoff_pending_skips_master_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """post_wake_ack during session/start must not acquire master_mute (ALARM downlink)."""
+    _reset_bridge()
+    guard = _StubMuteGuard()
+    adb_cmds: list[str] = []
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-PEND")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: guard)
+    device_wake_bridge._in_call = True
+    device_wake_bridge._wake_epoch = 7
+    device_wake_bridge._mark_realtime_handoff_pending(7)
+    try:
+        assert device_wake_bridge.is_realtime_handoff_pending() is True
+        assert device_wake_bridge.is_realtime_session_active() is False
+        assert device_wake_bridge._engage_official_mute("post_wake_ack", use_adb=True) is True
+        assert not any(ev.startswith("acquire_fast") for ev in guard.events)
+        assert any(ev.startswith("ensure_unmuted:realtime_post_wake_ack") for ev in guard.events)
+    finally:
+        _reset_bridge()
+
+
+def test_wake_ack_timer_cancelled_when_realtime_handoff_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Handoff entry cancels the wake-ack mute timer so a late callback cannot re-mute."""
+    _reset_bridge()
+    runtime = _make_runtime(tmp_path, handoff_after_xiaoai_wake=True)
+    server = create_web_server(runtime, host="127.0.0.1", port=0)
+    _, port = server.server_address
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    guard = _StubMuteGuard()
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: guard)
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: _cp())
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_goto", lambda *a, **kw: True)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_try_phonebox_push_orb_snapshot", lambda *a, **kw: None)
+    monkeypatch.setattr(device_wake_bridge, "_bring_phonebox_to_front", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "_assert_takeover_ops_async", lambda: None)
+    monkeypatch.setattr(device_wake_bridge, "WAKE_ACK_GRACE_SECONDS", 2.0)
+    try:
+        assert device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base=base,
+            use_adb=False,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert device_wake_bridge._wake_ack_mute_timer is None
+        assert device_wake_bridge.is_realtime_session_active() is True
+        assert not any(ev.startswith("acquire_fast:post_wake_ack") for ev in guard.events)
+    finally:
+        _reset_bridge()
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=3)
+        runtime.close()
+
+
 def test_orb_idle_without_user_audio_does_not_hang_up(monkeypatch: pytest.MonkeyPatch) -> None:
     _reset_bridge()
     finished: list[str] = []
