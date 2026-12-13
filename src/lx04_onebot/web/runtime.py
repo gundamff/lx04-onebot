@@ -403,6 +403,8 @@ class PreviewRuntime:
         self._realtime_speaker_play_hook: Callable[[str, int], None] | None = None
         self._realtime_speaker_stop_hook: Callable[[], None] | None = None
         self._realtime_adb_runner: Callable[..., Any] | None = None
+        self._device_telemetry_prev_orb: str = ""
+        self._listening_capture_active: bool = False
         self._early_filler_cache: FillerAudioCache | None = None
         self._early_filler_cache_dir: Path | None = None
         self._reply_router: JevReplyRouter | None = None
@@ -1292,13 +1294,36 @@ class PreviewRuntime:
             except Exception:
                 pass
 
-        realtime_interrupted = False
-        if rt_session is not None and rt_session.is_running:
+        realtime_stopped = False
+        device_duplex_stopped = False
+        bridge_notified = False
+        with self._lock:
+            was_device_handoff = bool(self._realtime_device_handoff)
+            was_device_native = self._realtime_playback_sink_name == "device_native"
+        if rt_session is not None and (rt_session.is_running or was_device_handoff):
             try:
-                self._run_on_ws_loop(rt_session.interrupt(), timeout=3.0)
-                realtime_interrupted = True
+                self.stop_realtime_host_session()
+                realtime_stopped = True
             except Exception as exc:
-                self._log("WARN", f"中断实时语音会话失败：{exc}")
+                self._log("WARN", f"停止实时语音会话失败：{exc}")
+        try:
+            from lx04_onebot.wake_bridge_control import request_wake_bridge_stop_turn
+
+            bridge_notified = bool(request_wake_bridge_stop_turn(clean_reason))
+        except Exception as exc:
+            self._log("DEBUG", f"wake bridge stop-turn 跳过：{exc}")
+        if (was_device_native or was_device_handoff) and not bridge_notified and stop_speaker:
+            speak_hint_duplex = (self.config.proactive.speak_base_url_hint or "").strip()
+            if speak_hint_duplex.startswith(("http://", "https://")) and "<" not in speak_hint_duplex:
+                try:
+                    SpeakerApkClient(speak_hint_duplex, timeout=2.0).stop_realtime_duplex(mic_epoch=0)
+                    device_duplex_stopped = True
+                except Exception as exc:
+                    self._log("WARN", f"音箱端 duplex 停止失败：{exc}")
+
+        with self._lock:
+            self._device_telemetry_prev_orb = ""
+            self._listening_capture_active = False
 
         speaker_stopped = False
         speaker_stop_error = ""
@@ -1330,7 +1355,9 @@ class PreviewRuntime:
             "INFO",
             (
                 f"用户中断当前回合（reason={clean_reason}, prev={prev_state}, "
-                f"cancel_seq={cancel_seq}, speaker_stopped={speaker_stopped}）"
+                f"cancel_seq={cancel_seq}, speaker_stopped={speaker_stopped}, "
+                f"realtime_stopped={realtime_stopped}, bridge_notified={bridge_notified}, "
+                f"device_duplex_stopped={device_duplex_stopped}）"
             ),
         )
         snap = self.get_orb_snapshot()
@@ -1347,7 +1374,10 @@ class PreviewRuntime:
             "reason": clean_reason,
             "previous_state": prev_state,
             "turn_cancel_seq": cancel_seq,
-            "realtime_interrupted": realtime_interrupted,
+            "realtime_stopped": realtime_stopped,
+            "realtime_interrupted": realtime_stopped,
+            "bridge_notified": bridge_notified,
+            "device_duplex_stopped": device_duplex_stopped,
             "speaker_stopped": speaker_stopped,
             "speaker_stop_error": speaker_stop_error,
             "orb": snap,
@@ -1500,6 +1530,7 @@ class PreviewRuntime:
                 "turn_cancel_seq": self._turn_cancel_seq,
                 "last_stop_reason": self._last_stop_reason,
                 "last_stop_at_ms": self._last_stop_at_ms,
+                "listening_capture_active": bool(self._listening_capture_active),
                 "state_seq": self._state_seq,
                 "conversation_mode": self.config.conversation.mode,
                 "wake_source": self.config.pipeline.wake_source,
@@ -3141,16 +3172,33 @@ class PreviewRuntime:
             return {"ok": True, "ended": ended}
         user_txt = str(payload.get("user_text") or "").strip()
         assistant_txt = str(payload.get("assistant_text") or "").strip()
+        with self._lock:
+            prev_orb = self._device_telemetry_prev_orb
+            self._device_telemetry_prev_orb = orb
+        listening_capture = False
         if orb == "speaking" and assistant_txt:
             subtitle = assistant_txt
         elif orb == "thinking":
             subtitle = assistant_txt or self._thinking_label()
         elif orb == "listening":
-            subtitle = "正在听"
+            if prev_orb in {"speaking"}:
+                subtitle = "等你说话"
+                listening_capture = False
+            elif prev_orb in {"thinking"} or user_txt:
+                subtitle = "正在听"
+                listening_capture = True
+            else:
+                subtitle = "等你说话" if prev_orb == "listening" and not user_txt else "正在听"
+                listening_capture = subtitle == "正在听"
         elif orb == "error":
             subtitle = str(payload.get("last_error") or "实时语音异常")
         else:
             subtitle = assistant_txt if ended else ""
+        with self._lock:
+            if orb == "listening":
+                self._listening_capture_active = bool(listening_capture)
+            elif orb != "listening":
+                self._listening_capture_active = False
         orb_kwargs: dict[str, Any] = {
             "keep_orb": (not ended) and orb not in {"idle", "error"},
             "tts_done": orb != "speaking",

@@ -146,6 +146,14 @@ class SpeakerApkClient:
     def stop(self) -> dict[str, Any]:
         return self._request_json("POST", "/v1/stop", {})
 
+    def stop_realtime_duplex(self, *, mic_epoch: int = 0) -> dict[str, Any]:
+        """Stop on-device Doubao duplex capture/playback (Mode 3 device_native_duplex)."""
+        return self._request_json(
+            "POST",
+            "/v1/realtime-duplex/stop",
+            {"mic_epoch": int(mic_epoch)},
+        )
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(

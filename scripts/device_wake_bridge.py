@@ -16,6 +16,7 @@ import argparse
 import atexit
 import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import subprocess
 import sys
@@ -740,6 +741,14 @@ def stop_active_turn_on_bridge(
         f"bridge turn stopped ({reason}, filler_stopped={filler_stopped}, "
         f"was_speaking={was_speaking}, was_in_call={was_in_call}, was_realtime={was_realtime})"
     )
+    if was_realtime:
+        log(f"user_stop realtime handoff ({reason}) -> hangup_to_standby")
+        hangup_to_standby(
+            use_adb=use_adb,
+            api_base=api_base,
+            force=True,
+            keep_mute_for_phonebox=False,
+        )
     return {
         "ok": True,
         "reason": reason,
@@ -2858,6 +2867,8 @@ def poll_realtime_session_status(
         len(str(st.get("assistant_text") or "")),
         int(st.get("audio_bytes_played") or 0),
         int(st.get("turns_completed") or 0),
+        int(st.get("mic_bytes_sent") or 0),
+        int(st.get("mic_frames_sent") or 0),
         orb_state,
     )
     now_m = time.monotonic()
@@ -3150,7 +3161,7 @@ def _start_realtime_handoff_session_impl(
         "close_on_idle_timeout": True,
         # Continuous mic is the user turn. Idle covers a real reply and a pause,
         # not an official-ASR text bypass or an empty commit.
-        "idle_timeout_seconds": 60,
+        "idle_timeout_seconds": 45,
         # Shorter than the host default (180s): no speech => host closes and returns to standby.
         "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
         "playback_sink": (
@@ -5137,6 +5148,72 @@ def _require_serial() -> str:
     return SERIAL
 
 
+_BRIDGE_CONTROL_SERVER: ThreadingHTTPServer | None = None
+
+
+def _start_bridge_control_server(*, api_base: str) -> ThreadingHTTPServer | None:
+    """Listen for host UI stop-turn (POST /v1/stop-turn) during native duplex handoff."""
+    global _BRIDGE_CONTROL_SERVER
+    if _BRIDGE_CONTROL_SERVER is not None:
+        return _BRIDGE_CONTROL_SERVER
+    try:
+        from lx04_onebot.wake_bridge_control import DEFAULT_BRIDGE_CONTROL_PORT
+
+        port = int(os.environ.get("LX04_BRIDGE_CONTROL_PORT", str(DEFAULT_BRIDGE_CONTROL_PORT)))
+    except Exception:
+        port = 18875
+    host = "127.0.0.1"
+
+    class _Handler(BaseHTTPRequestHandler):
+        server_version = "lx04-wake-bridge/1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            log(f"bridge-control: {fmt % args}")
+
+        def _send_json(self, code: int, body: dict[str, Any]) -> None:
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path.rstrip("/") != "/v1/stop-turn":
+                self._send_json(404, {"ok": False, "error": "not_found"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            reason = str(payload.get("reason") or "user_stop").strip() or "user_stop"
+            log(f"bridge control stop-turn reason={reason}")
+            try:
+                res = stop_active_turn_on_bridge(
+                    reason=reason,
+                    use_adb=True,
+                    api_base=api_base,
+                    reset_orb_idle=False,
+                )
+                self._send_json(200, {"ok": True, **res})
+            except Exception as exc:
+                log(f"bridge control stop-turn failed: {exc}")
+                self._send_json(500, {"ok": False, "error": str(exc)})
+
+    try:
+        httpd = ThreadingHTTPServer((host, port), _Handler)
+    except OSError as exc:
+        log(f"bridge control server bind failed ({host}:{port}): {exc}")
+        return None
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True, name="lx04-bridge-control")
+    thread.start()
+    _BRIDGE_CONTROL_SERVER = httpd
+    log(f"bridge control server listening on http://{host}:{port}/v1/stop-turn")
+    return httpd
+
+
 def main(argv: list[str] | None = None) -> int:
     global _last_won, API, PHONEBOX_API, PHONEBOX_ORB_PAGE, PHONEBOX_HOME_PAGE
     global _phonebox_orb_page_explicit, _phonebox_home_page_explicit
@@ -5297,6 +5374,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             log(f"bridge_start_clean unmute failed: {exc}")
     prewarm_orb(asr_mode=asr_mode, ui_mode=ui_mode)
+    _start_bridge_control_server(api_base=API)
     sync_realtime_handoff_config(api_base=API)
     if is_realtime_handoff_enabled():
         _configure_realtime_native_suppression(use_adb=True, reason="bridge_startup_realtime")

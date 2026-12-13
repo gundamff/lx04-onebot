@@ -271,6 +271,33 @@
     .pb-stage.state-listening .pb-orb-face { animation: none; }
     .pb-stage.state-listening .pb-eye { top: 30%; height: 25%; animation: pbBlink 4.6s ease-in-out infinite; }
     .pb-stage.state-listening .pb-mouth { width: 14%; margin-left: -7%; height: 6%; opacity: 0.85; }
+    .pb-stage.state-listening.listening-capture .pb-orb {
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.72), 0 0 42px rgba(52, 211, 153, 0.42);
+      animation: pbListenPulse 0.85s ease-in-out infinite;
+    }
+    .pb-stage.state-listening.listening-wait .pb-orb {
+      animation: pbBreathe 2.4s ease-in-out infinite;
+      box-shadow: 0 0 0 1.5px rgba(52, 211, 153, 0.28), 0 0 18px rgba(52, 211, 153, 0.12);
+    }
+    .pb-listening-banner {
+      position: absolute;
+      left: 50%;
+      top: 34px;
+      transform: translateX(-50%);
+      z-index: 19;
+      display: none;
+      padding: 4px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: #ecfdf5;
+      background: rgba(6, 78, 59, 0.82);
+      border: 1px solid rgba(52, 211, 153, 0.55);
+      box-shadow: 0 0 22px rgba(52, 211, 153, 0.28);
+      pointer-events: none;
+    }
+    .pb-stage.state-listening.listening-capture .pb-listening-banner { display: block; }
 
     .pb-stage.state-thinking .pb-orb {
       box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.32), 0 0 30px rgba(56, 189, 248, 0.18);
@@ -564,6 +591,7 @@
       <span class="pb-badge-dot"></span>
       <span id="pbStatusText">待机中</span>
     </div>
+    <div class="pb-listening-banner" id="pbListenBanner" hidden aria-hidden="true">正在听你说话</div>
     <div class="pb-actions">
       <button id="pbStopBtn" class="pb-stop-btn" type="button" hidden aria-hidden="true">停止</button>
       <button id="pbHomeBtn" class="pb-home-btn" type="button">待机</button>
@@ -636,6 +664,7 @@
 
       var stageEl = document.getElementById("pbStage");
       var statusTextEl = document.getElementById("pbStatusText");
+      var listenBannerEl = document.getElementById("pbListenBanner");
       var orbShellEl = document.getElementById("pbOrbShell");
       var stopBtnEl = document.getElementById("pbStopBtn");
       var waveEl = document.getElementById("pbWave");
@@ -713,6 +742,7 @@
         lastTtsSeq: -1,
         ttsActive: false,
         keepOrb: false,
+        listeningCapture: false,
         spectrumUrl: "",
         spectrumData: null,
         ttsStartedAtMs: 0,
@@ -836,10 +866,20 @@
 
       function syncStageClasses() {
         if (!stageEl) return;
+        var listenMod = "";
+        if (state.orbState === "listening") {
+          listenMod = state.listeningCapture ? " listening-capture" : " listening-wait";
+        }
         stageEl.className = "pb-stage state-" + state.orbState
+          + listenMod
           + (state.aoraReady ? " has-aora" : "")
           + (state.hasCustomBg ? " has-custom-bg" : "");
         stageEl.setAttribute("data-orb-state", state.orbState);
+        if (listenBannerEl) {
+          var showBanner = state.orbState === "listening" && !!state.listeningCapture;
+          listenBannerEl.hidden = !showBanner;
+          listenBannerEl.setAttribute("aria-hidden", showBanner ? "false" : "true");
+        }
       }
 
       function applyBackground(pbCfg) {
@@ -1079,6 +1119,7 @@
         state.thinkStage = nextStage;
         state.ttsActive = !!snap.tts_active;
         state.keepOrb = !!snap.keep_orb;
+        state.listeningCapture = !!snap.listening_capture_active;
         if (snap.phonebox && typeof snap.phonebox === "object") {
           if (snap.phonebox.home_page) HOME_PAGE = String(snap.phonebox.home_page);
           applyBackground(snap.phonebox);
@@ -1097,9 +1138,16 @@
         }
         syncStageClasses();
         if (statusTextEl) {
-          statusTextEl.textContent = (Shell && typeof Shell.formatStatusLabel === "function")
-            ? Shell.formatStatusLabel(next, nextStage)
-            : ({ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }[next] || next);
+          var sub = typeof snap.subtitle === "string" ? snap.subtitle.trim() : "";
+          var statusLbl;
+          if (next === "listening") {
+            statusLbl = state.listeningCapture ? "正在听" : (sub || "等你说话");
+          } else if (Shell && typeof Shell.formatStatusLabel === "function") {
+            statusLbl = Shell.formatStatusLabel(next, nextStage);
+          } else {
+            statusLbl = ({ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }[next] || next);
+          }
+          statusTextEl.textContent = statusLbl;
         }
         if (Shell && typeof Shell.syncStopButton === "function") {
           Shell.syncStopButton(stopBtnEl, next, state.ttsActive);
