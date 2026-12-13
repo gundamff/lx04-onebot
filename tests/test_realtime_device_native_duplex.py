@@ -10,9 +10,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 
 def test_bridge_handoff_payload_requests_device_native() -> None:
     src = (SCRIPTS_DIR / "device_wake_bridge.py").read_text(encoding="utf-8")
-    assert '"device_native_duplex": bool(use_adb)' in src
-    assert '"playback_sink": "device_native" if use_adb else "wav_orb"' in src
+    assert '"device_native_duplex": bool(native_duplex_armed)' in src
+    assert '"device_native"' in src
     assert "/api/realtime/device/duplex-bootstrap" in src
+    assert "/v1/realtime-duplex/stop" in src
 
 
 def test_handoff_skips_host_mic_uplink_when_native_duplex_armed() -> None:

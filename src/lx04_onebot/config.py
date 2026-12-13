@@ -473,6 +473,30 @@ class EarlyFeedbackConfig:
 
 
 @dataclass(frozen=True)
+class ReplyRouterConfig:
+    """Optional pre-reply pacing router (e.g. Jev SystemOne choice model). Default OFF.
+
+    Active only when ``enabled=True`` AND an API key is available from env / external jev.env /
+    config/secrets.local.json. Secrets are never written into TOML.
+    """
+
+    enabled: bool = False
+    provider: str = "jev"
+    endpoint_url: str = "https://api.typesafe.ai/v1/systemone"
+    model: str = "jev-latest"
+    timeout_ms: int = 300
+    min_confidence: float = 0.65
+    api_key_env: str = "JEV_API_KEY"
+    key_file_env: str = "LX04_JEV_ENV_FILE"
+    key_file_path: str = "~/.lx04-secrets/jev.env"
+
+    def resolve_api_key(self, secrets_file: Path | None = None) -> str | None:
+        from lx04_onebot.reply_router import resolve_reply_router_api_key
+
+        return resolve_reply_router_api_key(self, secrets_file=secrets_file)
+
+
+@dataclass(frozen=True)
 class AppConfig:
     device: DeviceConfig = field(default_factory=DeviceConfig)
     conversation: ConversationConfig = field(default_factory=ConversationConfig)
@@ -482,6 +506,7 @@ class AppConfig:
     tts: TTSConfig = field(default_factory=TTSConfig)
     display: DisplayConfig = field(default_factory=DisplayConfig)
     early_feedback: EarlyFeedbackConfig = field(default_factory=EarlyFeedbackConfig)
+    reply_router: ReplyRouterConfig = field(default_factory=ReplyRouterConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     web: WebConfig = field(default_factory=WebConfig)
     phonebox: PhoneBoxConfig = field(default_factory=PhoneBoxConfig)
@@ -589,6 +614,20 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.early_feedback.min_expected_wait_ms < 0:
         raise ConfigError("early_feedback.min_expected_wait_ms cannot be negative.")
+
+    if cfg.reply_router.provider not in {"jev"}:
+        raise ConfigError(f"Unsupported reply_router.provider: {cfg.reply_router.provider!r}")
+
+    if cfg.reply_router.timeout_ms <= 0 or cfg.reply_router.timeout_ms > 30000:
+        raise ConfigError("reply_router.timeout_ms must be between 1 and 30000.")
+
+    if not (0.0 <= cfg.reply_router.min_confidence <= 1.0):
+        raise ConfigError("reply_router.min_confidence must be between 0.0 and 1.0.")
+
+    if cfg.reply_router.endpoint_url and not cfg.reply_router.endpoint_url.startswith(
+        ("http://", "https://")
+    ):
+        raise ConfigError("reply_router.endpoint_url must start with 'http://' or 'https://'.")
 
     if not (1 <= cfg.web.port <= 65535):
         raise ConfigError("web.port must be in range 1..65535.")
@@ -797,6 +836,25 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         ),
     )
 
+    rr_raw = _as_dict(raw, "reply_router") if "reply_router" in raw else {}
+    reply_router = ReplyRouterConfig(
+        enabled=bool(rr_raw.get("enabled", ReplyRouterConfig.enabled)),
+        provider=str(rr_raw.get("provider", ReplyRouterConfig.provider)).strip().lower()
+        or ReplyRouterConfig.provider,
+        endpoint_url=str(rr_raw.get("endpoint_url", ReplyRouterConfig.endpoint_url)).strip()
+        or ReplyRouterConfig.endpoint_url,
+        model=str(rr_raw.get("model", ReplyRouterConfig.model)).strip()
+        or ReplyRouterConfig.model,
+        timeout_ms=int(rr_raw.get("timeout_ms", ReplyRouterConfig.timeout_ms)),
+        min_confidence=float(rr_raw.get("min_confidence", ReplyRouterConfig.min_confidence)),
+        api_key_env=str(rr_raw.get("api_key_env", ReplyRouterConfig.api_key_env)).strip()
+        or ReplyRouterConfig.api_key_env,
+        key_file_env=str(rr_raw.get("key_file_env", ReplyRouterConfig.key_file_env)).strip()
+        or ReplyRouterConfig.key_file_env,
+        key_file_path=str(rr_raw.get("key_file_path", ReplyRouterConfig.key_file_path)).strip()
+        or ReplyRouterConfig.key_file_path,
+    )
+
     maint_raw = _as_dict(raw, "maintenance")
     maintenance = MaintenanceConfig(
         settings_pin_enabled=bool(
@@ -896,6 +954,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         tts=tts,
         display=display,
         early_feedback=early_feedback,
+        reply_router=reply_router,
         maintenance=maintenance,
         web=web,
         phonebox=phonebox,
@@ -1037,6 +1096,17 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"filler_phrases = {_toml_val(list(cfg.early_feedback.filler_phrases))}",
         f"min_expected_wait_ms = {_toml_val(cfg.early_feedback.min_expected_wait_ms)}",
         f"realtime_speak_filler = {_toml_val(cfg.early_feedback.realtime_speak_filler)}",
+        "",
+        "[reply_router]",
+        f"enabled = {_toml_val(cfg.reply_router.enabled)}",
+        f"provider = {_toml_val(cfg.reply_router.provider)}",
+        f"endpoint_url = {_toml_val(cfg.reply_router.endpoint_url)}",
+        f"model = {_toml_val(cfg.reply_router.model)}",
+        f"timeout_ms = {_toml_val(cfg.reply_router.timeout_ms)}",
+        f"min_confidence = {_toml_val(cfg.reply_router.min_confidence)}",
+        f"api_key_env = {_toml_val(cfg.reply_router.api_key_env)}",
+        f"key_file_env = {_toml_val(cfg.reply_router.key_file_env)}",
+        f"key_file_path = {_toml_val(cfg.reply_router.key_file_path)}",
         "",
         "[maintenance]",
         f"settings_pin_enabled = {_toml_val(cfg.maintenance.settings_pin_enabled)}",

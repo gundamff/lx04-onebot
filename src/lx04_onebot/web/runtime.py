@@ -48,6 +48,7 @@ from lx04_onebot.early_feedback import (
     is_early_filler_audio_url,
     pick_filler_phrase,
 )
+from lx04_onebot.reply_router import JevReplyRouter
 from lx04_onebot.models import (
     ConversationMode,
     DeviceEvent,
@@ -404,8 +405,10 @@ class PreviewRuntime:
         self._realtime_adb_runner: Callable[..., Any] | None = None
         self._early_filler_cache: FillerAudioCache | None = None
         self._early_filler_cache_dir: Path | None = None
+        self._reply_router: JevReplyRouter | None = None
 
         self.config: AppConfig = self._load_initial_config()
+        self._reply_router = JevReplyRouter(self.config.reply_router, secrets_file=self.secrets_path)
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
 
     def _ensure_ws_loop(self) -> asyncio.AbstractEventLoop:
@@ -613,6 +616,7 @@ class PreviewRuntime:
                     "min_expected_wait_ms": int(self.config.early_feedback.min_expected_wait_ms),
                     "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
                 },
+                "reply_router": self._reply_router_settings_dict(check_key_when_disabled=True),
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
@@ -757,6 +761,21 @@ class PreviewRuntime:
                     ef_in.get("realtime_speak_filler", cfg.early_feedback.realtime_speak_filler)
                 ),
             )
+            rr_in = payload.get("reply_router", {})
+            if not isinstance(rr_in, dict):
+                rr_in = {}
+            new_reply_router = replace(
+                cfg.reply_router,
+                enabled=bool(rr_in.get("enabled", cfg.reply_router.enabled)),
+                provider=str(rr_in.get("provider", cfg.reply_router.provider)).strip().lower()
+                or cfg.reply_router.provider,
+                endpoint_url=str(rr_in.get("endpoint_url", cfg.reply_router.endpoint_url)).strip()
+                or cfg.reply_router.endpoint_url,
+                model=str(rr_in.get("model", cfg.reply_router.model)).strip()
+                or cfg.reply_router.model,
+                timeout_ms=int(rr_in.get("timeout_ms", cfg.reply_router.timeout_ms)),
+                min_confidence=float(rr_in.get("min_confidence", cfg.reply_router.min_confidence)),
+            )
             raw_backend_type = str(conn.get("backend_type", cfg.onebot.backend_type)).strip().lower()
             if "mode" in conn and str(conn.get("mode") or "").strip():
                 new_onebot_mode = str(conn.get("mode")).strip()
@@ -862,6 +881,7 @@ class PreviewRuntime:
                     speaking_label=str(disp.get("speaking_label", cfg.display.speaking_label)),
                 ),
                 early_feedback=new_early_feedback,
+                reply_router=new_reply_router,
                 maintenance=replace(
                     cfg.maintenance,
                     settings_pin_enabled=bool(
@@ -906,10 +926,16 @@ class PreviewRuntime:
                 secret_updates["settings_pin"] = maint["settings_pin"]
             if maint.get("clear_settings_pin") is True:
                 secret_updates["settings_pin"] = ""
+            if isinstance(rr_in.get("api_key"), str) and rr_in["api_key"].strip():
+                secret_updates["jev_api_key"] = rr_in["api_key"]
+            if rr_in.get("clear_api_key") is True:
+                secret_updates["jev_api_key"] = ""
             if secret_updates:
                 save_local_secrets(secret_updates, secrets_file=self.secrets_path)
 
             self.config = new_cfg
+            if self._reply_router is not None:
+                self._reply_router.update_config(new_cfg.reply_router)
             if new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value or new_cfg.realtime != cfg.realtime:
                 self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
@@ -1513,6 +1539,7 @@ class PreviewRuntime:
                     "min_expected_wait_ms": int(self.config.early_feedback.min_expected_wait_ms),
                     "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
                 },
+                "reply_router": self._reply_router_settings_dict(check_key_when_disabled=False),
                 "history": list(self._history),
             }
 
@@ -2121,6 +2148,51 @@ class PreviewRuntime:
         }
         data["plugins"] = plugins
         return data
+
+    def _get_reply_router(self) -> JevReplyRouter:
+        with self._lock:
+            if self._reply_router is None:
+                self._reply_router = JevReplyRouter(
+                    self.config.reply_router, secrets_file=self.secrets_path
+                )
+            elif self._reply_router.config != self.config.reply_router:
+                self._reply_router.update_config(self.config.reply_router)
+            return self._reply_router
+
+    def set_reply_router(self, router: JevReplyRouter) -> None:
+        """Replace reply router instance (primarily for offline/mocked testing)."""
+        with self._lock:
+            self._reply_router = router
+
+    def _reply_router_settings_dict(self, *, check_key_when_disabled: bool = False) -> dict[str, Any]:
+        cfg = self.config.reply_router
+        router = self._get_reply_router()
+        if cfg.enabled or check_key_when_disabled:
+            has_key = bool(router.has_api_key())
+        else:
+            has_key = False
+        return {
+            "enabled": bool(cfg.enabled),
+            "active": bool(cfg.enabled and has_key),
+            "provider": cfg.provider,
+            "endpoint_url": cfg.endpoint_url,
+            "model": cfg.model,
+            "timeout_ms": int(cfg.timeout_ms),
+            "min_confidence": float(cfg.min_confidence),
+            "has_api_key": has_key,
+        }
+
+    def classify_reply_route(self, user_text: str = "") -> dict[str, Any]:
+        """Classify user text into fast_reply / filler_then_deep / silent_think (secret-free)."""
+        router = self._get_reply_router()
+        decision = router.classify(user_text)
+        res = decision.to_dict()
+        res["ok"] = True
+        res["enabled"] = bool(router.config.enabled)
+        res["active"] = bool(
+            router.config.enabled and decision.degrade_reason not in {"disabled", "no_key"}
+        )
+        return res
 
     def prepare_early_filler(
         self,
@@ -3059,9 +3131,14 @@ class PreviewRuntime:
         if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
             backend.ingest_telemetry(payload)
         session.apply_device_native_telemetry(payload)
+        ended = bool(payload.get("ended"))
         orb = str(payload.get("orb_state") or "").strip().lower()
+        if ended and orb not in {"idle", "error"}:
+            orb = "error" if str(payload.get("last_error") or "").strip() else "idle"
+        if ended:
+            self._stop_realtime_host_session_quiet(preserve_mic_arming=False)
         if orb not in {"listening", "thinking", "speaking", "idle", "error"}:
-            return {"ok": True}
+            return {"ok": True, "ended": ended}
         user_txt = str(payload.get("user_text") or "").strip()
         assistant_txt = str(payload.get("assistant_text") or "").strip()
         if orb == "speaking" and assistant_txt:
@@ -3073,10 +3150,10 @@ class PreviewRuntime:
         elif orb == "error":
             subtitle = str(payload.get("last_error") or "实时语音异常")
         else:
-            subtitle = ""
+            subtitle = assistant_txt if ended else ""
         orb_kwargs: dict[str, Any] = {
-            "keep_orb": orb not in {"idle", "error"},
-            "tts_active": orb == "speaking",
+            "keep_orb": (not ended) and orb not in {"idle", "error"},
+            "tts_done": orb != "speaking",
         }
         if user_txt:
             orb_kwargs["user_text"] = user_txt
@@ -3085,7 +3162,7 @@ class PreviewRuntime:
             if assistant_txt:
                 orb_kwargs["thinking_detail"] = assistant_txt
         self.set_preview_orb_state(orb, subtitle=subtitle, **orb_kwargs)
-        return {"ok": True}
+        return {"ok": True, "ended": ended}
 
     def realtime_host_status(self) -> dict[str, Any]:
         """Return current Mode 3 host-side realtime session status (secret-free)."""

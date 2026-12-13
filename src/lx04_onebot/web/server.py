@@ -697,6 +697,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/early-feedback/route":
+                text = str(body.get("text", ""))
+                res = rt.classify_reply_route(text)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/device/duplex-bootstrap":
                 origin = body.get("service_origin") if isinstance(body.get("service_origin"), str) else ""
                 res = rt.build_device_duplex_bootstrap(service_origin=origin)

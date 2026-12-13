@@ -161,6 +161,14 @@ REALTIME_NATIVE_SPEAK_ROUTE_COOLDOWN_SECONDS = float(
 # Speaker APK HTTP (in-process). adb forward avoids the main-looper service queue.
 DEVICE_MIC_HTTP_PORT = 8876
 DEVICE_MIC_FORWARD_LOCAL_PORT = int(os.environ.get("LX04_DEVICE_MIC_FORWARD_PORT", "18876"))
+# Nabu takeover rapid-wake debounce window (pq0.java = 1800ms).
+REALTIME_WAKE_DEBOUNCE_SECONDS = float(os.environ.get("LX04_REALTIME_WAKE_DEBOUNCE_SEC", "1.8"))
+# On-device duplex settle floor before MODE_IN_COMMUNICATION (ms): short when aivs=127.0.0.1,
+# conservative when aivs is unset so any leaked native wake sound settles first.
+REALTIME_MIN_SETTLE_MS_AIVS_BLOCKED = int(os.environ.get("LX04_REALTIME_SETTLE_MS_FAST", "350"))
+REALTIME_MIN_SETTLE_MS_DEFAULT = int(os.environ.get("LX04_REALTIME_SETTLE_MS_SAFE", "1600"))
+REALTIME_DUPLEX_IDLE_TIMEOUT_MS = int(os.environ.get("LX04_REALTIME_DUPLEX_IDLE_MS", "45000"))
+REALTIME_DUPLEX_MAX_DURATION_MS = int(os.environ.get("LX04_REALTIME_DUPLEX_MAX_MS", "900000"))
 
 
 def normalize_asr_mode(raw: str | None) -> str:
@@ -275,6 +283,7 @@ ASR_PATTERNS = [
 
 ASR_FINAL_DEDUP_SECONDS = 45.0  # mico_cap + mico_speech often arrive; second can wait on query lock
 _CHAT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lx04-chat")
+_ROUTE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lx04-route")
 _TRAILING_PUNCT_RE = re.compile(r"""[\s"'。．.!！?？、,，]+$""")
 _last_text, _last_at, _last_won, _in_call = "", 0.0, 0.0, False
 _last_hangup_at: float = 0.0
@@ -314,6 +323,8 @@ _turn_complete = True
 _runtime_thinking_label: str = "思考中…"
 _early_feedback_controller = EarlyFeedbackController()
 _active_filler_turn_gen: int = 0
+_runtime_reply_router_active: bool = False
+_runtime_reply_router_timeout_ms: int = 300
 _last_ops_assert_at = 0.0
 _hangup_timer: threading.Timer | None = None
 _post_tts_unmute_timer: threading.Timer | None = None
@@ -357,6 +368,11 @@ _official_record_audio_suppressed: bool = False
 # After wake-ack master_mute, ALARM downlink stays silent until first mic PCM.
 _realtime_downlink_unmuted: bool = False
 _realtime_call_route_timer: threading.Timer | None = None
+_realtime_native_duplex_active: bool = False
+_realtime_native_duplex_epoch: int = 0
+_device_aivs_ip_cached: str | None = None
+_device_aivs_ip_managed_prev: str | None = None
+_arb_won_in_flight: bool = False
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -414,13 +430,20 @@ def adb(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _on_mute_guard_watchdog() -> None:
-    """When host mute watchdog fires after long silence, also release micolauncher PLAY_AUDIO."""
+    """When host mute watchdog fires after long silence, also release micolauncher PLAY_AUDIO.
+
+    In realtime voice mode, the 90s mute watchdog MUST NOT restore micolauncher PLAY_AUDIO=allow
+    (that allowed native XiaoAi cloud TTS to overlap call mode and reboot the speaker).
+    """
     if get_asr_mode() != ASR_MODE_OFFICIAL_INTERCEPT:
         return
     try:
         _device_local_restore("mute_watchdog")
     except Exception:
         pass
+    if _realtime_keeps_mico_play_audio_ignored():
+        log("mute watchdog skipped micolauncher PLAY_AUDIO allow (realtime mode active)")
+        return
     _allow_mico_play_audio("mute_watchdog")
 
 
@@ -554,6 +577,48 @@ def _sync_early_feedback_from_snapshot(snap: dict[str, Any] | None) -> None:
                 realtime_speak_filler=bool(ef.get("realtime_speak_filler", cur.realtime_speak_filler)),
             )
         )
+    rr = snap.get("reply_router")
+    if isinstance(rr, dict):
+        global _runtime_reply_router_active, _runtime_reply_router_timeout_ms
+        with _lock:
+            _runtime_reply_router_active = bool(rr.get("active", False))
+            try:
+                _runtime_reply_router_timeout_ms = max(
+                    50, int(rr.get("timeout_ms", _runtime_reply_router_timeout_ms))
+                )
+            except (TypeError, ValueError):
+                pass
+
+
+def is_reply_router_active() -> bool:
+    """True only when host reported [reply_router] enabled AND configured with an API key."""
+    with _lock:
+        return bool(_runtime_reply_router_active)
+
+
+def fetch_reply_route(
+    text: str,
+    *,
+    api_base: str | None = None,
+    timeout_ms: int | None = None,
+) -> dict[str, Any] | None:
+    """Query host POST /api/early-feedback/route for a structured pacing label (secret-free)."""
+    with _lock:
+        eff_timeout_ms = int(timeout_ms if timeout_ms is not None else _runtime_reply_router_timeout_ms)
+    http_timeout = max(0.25, float(eff_timeout_ms) / 1000.0 + 0.2)
+    try:
+        res = api_json(
+            "/api/early-feedback/route",
+            {"text": text},
+            api_base=api_base,
+            timeout=http_timeout,
+        )
+    except Exception as exc:
+        log(f"reply_router request failed -> fallback early_feedback: {type(exc).__name__}")
+        return None
+    if not isinstance(res, dict):
+        return None
+    return res
 
 
 def fetch_early_filler(
@@ -619,21 +684,38 @@ def stop_active_turn_on_bridge(
     api_base: str | None = None,
     reset_orb_idle: bool = False,
 ) -> dict[str, Any]:
-    """Cancel active early filler, stop device TTS playback, and cleanly end the active bridge turn."""
+    """Cancel active early filler, stop device TTS/duplex playback, and cleanly end the active bridge turn."""
     global _in_call, _device_speech_active, _filler_speech_active, _turn_complete, _query_in_flight_text
+    global _realtime_session_active, _realtime_session_epoch, _realtime_handoff_pending_epoch
+    global _realtime_session_seen_non_idle
     _cancel_hangup_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
     _cancel_post_tts_unmute_timer()
+    _cancel_realtime_call_route_timer()
     filler_stopped = _cancel_early_filler(reason=reason)
     with _lock:
         was_speaking = bool(_device_speech_active)
         was_in_call = bool(_in_call)
+        was_realtime = bool(_realtime_session_active or _realtime_native_duplex_active)
+        duplex_epoch = _realtime_native_duplex_epoch or _realtime_mic_epoch
         _device_speech_active = False
         _filler_speech_active = False
         _in_call = False
         _turn_complete = True
         _query_in_flight_text = ""
+        _realtime_session_active = False
+        _realtime_session_epoch = -1
+        _realtime_handoff_pending_epoch = -1
+        _realtime_session_seen_non_idle = False
+    if was_realtime:
+        _stop_realtime_session_monitor()
+        stop_device_realtime_native_duplex(epoch=duplex_epoch, use_adb=use_adb, reason=reason)
+        _stop_realtime_mic_uplink(use_adb=use_adb, epoch=duplex_epoch)
+        try:
+            api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=3.0)
+        except Exception:
+            pass
     if use_adb:
         try:
             _stop_tts_via_service()
@@ -656,7 +738,7 @@ def stop_active_turn_on_bridge(
         set_orb("idle", "", api_base=api_base, tts_done=True, keep_orb=False)
     log(
         f"bridge turn stopped ({reason}, filler_stopped={filler_stopped}, "
-        f"was_speaking={was_speaking}, was_in_call={was_in_call})"
+        f"was_speaking={was_speaking}, was_in_call={was_in_call}, was_realtime={was_realtime})"
     )
     return {
         "ok": True,
@@ -664,18 +746,22 @@ def stop_active_turn_on_bridge(
         "filler_stopped": filler_stopped,
         "was_speaking": was_speaking,
         "was_in_call": was_in_call,
+        "was_realtime": was_realtime,
     }
 
 
 def reset_early_feedback_state() -> None:
-    """Cancel active filler and reset host-side early feedback state (primarily for tests)."""
+    """Cancel active filler and reset host-side early feedback & reply router state (primarily for tests)."""
     global _filler_speech_active, _active_filler_turn_gen, _runtime_thinking_label
+    global _runtime_reply_router_active, _runtime_reply_router_timeout_ms
     _early_feedback_controller.reset()
     _early_feedback_controller.update_config(EarlyFeedbackConfig())
     with _lock:
         _filler_speech_active = False
         _active_filler_turn_gen = 0
         _runtime_thinking_label = "思考中…"
+        _runtime_reply_router_active = False
+        _runtime_reply_router_timeout_ms = 300
 
 
 def _sync_runtime_mode_from_snapshot(snap: dict[str, Any] | None) -> None:
@@ -784,8 +870,105 @@ def is_realtime_handoff_pending() -> bool:
 
 
 def _realtime_suppresses_master_mute() -> bool:
-    """Realtime handoff must not use master_mute (silences STREAM_ALARM downlink)."""
-    return is_realtime_session_active() or is_realtime_handoff_pending()
+    """Realtime handoff must not use master_mute (silences STREAM_ALARM / call downlink)."""
+    return is_realtime_session_active() or is_realtime_handoff_pending() or is_realtime_handoff_enabled()
+
+
+def _realtime_keeps_mico_play_audio_ignored() -> bool:
+    """True while Mode 3 realtime is active, pending, or configured (unless an official alarm fires).
+
+    Keeping micolauncher PLAY_AUDIO=ignore across realtime standby/watchdog prevents native XiaoAi
+    '我在' / cloud TTS / offline TtsPcmPlayer from overlapping MODE_IN_COMMUNICATION + 24k AudioTrack
+    (which caused full-device reboots on 12-10 even on Nabu takeover when PLAY_AUDIO was left allow).
+    Official alarms still take priority and force PLAY_AUDIO=allow immediately.
+    """
+    if is_official_alarm_active():
+        return False
+    return (
+        is_realtime_session_active()
+        or is_realtime_handoff_pending()
+        or is_realtime_handoff_enabled()
+    )
+
+
+def _probe_device_aivs_ip(*, use_adb: bool = True, refresh: bool = False) -> str:
+    """Read persist.mi.aivs.ip on the speaker (cached unless refresh=True)."""
+    global _device_aivs_ip_cached
+    if not use_adb:
+        return ""
+    if _device_aivs_ip_cached is not None and not refresh:
+        return _device_aivs_ip_cached
+    try:
+        res = adb("shell", "getprop", "persist.mi.aivs.ip")
+        val = (res.stdout or "").strip()
+    except Exception:
+        val = ""
+    _device_aivs_ip_cached = val
+    return val
+
+
+def _compute_realtime_min_settle_ms(*, use_adb: bool = True) -> int:
+    """Return quiet settle floor (ms) before on-device MODE_IN_COMMUNICATION.
+
+    When persist.mi.aivs.ip is 127.0.0.1 (matching Nabu deployment guide), native cloud TTS is
+    blocked at the source so a short settle floor suffices. Otherwise keep a conservative floor
+    overlapped with Doubao WS handshake so any leaked native wake sound finishes before setMode(3).
+    """
+    override = os.environ.get("LX04_REALTIME_MIN_SETTLE_MS", "").strip()
+    if override:
+        try:
+            return max(0, min(5000, int(override)))
+        except ValueError:
+            pass
+    aivs_ip = _probe_device_aivs_ip(use_adb=use_adb, refresh=False)
+    if aivs_ip == "127.0.0.1":
+        return max(0, int(REALTIME_MIN_SETTLE_MS_AIVS_BLOCKED))
+    return max(0, int(REALTIME_MIN_SETTLE_MS_DEFAULT))
+
+
+def _configure_realtime_native_suppression(*, use_adb: bool = True, reason: str = "realtime_sync") -> None:
+    """Enforce Nabu-grade native audio suppression when host is configured in Mode 3 realtime."""
+    global _device_aivs_ip_cached, _device_aivs_ip_managed_prev
+    if not use_adb or not is_realtime_handoff_enabled() or is_official_alarm_active():
+        return
+    _ignore_mico_play_audio(reason)
+    _suppress_phonebox_audio()
+    aivs_ip = _probe_device_aivs_ip(use_adb=True, refresh=True)
+    if aivs_ip == "127.0.0.1":
+        log("realtime native suppression verified: micolauncher PLAY_AUDIO=ignore, persist.mi.aivs.ip=127.0.0.1")
+        return
+    manage_aivs = os.environ.get("LX04_REALTIME_MANAGE_AIVS", "").strip().lower() in {"1", "true", "yes"}
+    if manage_aivs:
+        try:
+            if _device_aivs_ip_managed_prev is None:
+                _device_aivs_ip_managed_prev = aivs_ip
+            adb("shell", "setprop", "persist.mi.aivs.ip", "127.0.0.1")
+            _device_aivs_ip_cached = "127.0.0.1"
+            log("realtime native suppression: set persist.mi.aivs.ip=127.0.0.1 (LX04_REALTIME_MANAGE_AIVS=1)")
+            return
+        except Exception as exc:
+            log(f"realtime persist.mi.aivs.ip set failed: {exc}")
+    log(
+        f"realtime native suppression note: PLAY_AUDIO=ignore enforced, persist.mi.aivs.ip={aivs_ip or '<empty>'} "
+        f"(using conservative settle_ms={REALTIME_MIN_SETTLE_MS_DEFAULT}; "
+        "run scripts/mode3-realtime-enable.ps1 for full Nabu-parity aivs suppression)"
+    )
+
+
+def _restore_managed_aivs_ip_if_needed(*, use_adb: bool = True, reason: str = "bridge_exit") -> None:
+    global _device_aivs_ip_managed_prev, _device_aivs_ip_cached
+    prev = _device_aivs_ip_managed_prev
+    if prev is None:
+        return
+    _device_aivs_ip_managed_prev = None
+    _device_aivs_ip_cached = prev
+    if not use_adb:
+        return
+    try:
+        adb("shell", "setprop", "persist.mi.aivs.ip", prev)
+        log(f"restored persist.mi.aivs.ip={prev or '<empty>'} ({reason})")
+    except Exception as exc:
+        log(f"restore persist.mi.aivs.ip failed ({reason}): {exc}")
 
 
 def _mark_realtime_handoff_pending(epoch: int) -> None:
@@ -815,9 +998,16 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _realtime_session_started_at, _realtime_session_seen_non_idle
     global _realtime_handoff_pending_epoch
     global _device_mic_forward_ready, _realtime_mic_epoch, _realtime_downlink_unmuted
+    global _realtime_native_duplex_active, _realtime_native_duplex_epoch
+    global _device_aivs_ip_cached, _device_aivs_ip_managed_prev, _arb_won_in_flight
     _device_mic_forward_ready = False
     _realtime_mic_epoch = 0
     _realtime_downlink_unmuted = False
+    _realtime_native_duplex_active = False
+    _realtime_native_duplex_epoch = 0
+    _device_aivs_ip_cached = None
+    _device_aivs_ip_managed_prev = None
+    _arb_won_in_flight = False
     _cancel_realtime_call_route_timer()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
@@ -1057,8 +1247,16 @@ def _set_mico_play_audio(mode: str, *, reason: str = "") -> bool:
         return False
 
 
-def _allow_mico_play_audio(reason: str = "idle") -> bool:
-    """Restore micolauncher PLAY_AUDIO=allow so official alarms/reminders (USAGE_ALARM) can sound."""
+def _allow_mico_play_audio(reason: str = "idle", *, force: bool = False) -> bool:
+    """Restore micolauncher PLAY_AUDIO=allow so official alarms/reminders (USAGE_ALARM) can sound.
+
+    In realtime voice mode, native micolauncher playback stays ignored across active calls,
+    watchdog ticks, and standby to prevent HAL audio overlap reboots, EXCEPT when forced
+    (official alarm firing, bridge exit, or switching back out of realtime mode).
+    """
+    if not force and _realtime_keeps_mico_play_audio_ignored():
+        log(f"realtime mode active -> skip micolauncher PLAY_AUDIO allow ({reason})")
+        return False
     return _set_mico_play_audio("allow", reason=reason)
 
 
@@ -1091,13 +1289,15 @@ def _is_idle_for_mico_audio() -> bool:
         return (not _in_call) and (_post_tts_unmute_timer is None)
 
 
-def _on_official_alarm_detected(line: str, *, use_adb: bool = True) -> bool:
+def _on_official_alarm_detected(line: str, *, use_adb: bool = True, api_base: str | None = None) -> bool:
     """Immediately restore micolauncher PLAY_AUDIO=allow and unmute when an official alarm/reminder fires.
 
     Official alarms/reminders (AlarmBoomActivity / USAGE_ALARM) take priority over active Path B
-    dialogue NLP suppression so we never silence alarms even if triggered inside a wake window.
+    dialogue NLP suppression and Mode 3 realtime duplex so alarms ring cleanly without HAL conflict.
     """
     global _official_alarm_until, _last_alarm_unmute_at
+    global _realtime_session_active, _realtime_session_epoch, _realtime_handoff_pending_epoch
+    global _realtime_session_seen_non_idle
     now = time.time()
     guard_active = False
     if use_adb:
@@ -1108,13 +1308,41 @@ def _on_official_alarm_detected(line: str, *, use_adb: bool = True) -> bool:
             guard_active = False
     with _lock:
         _official_alarm_until = max(_official_alarm_until, now + OFFICIAL_ALARM_PRIORITY_SECONDS)
-        should_run_adb = (now - _last_alarm_unmute_at >= OFFICIAL_ALARM_UNMUTE_COOLDOWN_SECONDS) or guard_active
+        was_realtime = bool(
+            _realtime_session_active
+            or _realtime_handoff_pending_epoch >= 0
+            or _realtime_native_duplex_active
+        )
+        duplex_epoch = _realtime_native_duplex_epoch or _realtime_mic_epoch
+        if was_realtime:
+            _realtime_session_active = False
+            _realtime_session_epoch = -1
+            _realtime_handoff_pending_epoch = -1
+            _realtime_session_seen_non_idle = False
+        should_run_adb = (
+            (now - _last_alarm_unmute_at >= OFFICIAL_ALARM_UNMUTE_COOLDOWN_SECONDS)
+            or guard_active
+            or was_realtime
+        )
         if should_run_adb:
             _last_alarm_unmute_at = now
 
-    # Cancel pending mute/cooldown timers so they cannot re-mute the alarm moments later.
+    # Cancel pending mute/cooldown/route timers so they cannot re-mute the alarm moments later.
     _cancel_wake_ack_mute_timer()
     _cancel_post_tts_unmute_timer()
+    _cancel_realtime_call_route_timer()
+
+    # Stop active realtime duplex BEFORE restoring PLAY_AUDIO=allow so alarm audio never collides
+    # with MODE_IN_COMMUNICATION + 24k STREAM_VOICE_CALL AudioTrack.
+    if was_realtime:
+        log("official alarm detected during realtime -> stopping duplex + host session")
+        _stop_realtime_session_monitor()
+        stop_device_realtime_native_duplex(epoch=duplex_epoch, use_adb=use_adb, reason="official_alarm")
+        _stop_realtime_mic_uplink(use_adb=use_adb, epoch=duplex_epoch)
+        try:
+            api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=2.0)
+        except Exception:
+            pass
 
     if not use_adb or not should_run_adb:
         log(
@@ -1124,7 +1352,7 @@ def _on_official_alarm_detected(line: str, *, use_adb: bool = True) -> bool:
         return True
 
     log(f"official alarm/reminder detected -> force PLAY_AUDIO allow + unmute: {line.strip()[:140]}")
-    _allow_mico_play_audio("official_alarm")
+    _allow_mico_play_audio("official_alarm", force=True)
     try:
         _release_mute_guard("official_alarm", force=True)
     except Exception as exc:
@@ -1187,6 +1415,9 @@ def assert_takeover_ops(*, active_dialogue: bool = False, asr_mode: str | None =
     In legacy Path A (audiorecord): preserves historical takeover ops (PLAY_AUDIO=ignore).
     """
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
+    if _realtime_keeps_mico_play_audio_ignored():
+        assert_dialogue_takeover_ops()
+        return
     if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT:
         if active_dialogue:
             assert_dialogue_takeover_ops()
@@ -2087,6 +2318,7 @@ def arm_device_realtime_native_duplex(
     *, duplex_body: dict[str, Any], epoch: int, use_adb: bool = True
 ) -> bool:
     """Start on-device Doubao duplex on the speaker HTTP thread (no host PCM relay)."""
+    global _realtime_native_duplex_active, _realtime_native_duplex_epoch
     if not use_adb:
         return False
     if not isinstance(duplex_body, dict) or not duplex_body:
@@ -2098,6 +2330,9 @@ def arm_device_realtime_native_duplex(
         return False
     payload = dict(duplex_body)
     payload["mic_epoch"] = int(epoch)
+    payload.setdefault("min_settle_ms", _compute_realtime_min_settle_ms(use_adb=use_adb))
+    payload.setdefault("idle_timeout_ms", int(REALTIME_DUPLEX_IDLE_TIMEOUT_MS))
+    payload.setdefault("max_duration_ms", int(REALTIME_DUPLEX_MAX_DURATION_MS))
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/realtime-duplex/start",
@@ -2109,11 +2344,64 @@ def arm_device_realtime_native_duplex(
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=2.5) as resp:
             ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
-            log(f"realtime duplex arm via speaker http ok={ok} epoch={epoch}")
+            if ok:
+                with _lock:
+                    _realtime_native_duplex_active = True
+                    _realtime_native_duplex_epoch = int(epoch)
+            log(
+                f"realtime duplex arm via speaker http ok={ok} epoch={epoch} "
+                f"settle_ms={payload.get('min_settle_ms')}"
+            )
             return ok
     except Exception as exc:
         log(f"realtime duplex arm via speaker http failed epoch={epoch}: {exc}")
         return False
+
+
+def stop_device_realtime_native_duplex(
+    *, epoch: int = 0, use_adb: bool = True, reason: str = ""
+) -> bool:
+    """Symmetrically stop on-device Doubao duplex (releases AudioRecord, AudioTrack, AEC, call mode, AudioFocus)."""
+    global _realtime_native_duplex_active, _realtime_native_duplex_epoch
+    with _lock:
+        was_active = _realtime_native_duplex_active
+        armed_ep = _realtime_native_duplex_epoch
+        if epoch > 0 and was_active and armed_ep > 0 and int(epoch) != int(armed_ep):
+            log(
+                f"realtime duplex stop skipped ({reason}); armed_epoch={armed_ep} not {epoch}"
+            )
+            return False
+        target_ep = int(epoch) if epoch > 0 else int(armed_ep)
+        _realtime_native_duplex_active = False
+        if epoch <= 0 or target_ep == armed_ep:
+            _realtime_native_duplex_epoch = 0
+    if not use_adb:
+        return True
+    if not was_active and epoch > 0:
+        return True
+    http_ok = False
+    try:
+        port = _ensure_device_mic_http_forward()
+        body = json.dumps({"mic_epoch": int(target_ep)}).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/realtime-duplex/stop",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=2.5) as resp:
+            http_ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+        log(
+            f"realtime duplex stop via speaker http ok={http_ok} epoch={target_ep} ({reason})"
+        )
+    except Exception as exc:
+        log(
+            f"realtime duplex stop via speaker http failed epoch={target_ep} ({reason}): {exc}"
+        )
+    if not http_ok:
+        _stop_realtime_mic_via_service(epoch=int(target_ep))
+    return http_ok
 
 
 def arm_device_realtime_mic(*, service_origin: str, epoch: int, use_adb: bool = True) -> bool:
@@ -2397,6 +2685,7 @@ def _finish_realtime_handoff_to_standby(
         if epoch is not None and epoch != _realtime_session_epoch:
             return False
         owned_mic_epoch = _realtime_mic_epoch
+        was_native_duplex = _realtime_native_duplex_active
         _realtime_session_active = False
         _realtime_session_epoch = -1
         _realtime_handoff_pending_epoch = -1
@@ -2407,6 +2696,10 @@ def _finish_realtime_handoff_to_standby(
     if stop_ev is not None:
         stop_ev.set()
     _cancel_realtime_call_route_timer()
+    if was_native_duplex:
+        stop_device_realtime_native_duplex(
+            epoch=owned_mic_epoch, use_adb=use_adb, reason=f"finish_{reason}"
+        )
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=owned_mic_epoch)
     # Do not `start mivpm` here. This handoff never stops it; a forced start
     # retries when adb cannot prove the pid and delays hangup across the next wake.
@@ -2430,7 +2723,7 @@ def _finish_realtime_handoff_to_standby(
         keep_mute_for_phonebox=False,
         ui_mode=ui_mode,
         asr_mode=asr_mode,
-        restore_mico_audio=True,
+        restore_mico_audio=False,
     )
     return True
 
@@ -2668,12 +2961,6 @@ def poll_realtime_session_status(
                     )
                 except Exception:
                     pass
-        if _realtime_poll_tick % 6 == 0:
-            try:
-                _dismiss_official_speech_ui(ui_mode=ui_mode)
-                _bring_phonebox_to_front()
-            except Exception:
-                pass
 
     return "running"
 
@@ -2744,13 +3031,20 @@ def _start_realtime_session_monitor(
 def start_realtime_handoff_session(**kwargs: Any) -> dict[str, Any] | None:
     """Start the realtime handoff. MiVpm is not stopped.
 
-    A failed start still force-resumes, so a previous bridge that left the init
-    service stopped does not stay that way.
+    A failed start still stops any armed device duplex and force-resumes orphan MiVpm.
     """
     try:
         res = _start_realtime_handoff_session_impl(**kwargs)
     except BaseException:
-        log("realtime handoff start raised -> resume MiVpm")
+        log("realtime handoff start raised -> stop duplex + resume MiVpm")
+        try:
+            stop_device_realtime_native_duplex(
+                epoch=int(kwargs.get("epoch") or 0),
+                use_adb=bool(kwargs.get("use_adb", True)),
+                reason="start_exception",
+            )
+        except Exception:
+            pass
         try:
             _stop_realtime_mic_uplink(use_adb=bool(kwargs.get("use_adb", True)))
         except Exception:
@@ -2774,10 +3068,15 @@ def _start_realtime_handoff_session_impl(
 ) -> dict[str, Any] | None:
     """Start host RealtimeHostSession after XiaoAi wake and hand off speaker + orb.
 
-    MiVpm keeps the wake mic. The speaker opens VOICE_COMMUNICATION and posts
-    continuous PCM. That arm must not wait for the HTTP session/start round-trip.
-    Doubao Seeduplex duplex runs on the speaker (mic + downlink); the host session
-    only tracks telemetry for orb/timeouts (no ``/api/realtime/mic`` or speaker pull).
+    Nabu-aligned flow:
+    - MiVpm stays running. Native playback is suppressed via persistent PLAY_AUDIO=ignore
+      (plus AudioFocus exclusive on device) without Path B master_mute.
+    - When host provider supports on-device Doubao Seeduplex (duplex-bootstrap succeeds),
+      the speaker APK owns AudioFocus, WS session.created + settle floor, atomic
+      setMode(MODE_IN_COMMUNICATION) -> VOICE_COMMUNICATION AudioRecord+AEC -> pre-created
+      24k STREAM_VOICE_CALL AudioTrack.play() -> startRecording(), and reverse teardown.
+    - When host provider is non-Doubao (e.g. local_loopback / gemini_live), falls back cleanly
+      to host relay (device_native_duplex=False, playback_sink=auto).
     """
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_started_at, _realtime_session_seen_non_idle
@@ -2787,18 +3086,28 @@ def _start_realtime_handoff_session_impl(
     global _realtime_phonebox_push_sig, _realtime_poll_tick
     _mark_realtime_handoff_pending(epoch)
     _cancel_wake_ack_mute_timer()
+    _cancel_realtime_call_route_timer()
     _realtime_activity_sig = None
     _realtime_activity_at = 0.0
     _realtime_phonebox_push_sig = None
     _realtime_poll_tick = 0
     _stop_realtime_session_monitor()
-    # Keep the capture thread across a second wake. Sending STOP here queues an
-    # intent that the main looper runs later, in front of the new START.
     _stop_realtime_mic_uplink(use_adb=False)
     _realtime_mic_epoch = int(epoch)
     _realtime_downlink_unmuted = False
     with _lock:
         mic_factory_set = callable(_realtime_mic_uplink_factory)
+
+    # Suppress native playback immediately via appops (never master_mute).
+    if use_adb and not is_official_alarm_active():
+        try:
+            _ignore_mico_play_audio("realtime_handoff_start")
+            _suppress_phonebox_audio()
+            _ensure_mute_guard_unmuted("realtime_handoff_start", settle_seconds=0)
+            with _lock:
+                _realtime_downlink_unmuted = True
+        except Exception as exc:
+            log(f"realtime handoff pre-suppress failed: {exc}")
 
     # Existing listening state. Not a new orb kind.
     set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
@@ -2814,24 +3123,8 @@ def _start_realtime_handoff_session_impl(
             log(f"realtime MiVpm keep-running note failed: {exc}")
     origin = _device_reachable_service_origin(api_base) if use_adb else ""
 
-    payload: dict[str, Any] = {
-        "device_handoff": True,
-        "device_native_duplex": bool(use_adb),
-        "close_on_idle_timeout": True,
-        # Continuous mic is the user turn. Idle covers a real reply and a pause,
-        # not an official-ASR text bypass or an empty commit.
-        "idle_timeout_seconds": 60,
-        # Shorter than the host default (180s): no speech => host closes and returns to standby.
-        "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
-        "playback_sink": "device_native" if use_adb else "wav_orb",
-    }
-    if use_adb and SERIAL:
-        payload["device_serial"] = SERIAL
-    if origin:
-        payload["service_origin"] = origin
-
     duplex_bootstrap: dict[str, Any] | None = None
-    if use_adb and origin:
+    if use_adb and origin and not mic_factory_set:
         try:
             duplex_bootstrap = api_json(
                 "/api/realtime/device/duplex-bootstrap",
@@ -2840,9 +3133,37 @@ def _start_realtime_handoff_session_impl(
                 timeout=8.0,
             )
         except Exception as exc:
-            log(f"realtime duplex bootstrap failed (epoch={epoch}): {exc}")
+            log(f"realtime duplex bootstrap unavailable (epoch={epoch}): {exc}")
 
+    # Arm on-device Doubao duplex immediately before/in parallel with host session/start.
+    # DoubaoSeeduplexNativeSession owns AudioFocus + WS session.created + settle + setMode(3)
+    # atomically (no laggy bridge-side call_route timers).
     native_duplex_armed = False
+    if use_adb and origin and isinstance(duplex_bootstrap, dict) and not mic_factory_set:
+        native_duplex_armed = arm_device_realtime_native_duplex(
+            duplex_body=duplex_bootstrap, epoch=int(epoch), use_adb=True
+        )
+
+    payload: dict[str, Any] = {
+        "device_handoff": True,
+        "device_native_duplex": bool(native_duplex_armed),
+        "close_on_idle_timeout": True,
+        # Continuous mic is the user turn. Idle covers a real reply and a pause,
+        # not an official-ASR text bypass or an empty commit.
+        "idle_timeout_seconds": 60,
+        # Shorter than the host default (180s): no speech => host closes and returns to standby.
+        "no_input_timeout_seconds": max(5.0, float(REALTIME_NO_SPEECH_SECONDS)),
+        "playback_sink": (
+            "device_native"
+            if native_duplex_armed
+            else ("auto" if use_adb else "wav_orb")
+        ),
+    }
+    if use_adb and SERIAL:
+        payload["device_serial"] = SERIAL
+    if origin:
+        payload["service_origin"] = origin
+
     session_result: dict[str, Any] | None = None
     session_error: BaseException | None = None
     session_done = threading.Event()
@@ -2864,27 +3185,19 @@ def _start_realtime_handoff_session_impl(
         daemon=True,
     ).start()
 
-    # Arm capture + call-route gate in parallel with host session/start (Nabu does not wait on HTTP).
-    if use_adb and origin and isinstance(duplex_bootstrap, dict):
-        native_duplex_armed = arm_device_realtime_native_duplex(
-            duplex_body=duplex_bootstrap, epoch=int(epoch), use_adb=True
-        )
-        _cancel_realtime_call_route_timer()
-        post_device_realtime_call_route_allowed(
-            allowed=False,
-            epoch=int(epoch),
-            use_adb=True,
-            reason="handoff_arm",
-        )
-        _schedule_realtime_call_route_allow(
-            _handoff_call_route_delay_seconds(),
-            epoch=int(epoch),
-            use_adb=True,
-            reason="handoff_wake_ack",
-        )
+    # Fallback path when on-device Doubao duplex is not used (e.g., local_loopback / gemini_live).
     if not mic_factory_set and not native_duplex_armed:
+        if use_adb and origin:
+            arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
+            _schedule_realtime_call_route_allow(
+                _handoff_call_route_delay_seconds(),
+                epoch=int(epoch),
+                use_adb=True,
+                reason="legacy_relay_wake_ack",
+            )
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
-    # Official release / BACK in parallel — never block mic open on it.
+
+    # Dismiss official card once in parallel (non-blocking).
     if use_adb:
         threading.Thread(
             target=_release_official_capture_for_realtime,
@@ -2907,15 +3220,19 @@ def _start_realtime_handoff_session_impl(
     if exc is not None:
         err_msg = str(exc) or repr(exc)
         log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
-        if use_adb and origin:
-            _cancel_realtime_call_route_timer()
+        _cancel_realtime_call_route_timer()
+        if native_duplex_armed:
+            stop_device_realtime_native_duplex(
+                epoch=int(epoch), use_adb=use_adb, reason="handoff_session_failed"
+            )
+        elif use_adb and origin:
             post_device_realtime_call_route_allowed(
                 allowed=False,
                 epoch=int(epoch),
                 use_adb=True,
                 reason="handoff_session_failed",
             )
-        _stop_realtime_mic_uplink(use_adb=use_adb)
+        _stop_realtime_mic_uplink(use_adb=use_adb, epoch=int(epoch))
         with _lock:
             _realtime_session_active = False
             _realtime_session_epoch = -1
@@ -2944,24 +3261,8 @@ def _start_realtime_handoff_session_impl(
 
     log(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
-        f"sink={res.get('playback_sink')} running={res.get('running')})"
+        f"sink={res.get('playback_sink')} native_duplex={native_duplex_armed} running={res.get('running')})"
     )
-    # Second release pass if XiaoAI re-grabbed the mic during session/start.
-    if use_adb:
-        threading.Thread(
-            target=_release_official_capture_for_realtime,
-            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
-            name=f"lx04-realtime-release-{epoch}",
-            daemon=True,
-        ).start()
-        try:
-            _ignore_mico_play_audio("realtime_handoff")
-            _suppress_phonebox_audio()
-            _ensure_mute_guard_unmuted("realtime_handoff", settle_seconds=0)
-            with _lock:
-                _realtime_downlink_unmuted = True
-        except Exception as exc:
-            log(f"realtime handoff unmute failed: {exc}")
     if mic_factory_set and not native_duplex_armed:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
@@ -3197,16 +3498,23 @@ def hangup_to_standby(
             log("hangup skipped: device speech session active")
             return False
         was_realtime = _realtime_session_active
-        captured_mic_epoch = _realtime_mic_epoch
+        was_native_duplex = _realtime_native_duplex_active
+        captured_mic_epoch = _realtime_native_duplex_epoch or _realtime_mic_epoch
         _realtime_session_active = False
         _realtime_session_epoch = -1
+        _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
     _cancel_hangup_timer()
     _cancel_reassert_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
+    _cancel_realtime_call_route_timer()
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
+    if was_native_duplex or was_realtime:
+        stop_device_realtime_native_duplex(
+            epoch=captured_mic_epoch, use_adb=use_adb, reason="hangup_to_standby"
+        )
     _stop_realtime_mic_uplink(use_adb=use_adb, epoch=captured_mic_epoch)
     try:
         _resume_mivpm_after_realtime_mic(reason="realtime_session_end_captured")
@@ -3226,7 +3534,10 @@ def hangup_to_standby(
     eff_restore_mico = bool(restore_mico_audio or was_realtime)
     hold_mute = keep_mute_for_phonebox
     if hold_mute is None:
-        hold_mute = eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+        hold_mute = (
+            eff_mode == ASR_MODE_OFFICIAL_INTERCEPT
+            and not _realtime_keeps_mico_play_audio_ignored()
+        )
     if is_official_alarm_active():
         hold_mute = False
     if use_adb and hold_mute:
@@ -3310,29 +3621,53 @@ def on_arbitration_won(
     global _realtime_handoff_pending_epoch
     now = time.time()
     with _lock:
-        if now - _last_won <= 1.2:
+        # Single-flight guard (Nabu lq0.java / pq0.java):
+        # Secondary wake while a realtime call is active or starting MUST NOT tear down
+        # MODE_IN_COMMUNICATION and re-enter it over a new native wake sound.
+        if _realtime_session_active or (_realtime_handoff_pending_epoch >= 0 and _in_call):
             _last_won = now
-            return False
-        _last_won = now
-        _last_hangup_at = 0.0
-        _wake_epoch += 1
-        _persist_wake_epoch(_wake_epoch)
-        _asr_received_epoch = -1
-        _last_turn_reply_started_epoch = -1
-        _last_turn_reply_text = ""
-        _last_asr_source = ""
-        _in_call = True
-        # Critical fix (Issue #3 #9): waking again from a stuck/orb state MUST clear stale
-        # speech/dedup latches so the new round's ASR final is NEVER dropped or silenced!
-        _device_speech_active = False
-        _turn_complete = True
-        _last_text = ""
-        _last_at = 0.0
-        _realtime_session_active = False
-        _realtime_session_epoch = -1
-        _realtime_handoff_pending_epoch = -1
-        _realtime_session_seen_non_idle = False
-        epoch = _wake_epoch
+            log("arbitration WON ignored: realtime session already active/pending (single-flight)")
+            secondary_rt = True
+        else:
+            secondary_rt = False
+            rt_configured = (
+                _runtime_conversation_mode == REALTIME_CONVERSATION_MODE
+                and bool(_runtime_realtime_handoff)
+            )
+            debounce_sec = REALTIME_WAKE_DEBOUNCE_SECONDS if rt_configured else 1.2
+            if now - _last_won <= debounce_sec:
+                _last_won = now
+                return False
+            _last_won = now
+            _last_hangup_at = 0.0
+            _wake_epoch += 1
+            _persist_wake_epoch(_wake_epoch)
+            _asr_received_epoch = -1
+            _last_turn_reply_started_epoch = -1
+            _last_turn_reply_text = ""
+            _last_asr_source = ""
+            _in_call = True
+            # Critical fix (Issue #3 #9): waking again from a stuck/orb state MUST clear stale
+            # speech/dedup latches so the new round's ASR final is NEVER dropped or silenced!
+            _device_speech_active = False
+            _turn_complete = True
+            _last_text = ""
+            _last_at = 0.0
+            _realtime_session_active = False
+            _realtime_session_epoch = -1
+            _realtime_handoff_pending_epoch = -1
+            _realtime_session_seen_non_idle = False
+            epoch = _wake_epoch
+            cached_mode_missing = _runtime_conversation_mode is None
+
+    if secondary_rt:
+        if use_adb and not is_official_alarm_active():
+            try:
+                _ignore_mico_play_audio("realtime_secondary_wake")
+                _suppress_phonebox_audio()
+            except Exception:
+                pass
+        return False
 
     _cancel_hangup_timer()
     cancelled_cooldown = _cancel_post_tts_unmute_timer()
@@ -3353,17 +3688,31 @@ def on_arbitration_won(
         f"wake_ack={eff_wake_ack})"
     )
 
-    handoff_will_start = is_realtime_handoff_enabled(api_base=api_base)
+    # Resolve realtime mode BEFORE applying Path B wake-ack / master_mute policy so cold cache
+    # never arms Path B's post_wake_ack master_mute timer for a realtime wake.
+    handoff_will_start = is_realtime_handoff_enabled(
+        api_base=api_base, allow_http_probe=cached_mode_missing
+    )
     if handoff_will_start:
         _mark_realtime_handoff_pending(epoch)
 
-    wake_ack_policy_applied = False
-    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
-        wake_ack_policy_applied = True
+    if handoff_will_start:
+        # Realtime mode: keep micolauncher PLAY_AUDIO=ignore and never engage Path B master_mute.
+        if use_adb and not is_official_alarm_active():
+            _ignore_mico_play_audio("realtime_arb_won")
+            _suppress_phonebox_audio()
+            try:
+                guard = get_mute_guard()
+                if cancelled_cooldown or getattr(guard, "_active", False):
+                    _release_mute_guard("realtime_arb_won_clean", force=True)
+                    _device_local_restore("realtime_arb_won_clean")
+            except Exception as exc:
+                log(f"realtime_arb_won unmute clean failed: {exc}")
+    elif eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
         if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
             _engage_official_mute("arb_won", use_adb=use_adb)
         else:
-            # Preferred deterministic policy (allow_short):
+            # Path B deterministic policy (allow_short):
             # Keep speaker unmuted and micolauncher PLAY_AUDIO=allow so short official '我在'
             # plays cleanly as instant wake feedback, then mute after WAKE_ACK_GRACE_SECONDS
             # (before official cloud NLP/Speak starts).
@@ -3389,11 +3738,8 @@ def on_arbitration_won(
     )
 
     if is_realtime_handoff_enabled(orb_snapshot=orb_snap, api_base=api_base):
-        if use_adb and not wake_ack_policy_applied:
-            if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
-                _engage_official_mute("realtime_arb_won", use_adb=use_adb)
-            else:
-                _schedule_wake_ack_mute(WAKE_ACK_GRACE_SECONDS, epoch=epoch, use_adb=use_adb)
+        _cancel_wake_ack_mute_timer()
+        _mark_realtime_handoff_pending(epoch)
         start_realtime_handoff_session(
             epoch=epoch,
             api_base=api_base,
@@ -3966,6 +4312,16 @@ def handle_query(
     # Refresh label in case /api/orb/state returned a customized display.thinking_label.
     think_label = _get_thinking_label()
 
+    # Optional Jev pre-reply routing (strictly opt-in: runs ONLY when enabled AND key configured;
+    # executes in parallel with ADB mute + /api/chat and NEVER blocks thinking animation or chat).
+    route_fut: Future | None = None
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and is_reply_router_active():
+        route_fut = _ROUTE_EXECUTOR.submit(
+            fetch_reply_route,
+            text,
+            api_base=api_base,
+        )
+
     # Path B single-channel: ensure official NLP/Speak is muted immediately (may already be muted
     # by post_wake_ack timer after short '我在'), then submit chat immediately.
     # Official alarms/reminders take priority: never re-mute/ignore micolauncher while an alarm fires.
@@ -4067,13 +4423,74 @@ def handle_query(
             if use_adb:
                 _stop_tts_via_service()
 
-        _early_feedback_controller.schedule_filler(
-            ef_turn,
-            synth_fn=lambda _phrase: fetch_early_filler(text, salt=turn_epoch, api_base=api_base),
-            prepare_play_fn=_prepare_filler_play if use_adb else None,
-            play_fn=_play_filler,
-            stop_fn=_stop_filler,
-        )
+        def _schedule_filler_now(wait_ms_override: int | None = None) -> None:
+            _early_feedback_controller.schedule_filler(
+                ef_turn,
+                synth_fn=lambda _phrase: fetch_early_filler(text, salt=turn_epoch, api_base=api_base),
+                prepare_play_fn=_prepare_filler_play if use_adb else None,
+                play_fn=_play_filler,
+                stop_fn=_stop_filler,
+                wait_ms=wait_ms_override,
+            )
+
+        if route_fut is None:
+            _schedule_filler_now()
+        else:
+            def _decide_filler_with_router() -> None:
+                with _lock:
+                    router_budget_ms = int(_runtime_reply_router_timeout_ms)
+                decision: dict[str, Any] | None = None
+                try:
+                    decision = route_fut.result(timeout=max(0.1, router_budget_ms / 1000.0 + 0.15))
+                except Exception:
+                    decision = None
+                if not _early_feedback_controller.is_generation_active(ef_turn.generation):
+                    return
+                elapsed_ms = int((time.perf_counter() - t_final) * 1000)
+                remaining_wait_ms = max(0, int(ef_cfg.min_expected_wait_ms) - elapsed_ms)
+                if not isinstance(decision, dict) or decision.get("degraded", True):
+                    reason = str((decision or {}).get("degrade_reason") or "route_timeout_or_error")
+                    lat_ms = int((decision or {}).get("latency_ms") or elapsed_ms)
+                    log(
+                        f"reply_router degraded (reason={reason} latency_ms={lat_ms}) "
+                        "-> fallback early_feedback"
+                    )
+                    _schedule_filler_now(wait_ms_override=remaining_wait_ms)
+                    return
+                route_label = str(decision.get("route") or "").strip()
+                lat_ms = int(decision.get("latency_ms") or elapsed_ms)
+                conf = decision.get("confidence")
+                conf_s = f"{float(conf):.2f}" if isinstance(conf, (int, float)) else "-"
+                if route_label == "fast_reply":
+                    # V1 policy: no separate answer source; skip filler and wait directly for backend.
+                    log(
+                        f"reply_router route=fast_reply conf={conf_s} latency_ms={lat_ms} "
+                        "-> skip filler (wait backend)"
+                    )
+                    return
+                if route_label == "silent_think":
+                    log(
+                        f"reply_router route=silent_think conf={conf_s} latency_ms={lat_ms} "
+                        "-> skip filler (keep thinking)"
+                    )
+                    return
+                if route_label == "filler_then_deep":
+                    log(
+                        f"reply_router route=filler_then_deep conf={conf_s} latency_ms={lat_ms} "
+                        f"-> schedule filler (wait_ms={remaining_wait_ms})"
+                    )
+                    _schedule_filler_now(wait_ms_override=remaining_wait_ms)
+                    return
+                log(
+                    f"reply_router unknown_label latency_ms={lat_ms} -> fallback early_feedback"
+                )
+                _schedule_filler_now(wait_ms_override=remaining_wait_ms)
+
+            threading.Thread(
+                target=_decide_filler_with_router,
+                name=f"lx04-route-filler-{ef_turn.generation}",
+                daemon=True,
+            ).start()
     res: dict[str, Any] | None = None
     audio_url = ""
     soft_wait_active = False
@@ -4533,30 +4950,41 @@ def process_logcat_line(
     dispatch_async: bool = True,
 ) -> str | None:
     """Process a single logcat line safely (never raises unhandled exceptions to crash the loop)."""
-    global _last_scroll_suppress_at
+    global _last_scroll_suppress_at, _arb_won_in_flight
     try:
         if is_official_alarm_line(line):
-            _on_official_alarm_detected(line, use_adb=use_adb)
+            _on_official_alarm_detected(line, use_adb=use_adb, api_base=api_base)
             return "official_alarm_allowed"
 
         if ARB_WON.search(line):
-            on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
+            if dispatch_async:
+                with _lock:
+                    busy = (
+                        _arb_won_in_flight
+                        or _realtime_session_active
+                        or (_realtime_handoff_pending_epoch >= 0 and _in_call)
+                    )
+                    if not busy:
+                        _arb_won_in_flight = True
+                if not busy:
+                    def _run_arb_won() -> None:
+                        global _arb_won_in_flight
+                        try:
+                            on_arbitration_won(
+                                asr_mode=asr_mode,
+                                api_base=api_base,
+                                use_adb=use_adb,
+                                ui_mode=ui_mode,
+                            )
+                        finally:
+                            with _lock:
+                                _arb_won_in_flight = False
 
-        if is_realtime_session_active() and _NATIVE_TTS_WAKEUP_ACK_RE.search(line):
-            with _lock:
-                rt_epoch = _realtime_mic_epoch
-            if rt_epoch > 0:
-                try:
-                    _ignore_mico_play_audio("realtime_tts_wakeup_ack")
-                    _suppress_competing_playback()
-                except Exception as exc:
-                    log(f"realtime native wakeup ack suppress failed: {exc}")
-                _schedule_realtime_call_route_allow(
-                    0.35,
-                    epoch=rt_epoch,
-                    use_adb=use_adb,
-                    reason="native_tts_wakeup_ack",
-                )
+                    threading.Thread(target=_run_arb_won, name="lx04-arb-won", daemon=True).start()
+                else:
+                    log("arbitration WON skipped async dispatch (in-flight or realtime active)")
+            else:
+                on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
         if (asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_realtime_session_active()) and (
             NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
@@ -4592,46 +5020,36 @@ def process_logcat_line(
                         elif (
                             not is_scroll
                             and not asr_seen
+                            and not is_realtime_session_active()
+                            and not is_realtime_handoff_pending()
                             and get_wake_ack_mode() == WAKE_ACK_MODE_ALLOW_SHORT
                             and since_won < WAKE_ACK_GRACE_SECONDS
                         ):
                             log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
                         else:
                             _cancel_wake_ack_mute_timer()
-                            if is_realtime_session_active():
-                                with _lock:
-                                    rt_epoch = _realtime_mic_epoch
+                            if is_realtime_session_active() or is_realtime_handoff_pending():
+                                # Never tear down / park MODE_IN_COMMUNICATION mid-call: keep native
+                                # playback suppressed via appops and surface PhoneBox on-demand for ScrollText.
                                 log(
-                                    f"native {kind} during realtime -> park call_route "
-                                    f"+ suppress playback (epoch={rt_epoch})"
+                                    f"native {kind} during realtime -> appops suppress only (keep call route stable)"
                                 )
-                                if use_adb and rt_epoch > 0:
-                                    block = lambda: _block_realtime_call_route_for_native(
-                                        epoch=rt_epoch,
-                                        use_adb=True,
-                                        reason=f"native_{kind.lower()}_during_realtime",
-                                        ui_mode=ui_mode,
-                                    )
+                                if use_adb:
+                                    def _suppress_rt_native() -> None:
+                                        _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
+                                        _suppress_competing_playback()
+                                        _suppress_phonebox_audio()
+                                        if is_scroll:
+                                            _dismiss_official_speech_ui(ui_mode=ui_mode)
+
                                     if dispatch_async:
                                         threading.Thread(
-                                            target=block,
-                                            name="lx04-rt-native-block",
+                                            target=_suppress_rt_native,
+                                            name="lx04-rt-suppress",
                                             daemon=True,
                                         ).start()
                                     else:
-                                        block()
-                                elif use_adb:
-                                    _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
-                                    _suppress_competing_playback()
-                                    _suppress_phonebox_audio()
-                                    if dispatch_async:
-                                        threading.Thread(
-                                            target=lambda: _dismiss_official_speech_ui(ui_mode=ui_mode),
-                                            name="lx04-dismiss-scroll",
-                                            daemon=True,
-                                        ).start()
-                                    else:
-                                        _dismiss_official_speech_ui(ui_mode=ui_mode)
+                                        _suppress_rt_native()
                             else:
                                 log(f"native {kind} observed -> device+host mute (rate-limited)")
                                 if use_adb:
@@ -4880,6 +5298,8 @@ def main(argv: list[str] | None = None) -> int:
             log(f"bridge_start_clean unmute failed: {exc}")
     prewarm_orb(asr_mode=asr_mode, ui_mode=ui_mode)
     sync_realtime_handoff_config(api_base=API)
+    if is_realtime_handoff_enabled():
+        _configure_realtime_native_suppression(use_adb=True, reason="bridge_startup_realtime")
     try:
         adb("logcat", "-c")
         log("logcat cleared (avoid replaying buffered Speak/ScrollText/ASR)")
@@ -4918,8 +5338,9 @@ def main(argv: list[str] | None = None) -> int:
         _cancel_no_asr_timer()
         _cancel_warm_timer()
         _cancel_early_filler(reason="bridge_exit")
-        was_rt = is_realtime_session_active()
+        was_rt = is_realtime_session_active() or _realtime_native_duplex_active
         _stop_realtime_session_monitor()
+        stop_device_realtime_native_duplex(epoch=0, use_adb=True, reason="bridge_exit")
         _stop_realtime_mic_uplink(use_adb=True)
         if was_rt:
             try:
@@ -4935,12 +5356,13 @@ def main(argv: list[str] | None = None) -> int:
             _resume_mivpm_after_realtime_mic(reason="bridge_exit", force=not args.no_adb)
         except Exception as exc:
             log(f"MiVpm resume failed (bridge_exit): {exc}")
+        _restore_managed_aivs_ip_if_needed(use_adb=not args.no_adb, reason="bridge_exit")
         if _mute_guard is not None:
             _release_mute_guard("bridge_exit", force=True)
-        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or was_rt:
+        if asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or was_rt or is_realtime_handoff_enabled():
             _restore_official_record_audio("bridge_exit")
             _device_local_restore("bridge_exit")
-            _allow_mico_play_audio("bridge_exit")
+            _allow_mico_play_audio("bridge_exit", force=True)
         proc.kill()
     return 0
 

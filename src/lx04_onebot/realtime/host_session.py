@@ -428,6 +428,14 @@ class RealtimeHostSession:
             err = str(payload.get("last_error") or "").strip()
             if err:
                 self._last_error = err
+            if bool(payload.get("ended")):
+                self._cancel_idle_timer()
+                self._running = False
+                self._ready = False
+                self._closing = False
+                if orb not in {"idle", "error"}:
+                    self._orb_state = "error" if err else "idle"
+                return
             if (
                 orb == "listening"
                 and prev_orb in {"speaking", "thinking"}

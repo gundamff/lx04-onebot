@@ -223,7 +223,7 @@ public class KioskKeepAliveService extends Service {
 
                     @Override
                     public void stopNativeDuplex(int epoch) {
-                        WakeSpeechHelper.stopRealtimeMicUplink(epoch);
+                        WakeSpeechHelper.stopRealtimeNativeDuplex(epoch);
                     }
                 }
         );
@@ -712,6 +712,7 @@ public class KioskKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         mainFocused = false;
+        WakeSpeechHelper.stopRealtimeNativeDuplex(0);
         WakeSpeechHelper.stopRealtimeMicUplink();
         stopSpeakerHttpServer();
         sendHeartbeatToWatchdog();

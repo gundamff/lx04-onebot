@@ -257,7 +257,9 @@ public final class WakeSpeechHelper {
     }
 
     /**
-     * Arm continuous mic + on-device Doubao Seeduplex (no host /api/realtime/mic or speaker pull).
+     * Arm on-device Doubao Seeduplex full-duplex engine (owns AudioFocus, MODE_IN_COMMUNICATION,
+     * VOICE_COMMUNICATION AudioRecord + AEC, and pre-created 24k STREAM_VOICE_CALL AudioTrack).
+     * Does NOT activate legacy runRealtimeMicLoop so there is a single owner of the call route.
      */
     public static boolean armRealtimeNativeDuplex(
             Context context,
@@ -269,7 +271,7 @@ public final class WakeSpeechHelper {
             Log.i(TAG, "realtime_duplex abort missing config");
             return false;
         }
-        if (context != null && !hasRecordAudioPermission(context)) {
+        if (!hasRecordAudioPermission(context)) {
             Log.i(TAG, "realtime_duplex abort RECORD_AUDIO permission missing");
             return false;
         }
@@ -280,38 +282,63 @@ public final class WakeSpeechHelper {
             Log.i(TAG, "realtime_duplex abort invalid config: " + t.getMessage());
             return false;
         }
-        ensureRealtimeMicWorker();
         final Context app = context.getApplicationContext();
-        int armedEp = 0;
+        final int ep = epoch > 0 ? epoch : 1;
         synchronized (WakeSpeechHelper.class) {
-            int ep = epoch > 0 ? epoch : 1;
+            stopRecognizerLocked();
             realtimeDuplexNative = true;
             realtimeMicArmedEpoch = ep;
-            realtimeMicEndpoint = "";
-            realtimeMicActive = true;
+            realtimeMicEndpoint = null;
+            realtimeMicActive = false;
             realtimeCallRouteAllowed = false;
-            armedEp = ep;
             if (app != null) {
                 realtimeMicContext = app;
             }
             WakeSpeechHelper.class.notifyAll();
         }
+        stopLevelMeterOnly();
+        stopRealtimeSpeakerDownlink(0);
         boolean started = DoubaoSeeduplexNativeSession.get().start(
                 app != null ? app : context,
                 cfg,
-                armedEp,
-                overlay
+                ep,
+                overlay,
+                () -> onRealtimeNativeDuplexEnded(ep)
         );
         if (!started) {
             synchronized (WakeSpeechHelper.class) {
-                realtimeDuplexNative = false;
-                realtimeMicActive = false;
-                realtimeMicEndpoint = null;
+                if (!DoubaoSeeduplexNativeSession.get().isActive()) {
+                    realtimeDuplexNative = false;
+                }
             }
             return false;
         }
-        Log.i(TAG, "realtime_duplex accept epoch=" + armedEp);
+        Log.i(TAG, "realtime_duplex accept epoch=" + ep);
         return true;
+    }
+
+    public static void stopRealtimeNativeDuplex(int epoch) {
+        int ep;
+        synchronized (WakeSpeechHelper.class) {
+            ep = epoch > 0 ? epoch : realtimeMicArmedEpoch;
+            if (epoch <= 0 || ep == realtimeMicArmedEpoch) {
+                realtimeDuplexNative = false;
+            }
+            if (ep > realtimeMicStoppedEpoch) {
+                realtimeMicStoppedEpoch = ep;
+            }
+            WakeSpeechHelper.class.notifyAll();
+        }
+        DoubaoSeeduplexNativeSession.get().stop(epoch);
+    }
+
+    private static void onRealtimeNativeDuplexEnded(int epoch) {
+        synchronized (WakeSpeechHelper.class) {
+            if (realtimeDuplexNative && (epoch <= 0 || epoch == realtimeMicArmedEpoch)) {
+                realtimeDuplexNative = false;
+            }
+            WakeSpeechHelper.class.notifyAll();
+        }
     }
 
     public static boolean armRealtimeMicUplink(Context context, String serviceUrl, int epoch) {
@@ -408,12 +435,6 @@ public final class WakeSpeechHelper {
             realtimeCallRouteAllowed = allowed;
             Log.i(TAG, "realtime_mic call_route allowed=" + allowed + " epoch="
                     + (epoch > 0 ? epoch : realtimeMicArmedEpoch));
-            if (realtimeDuplexNative) {
-                DoubaoSeeduplexNativeSession.get().setInputMuted(!allowed);
-                if (!allowed) {
-                    DoubaoSeeduplexNativeSession.get().interruptResponse();
-                }
-            }
             WakeSpeechHelper.class.notifyAll();
         }
     }
@@ -868,21 +889,11 @@ public final class WakeSpeechHelper {
                     pcmBytes = resamplePcm16Mono(pcmBytes, captureRate, SAMPLE_RATE);
                 }
                 int framePeak = 0;
-                for (int i = 0; i < n; i++) {
-                    int abs = frame[i] >= 0 ? frame[i] : -frame[i];
+                int limit = pcmBytes.length - (pcmBytes.length % 2);
+                for (int i = 0; i < limit; i += 2) {
+                    int sample = (short) ((pcmBytes[i] & 0xFF) | ((pcmBytes[i + 1] & 0xFF) << 8));
+                    int abs = sample >= 0 ? sample : -sample;
                     if (abs > framePeak) framePeak = abs;
-                }
-                if (framePeak >= 40 && framePeak < 1200) {
-                    double gain = Math.min(24.0, 9000.0 / (double) framePeak);
-                    for (int i = 0; i < n; i++) {
-                        int v = (int) Math.round(frame[i] * gain);
-                        if (v > 32767) v = 32767;
-                        if (v < -32768) v = -32768;
-                        pcmBytes[i * 2] = (byte) (v & 0xFF);
-                        pcmBytes[i * 2 + 1] = (byte) ((v >> 8) & 0xFF);
-                        int abs = v >= 0 ? v : -v;
-                        if (abs > framePeak) framePeak = abs;
-                    }
                 }
                 if (framePeak > peakSeenMax) peakSeenMax = framePeak;
                 peakLogCounter++;
@@ -1096,6 +1107,8 @@ public final class WakeSpeechHelper {
     }
 
     public static void stopRealtimeMicUplink(int epoch) {
+        final boolean stopNative;
+        final int nativeStopEpoch;
         synchronized (WakeSpeechHelper.class) {
             int ep = epoch > 0 ? epoch : realtimeMicArmedEpoch;
             // Exact match when caller passes an epoch: a delayed STOP from a previous
@@ -1111,7 +1124,8 @@ public final class WakeSpeechHelper {
                 return;
             }
             boolean wasActive = realtimeMicActive || realtimeMicEndpoint != null || realtimeDuplexNative;
-            boolean wasNative = realtimeDuplexNative;
+            stopNative = realtimeDuplexNative || DoubaoSeeduplexNativeSession.get().isActive();
+            nativeStopEpoch = epoch > 0 ? epoch : 0;
             realtimeMicActive = false;
             realtimeMicEndpoint = null;
             realtimeDuplexNative = false;
@@ -1123,17 +1137,14 @@ public final class WakeSpeechHelper {
             if (wasActive) {
                 Log.i(TAG, "realtime_mic stop requested epoch=" + ep);
             }
-            if (wasNative) {
-                DoubaoSeeduplexNativeSession.get().stop(ep);
-            }
+        }
+        if (stopNative) {
+            DoubaoSeeduplexNativeSession.get().stop(nativeStopEpoch);
         }
         stopRealtimeSpeakerDownlink(epoch);
     }
 
     private static int postRealtimeMicFrame(byte[] pcmBytes) {
-        if (realtimeDuplexNative) {
-            return DoubaoSeeduplexNativeSession.get().appendPcm(pcmBytes) ? 200 : 503;
-        }
         final String postEndpoint = realtimeMicEndpoint;
         if (postEndpoint == null || postEndpoint.isEmpty()) {
             return 400;

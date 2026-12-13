@@ -273,3 +273,18 @@ mode = "stub"
 upstream_base_url = "http://<DAILY_MGMT_HOST>:<PORT>"
 api_token_env = "LX04_DAILY_MGMT_TOKEN"
 route_prefixes = ["日程", "待办", "记一下"]
+
+[reply_router]
+# 可选回复节奏判断层（Jev 决策模型，默认关闭；仅当 enabled = true 且配好密钥时启用）
+# 未开启或未配置密钥时完全走现有流程，不发任何外网请求。
+# 输出仅限结构化标签：fast_reply / filler_then_deep / silent_think；失败或超时自动静默降级。
+enabled = false
+provider = "jev"
+endpoint_url = "https://api.typesafe.ai/v1/systemone"
+model = "jev-latest"
+timeout_ms = 300
+min_confidence = 0.65
+# 密钥读取顺序：环境变量 api_key_env (默认 JEV_API_KEY) -> 仓库外密钥文件 (可用 key_file_env 覆盖) -> config/secrets.local.json
+api_key_env = "JEV_API_KEY"
+key_file_env = "LX04_JEV_ENV_FILE"
+key_file_path = "~/.lx04-secrets/jev.env"

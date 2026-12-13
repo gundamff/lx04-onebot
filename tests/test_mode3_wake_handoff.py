@@ -734,7 +734,10 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         assert device_wake_bridge.is_realtime_session_active() is False
         assert pb_gotos[-1] == "home"
         assert any(device_wake_bridge.ACTION_STOP_REALTIME_MIC in c for c in adb_cmds)
-        assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
+        # Mode 3 realtime keeps micolauncher PLAY_AUDIO=ignore across standby to prevent
+        # native XiaoAi audio from overlapping the next call (only official alarm / bridge exit /
+        # switching back to Path B restores PLAY_AUDIO allow).
+        assert not any("PLAY_AUDIO allow" in c for c in adb_cmds)
         assert not any("RECORD_AUDIO ignore" in c for c in adb_cmds)
         assert not any("RECORD_AUDIO allow" in c for c in adb_cmds)
         assert not any("stop mivpm" in c for c in adb_cmds)
@@ -790,7 +793,7 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
         assert len(standby_calls) == 2
         assert device_wake_bridge.is_realtime_session_active() is False
         assert pb_gotos[-1] == "home"
-        assert any("PLAY_AUDIO allow" in c for c in adb_cmds)
+        assert not any("PLAY_AUDIO allow" in c for c in adb_cmds)
     finally:
         _reset_bridge()
         server.shutdown()
