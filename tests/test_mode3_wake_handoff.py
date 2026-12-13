@@ -710,8 +710,9 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
     orig_hangup = device_wake_bridge.hangup_to_standby
 
     def _spy_hangup(**kwargs: Any) -> bool:
+        res = orig_hangup(**kwargs)
         standby_calls.append(dict(kwargs))
-        return orig_hangup(**kwargs)
+        return res
 
     monkeypatch.setattr(device_wake_bridge, "hangup_to_standby", _spy_hangup)
 
@@ -789,7 +790,7 @@ def test_realtime_session_stop_and_idle_timeout_invoke_standby_cleanup_and_allow
             )
             with urllib.request.urlopen(mic_req, timeout=3) as mic_resp:
                 assert mic_resp.status == 200
-            _wait_until(lambda: len(standby_calls) == 2, timeout=3.0)
+        _wait_until(lambda: len(standby_calls) == 2, timeout=3.0)
         assert len(standby_calls) == 2
         assert device_wake_bridge.is_realtime_session_active() is False
         assert pb_gotos[-1] == "home"
@@ -1047,3 +1048,84 @@ def test_android_kiosk_mode3_stop_tts_and_realtime_mic_contract() -> None:
     assert "/v1/realtime-mic/start" in contract_src
     assert "ROUTE_REALTIME_MIC_START" in http_src
     assert "mic_epoch" in http_src
+
+
+def test_realtime_arb_won_suppresses_competing_playback_synchronously_before_show_orb_and_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In realtime handoff_will_start, arb_won immediately sends PLAY_AUDIO ignore + media_session pause synchronously."""
+    _reset_bridge()
+    adb_cmds: list[str] = []
+    cmds_before_show_orb: list[str] = []
+    mute_guard = _StubMuteGuard()
+
+    with device_wake_bridge._lock:
+        device_wake_bridge._runtime_conversation_mode = device_wake_bridge.REALTIME_CONVERSATION_MODE
+        device_wake_bridge._runtime_realtime_handoff = True
+
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-ARB")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: mute_guard)
+    monkeypatch.setattr(device_wake_bridge, "REALTIME_NATIVE_RESUPPRESS_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(device_wake_bridge, "_device_reachable_service_origin", lambda *_: "")
+
+    def _spy_show_orb(**_kwargs: Any) -> dict[str, Any]:
+        cmds_before_show_orb.extend(adb_cmds)
+        return {
+            "conversation_mode": device_wake_bridge.REALTIME_CONVERSATION_MODE,
+            "realtime_handoff_after_xiaoai_wake": True,
+        }
+
+    monkeypatch.setattr(device_wake_bridge, "show_orb", _spy_show_orb)
+    monkeypatch.setattr(device_wake_bridge, "start_realtime_handoff_session", lambda **_: {"running": True})
+
+    try:
+        accepted = device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base="http://127.0.0.1:8875",
+            use_adb=True,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert accepted is True
+        assert any("cmd media_session dispatch pause" in cmd for cmd in cmds_before_show_orb)
+        assert any("com.xiaomi.micolauncher PLAY_AUDIO ignore" in cmd for cmd in cmds_before_show_orb)
+        assert not any("ACTION_AUDIO_MUTE" in cmd for cmd in adb_cmds)
+        assert not any("KEYCODE_BACK" in cmd for cmd in adb_cmds)
+        assert not any("stop mivpm" in cmd for cmd in adb_cmds)
+        assert not any(ev.startswith("acquire_fast") for ev in mute_guard.events)
+    finally:
+        _reset_bridge()
+
+
+def test_realtime_arb_won_skips_suppress_when_official_alarm_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When an official alarm is active, realtime arb_won must not pause media_session or ignore micolauncher."""
+    _reset_bridge()
+    adb_cmds: list[str] = []
+    mute_guard = _StubMuteGuard()
+
+    with device_wake_bridge._lock:
+        device_wake_bridge._runtime_conversation_mode = device_wake_bridge.REALTIME_CONVERSATION_MODE
+        device_wake_bridge._runtime_realtime_handoff = True
+        device_wake_bridge._official_alarm_until = time.time() + 30.0
+
+    monkeypatch.setattr(device_wake_bridge, "SERIAL", "TEST-LX04-ALARM")
+    monkeypatch.setattr(device_wake_bridge, "adb", lambda *args: adb_cmds.append(" ".join(args)) or _cp())
+    monkeypatch.setattr(device_wake_bridge, "get_mute_guard", lambda: mute_guard)
+    monkeypatch.setattr(device_wake_bridge, "_device_reachable_service_origin", lambda *_: "")
+    monkeypatch.setattr(device_wake_bridge, "show_orb", lambda **_: {})
+    monkeypatch.setattr(device_wake_bridge, "start_realtime_handoff_session", lambda **_: {"running": True})
+
+    try:
+        accepted = device_wake_bridge.on_arbitration_won(
+            asr_mode=device_wake_bridge.ASR_MODE_OFFICIAL_INTERCEPT,
+            api_base="http://127.0.0.1:8875",
+            use_adb=True,
+            ui_mode=device_wake_bridge.UI_MODE_PHONEBOX_PAGE,
+        )
+        assert accepted is True
+        assert not any("cmd media_session dispatch pause" in cmd for cmd in adb_cmds)
+        assert not any("com.xiaomi.micolauncher PLAY_AUDIO ignore" in cmd for cmd in adb_cmds)
+    finally:
+        _reset_bridge()

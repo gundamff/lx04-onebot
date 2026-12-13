@@ -170,6 +170,12 @@ REALTIME_MIN_SETTLE_MS_AIVS_BLOCKED = int(os.environ.get("LX04_REALTIME_SETTLE_M
 REALTIME_MIN_SETTLE_MS_DEFAULT = int(os.environ.get("LX04_REALTIME_SETTLE_MS_SAFE", "1600"))
 REALTIME_DUPLEX_IDLE_TIMEOUT_MS = int(os.environ.get("LX04_REALTIME_DUPLEX_IDLE_MS", "45000"))
 REALTIME_DUPLEX_MAX_DURATION_MS = int(os.environ.get("LX04_REALTIME_DUPLEX_MAX_MS", "900000"))
+REALTIME_NATIVE_RESUPPRESS_DELAY_SECONDS = float(
+    os.environ.get("LX04_REALTIME_NATIVE_RESUPPRESS_DELAY_SEC", "1.5")
+)
+REALTIME_NATIVE_PLAYER_COOLDOWN_SECONDS = float(
+    os.environ.get("LX04_REALTIME_NATIVE_PLAYER_COOLDOWN_SEC", "2.0")
+)
 
 
 def normalize_asr_mode(raw: str | None) -> str:
@@ -233,6 +239,30 @@ NATIVE_SPEAK_RE = re.compile(
     re.I,
 )
 SCROLL_TEXT_RE = re.compile(r"ScrollTextActivity", re.I)
+# Native Xiaomi offline/local playback lines (PromptSoundPlayer / TtsPcmPlayer / micolauncher MediaPlayer)
+# that bypass SpeechSynthesizer.Speak and aivs=127.0.0.1 in realtime mode.
+# Explicitly denies USAGE_ALARM / STREAM_ALARM / official alarm UI and our own APK logs.
+NATIVE_PLAYER_DENY_RE = re.compile(
+    r"(?:"
+    r"USAGE_ALARM|STREAM_ALARM"
+    r"|AlarmBoom|AlarmRing|TimerBoom|ReminderBoom|CountDownBoom"
+    r"|Lx04WakeSpeech|lx04onebot|DoubaoSeeduplex|Lx04Duplex"
+    r"|com\.xiaomi\.micolauncher/[^\s}]*(?:Alarm|Timer|Reminder|Alert)[^\s}]*Activity"
+    r")",
+    re.I,
+)
+NATIVE_PLAYER_RE = re.compile(
+    r"(?:"
+    r"\bPromptSoundPlayer\b"
+    r"|\bTtsPcmPlayer\b"
+    r"|(?:com\.xiaomi\.micolauncher|com\.miui\.player|\bMICO\.(?:audio|player|tts|speech|media)\b).*?\bMediaPlayer\b"
+    r"|\bMediaPlayer(?:Native|Service)?\b.*?(?:"
+    r"PromptSound|TtsPcm|com\.xiaomi\.micolauncher|com\.miui\.player|\bMICO\."
+    r"|(?:duration|dur|len|length|played)\s*[=:]\s*(?:[2-9]\d{3}|\d{5,}|[2-9](?:\.\d+)?s|\d{2,}(?:\.\d+)?s)"
+    r")"
+    r")",
+    re.I,
+)
 # Official Xiaomi MicoLauncher alarm / reminder / timer firing patterns.
 # Deliberately excludes generic Android AlarmManager ticks, Alerts.SetAlert/DeleteAlert,
 # non-ringing MICO.alarm storeAlerts/refreshToken traffic, and our own STREAM_ALARM TTS lines.
@@ -266,6 +296,16 @@ def is_official_alarm_line(line: str) -> bool:
     if not line or OFFICIAL_ALARM_DENY_RE.search(line):
         return False
     return bool(OFFICIAL_ALARM_RE.search(line))
+
+
+def is_realtime_native_player_line(line: str) -> bool:
+    """True for native Xiaomi PromptSoundPlayer / TtsPcmPlayer / MediaPlayer playback lines in realtime.
+
+    Deliberately excludes official alarms (USAGE_ALARM / AlarmBoom / etc.) and our own APK audio logs.
+    """
+    if not line or is_official_alarm_line(line) or NATIVE_PLAYER_DENY_RE.search(line):
+        return False
+    return bool(NATIVE_PLAYER_RE.search(line))
 
 # Official MICO logcat patterns (Goldloli-verified on LX04 2.42.118; probe on SP5.5 via probe_sp55_official_asr.py)
 _MICO_SPEECH_FINAL_RE = re.compile(r"MSG_ASR_FINAL_RESULT\s*[:=]\s*(?P<payload>.+)$")
@@ -313,6 +353,7 @@ _last_turn_reply_started_epoch: int = -1
 _last_turn_reply_text: str = ""
 _last_asr_source: str = ""
 _last_scroll_suppress_at: float = 0.0
+_last_native_player_suppress_at: float = 0.0
 _active_asr_mode: str | None = None
 _active_ui_mode: str | None = None
 _active_wake_ack_mode: str | None = None
@@ -369,6 +410,7 @@ _official_record_audio_suppressed: bool = False
 # After wake-ack master_mute, ALARM downlink stays silent until first mic PCM.
 _realtime_downlink_unmuted: bool = False
 _realtime_call_route_timer: threading.Timer | None = None
+_realtime_native_resuppress_timer: threading.Timer | None = None
 _realtime_native_duplex_active: bool = False
 _realtime_native_duplex_epoch: int = 0
 _device_aivs_ip_cached: str | None = None
@@ -694,6 +736,7 @@ def stop_active_turn_on_bridge(
     _cancel_no_asr_timer()
     _cancel_post_tts_unmute_timer()
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
     filler_stopped = _cancel_early_filler(reason=reason)
     with _lock:
         was_speaking = bool(_device_speech_active)
@@ -1009,6 +1052,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _device_mic_forward_ready, _realtime_mic_epoch, _realtime_downlink_unmuted
     global _realtime_native_duplex_active, _realtime_native_duplex_epoch
     global _device_aivs_ip_cached, _device_aivs_ip_managed_prev, _arb_won_in_flight
+    global _last_native_player_suppress_at
     _device_mic_forward_ready = False
     _realtime_mic_epoch = 0
     _realtime_downlink_unmuted = False
@@ -1017,7 +1061,9 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     _device_aivs_ip_cached = None
     _device_aivs_ip_managed_prev = None
     _arb_won_in_flight = False
+    _last_native_player_suppress_at = 0.0
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
     if _mivpm_paused_for_realtime:
@@ -1340,6 +1386,7 @@ def _on_official_alarm_detected(line: str, *, use_adb: bool = True, api_base: st
     _cancel_wake_ack_mute_timer()
     _cancel_post_tts_unmute_timer()
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
 
     # Stop active realtime duplex BEFORE restoring PLAY_AUDIO=allow so alarm audio never collides
     # with MODE_IN_COMMUNICATION + 24k STREAM_VOICE_CALL AudioTrack.
@@ -1864,14 +1911,15 @@ def _dismiss_official_speech_ui(*, ui_mode: str | None = None) -> None:
 
 
 def _suppress_competing_playback() -> None:
-    """Best-effort pause/ignore other players during active dialogue / before our TTS (Path B)."""
-    _suppress_phonebox_audio()
+    """Best-effort pause/ignore other players during active dialogue / before our TTS (no master_mute)."""
     if is_official_alarm_active():
+        _suppress_phonebox_audio()
         log("official alarm active -> skip micolauncher PLAY_AUDIO ignore in _suppress_competing_playback")
         return
     try:
         adb(
             "shell",
+            f"cmd appops set {PHONEBOX_PKG} PLAY_AUDIO ignore; "
             f"cmd appops set {MICO_LAUNCHER_PKG} PLAY_AUDIO ignore; "
             "cmd media_session dispatch pause",
         )
@@ -2087,7 +2135,12 @@ def _atexit_resume_mivpm() -> None:
             pass
 
 
-def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_adb: bool = True) -> None:
+def _release_official_capture_for_realtime(
+    *,
+    ui_mode: str | None = None,
+    use_adb: bool = True,
+    epoch: int | None = None,
+) -> None:
     """Keep Xiaomi capture. Only cover the official card and its playback.
 
     Takeover keeps MiVpm, nearby arbitration, and micolauncher RECORD_AUDIO.
@@ -2102,6 +2155,12 @@ def _release_official_capture_for_realtime(*, ui_mode: str | None = None, use_ad
     if is_official_alarm_active():
         log("official alarm active -> skip realtime playback suppress")
         return
+    if epoch is not None:
+        with _lock:
+            if epoch != _wake_epoch or not (
+                _realtime_session_active or (_realtime_handoff_pending_epoch == epoch and _in_call)
+            ):
+                return
     _dismiss_official_speech_ui(ui_mode=ui_mode)
     _suppress_competing_playback()
 
@@ -2215,6 +2274,59 @@ def _cancel_realtime_call_route_timer() -> None:
         if _realtime_call_route_timer is not None:
             _realtime_call_route_timer.cancel()
             _realtime_call_route_timer = None
+
+
+def _cancel_realtime_native_resuppress_timer() -> None:
+    global _realtime_native_resuppress_timer
+    with _lock:
+        timer = _realtime_native_resuppress_timer
+        _realtime_native_resuppress_timer = None
+    if timer is not None:
+        timer.cancel()
+
+
+def _schedule_realtime_native_resuppress(
+    delay_seconds: float | None = None,
+    *,
+    epoch: int,
+    use_adb: bool = True,
+    reason: str = "realtime_resuppress",
+) -> None:
+    """Schedule a one-shot delayed PLAY_AUDIO ignore + media_session pause to catch late-starting native playback."""
+    global _realtime_native_resuppress_timer
+    if not use_adb:
+        return
+    delay = (
+        REALTIME_NATIVE_RESUPPRESS_DELAY_SECONDS
+        if delay_seconds is None
+        else float(delay_seconds)
+    )
+    if delay <= 0:
+        return
+
+    def _fire() -> None:
+        global _realtime_native_resuppress_timer
+        with _lock:
+            if epoch != _wake_epoch:
+                return
+            if not (_realtime_session_active or (_realtime_handoff_pending_epoch == epoch and _in_call)):
+                return
+            _realtime_native_resuppress_timer = None
+        if is_official_alarm_active():
+            return
+        try:
+            log(f"realtime delayed native playback re-suppress epoch={epoch} ({reason})")
+            _suppress_competing_playback()
+        except Exception as exc:
+            log(f"realtime delayed native playback re-suppress failed epoch={epoch}: {exc}")
+
+    with _lock:
+        if _realtime_native_resuppress_timer is not None:
+            _realtime_native_resuppress_timer.cancel()
+        timer = threading.Timer(delay, _fire)
+        timer.daemon = True
+        _realtime_native_resuppress_timer = timer
+        timer.start()
 
 
 def post_device_realtime_call_route_allowed(
@@ -2705,6 +2817,7 @@ def _finish_realtime_handoff_to_standby(
     if stop_ev is not None:
         stop_ev.set()
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
     if was_native_duplex:
         stop_device_realtime_native_duplex(
             epoch=owned_mic_epoch, use_adb=use_adb, reason=f"finish_{reason}"
@@ -3076,6 +3189,7 @@ def _start_realtime_handoff_session_impl(
     asr_mode: str | None = None,
     start_monitor: bool = True,
     poll_interval_seconds: float | None = None,
+    prefetched_bootstrap: tuple[threading.Event, list[dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any] | None:
     """Start host RealtimeHostSession after XiaoAi wake and hand off speaker + orb.
 
@@ -3109,23 +3223,25 @@ def _start_realtime_handoff_session_impl(
     with _lock:
         mic_factory_set = callable(_realtime_mic_uplink_factory)
 
-    # Suppress native playback immediately via appops (never master_mute).
+    # Suppress native playback immediately via appops + media_session pause (never master_mute).
     if use_adb and not is_official_alarm_active():
         try:
-            _ignore_mico_play_audio("realtime_handoff_start")
-            _suppress_phonebox_audio()
+            _suppress_competing_playback()
             _ensure_mute_guard_unmuted("realtime_handoff_start", settle_seconds=0)
             with _lock:
                 _realtime_downlink_unmuted = True
         except Exception as exc:
             log(f"realtime handoff pre-suppress failed: {exc}")
 
-    # Existing listening state. Not a new orb kind.
-    set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
-    try:
-        _try_phonebox_push_orb("listening", "正在听", "")
-    except Exception as exc:
-        log(f"realtime listening orb push failed: {exc}")
+    # Launch official speech UI release + pause BEFORE duplex bootstrap & arm so it runs in parallel
+    # instead of waiting until after host session/start dispatch.
+    if use_adb:
+        threading.Thread(
+            target=_release_official_capture_for_realtime,
+            kwargs={"ui_mode": ui_mode, "use_adb": use_adb, "epoch": int(epoch)},
+            name=f"lx04-rt-release-{epoch}",
+            daemon=True,
+        ).start()
 
     if use_adb:
         try:
@@ -3136,17 +3252,22 @@ def _start_realtime_handoff_session_impl(
 
     duplex_bootstrap: dict[str, Any] | None = None
     if use_adb and origin and not mic_factory_set:
-        try:
-            duplex_bootstrap = api_json(
-                "/api/realtime/device/duplex-bootstrap",
-                {"service_origin": origin},
-                api_base=api_base,
-                timeout=8.0,
-            )
-        except Exception as exc:
-            log(f"realtime duplex bootstrap unavailable (epoch={epoch}): {exc}")
+        if prefetched_bootstrap is not None:
+            pf_done, pf_holder = prefetched_bootstrap
+            if pf_done.wait(timeout=8.0) and pf_holder:
+                duplex_bootstrap = pf_holder[0]
+        else:
+            try:
+                duplex_bootstrap = api_json(
+                    "/api/realtime/device/duplex-bootstrap",
+                    {"service_origin": origin},
+                    api_base=api_base,
+                    timeout=8.0,
+                )
+            except Exception as exc:
+                log(f"realtime duplex bootstrap unavailable (epoch={epoch}): {exc}")
 
-    # Arm on-device Doubao duplex immediately before/in parallel with host session/start.
+    # Arm on-device Doubao duplex immediately before host session/start and orb UI push.
     # DoubaoSeeduplexNativeSession owns AudioFocus + WS session.created + settle + setMode(3)
     # atomically (no laggy bridge-side call_route timers).
     native_duplex_armed = False
@@ -3208,14 +3329,12 @@ def _start_realtime_handoff_session_impl(
             )
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
-    # Dismiss official card once in parallel (non-blocking).
-    if use_adb:
-        threading.Thread(
-            target=_release_official_capture_for_realtime,
-            kwargs={"ui_mode": ui_mode, "use_adb": use_adb},
-            name=f"lx04-rt-release-{epoch}",
-            daemon=True,
-        ).start()
+    # Push listening orb while host session/start runs in parallel (never blocks duplex arm).
+    set_orb("listening", "正在听", api_base=api_base, keep_orb=True)
+    try:
+        _try_phonebox_push_orb("listening", "正在听", "")
+    except Exception as exc:
+        log(f"realtime listening orb push failed: {exc}")
 
     if not session_done.wait(timeout=25.0):
         session_error = TimeoutError("realtime session/start timed out after 25s")
@@ -3232,6 +3351,7 @@ def _start_realtime_handoff_session_impl(
         err_msg = str(exc) or repr(exc)
         log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
         _cancel_realtime_call_route_timer()
+        _cancel_realtime_native_resuppress_timer()
         if native_duplex_armed:
             stop_device_realtime_native_duplex(
                 epoch=int(epoch), use_adb=use_adb, reason="handoff_session_failed"
@@ -3520,6 +3640,7 @@ def hangup_to_standby(
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
     if was_native_duplex or was_realtime:
@@ -3675,11 +3796,13 @@ def on_arbitration_won(
         if use_adb and not is_official_alarm_active():
             try:
                 _ignore_mico_play_audio("realtime_secondary_wake")
-                _suppress_phonebox_audio()
+                _suppress_competing_playback()
             except Exception:
                 pass
         return False
 
+    global _last_native_player_suppress_at
+    _last_native_player_suppress_at = 0.0
     _cancel_hangup_timer()
     cancelled_cooldown = _cancel_post_tts_unmute_timer()
     _cancel_wake_ack_mute_timer()
@@ -3688,6 +3811,7 @@ def on_arbitration_won(
     _cancel_reassert_timer()
     _cancel_early_filler(reason="arb_won")
     _cancel_realtime_call_route_timer()
+    _cancel_realtime_native_resuppress_timer()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
 
@@ -3704,14 +3828,51 @@ def on_arbitration_won(
     handoff_will_start = is_realtime_handoff_enabled(
         api_base=api_base, allow_http_probe=cached_mode_missing
     )
+    prefetched_bootstrap: tuple[threading.Event, list[dict[str, Any] | None]] | None = None
     if handoff_will_start:
         _mark_realtime_handoff_pending(epoch)
+        # Prefetch host duplex-bootstrap in parallel with sync suppress + show_orb so arm_duplex
+        # does not wait on a serial host round-trip after show_orb.
+        if use_adb:
+            with _lock:
+                mic_factory_set_now = callable(_realtime_mic_uplink_factory)
+            prefetch_origin = _device_reachable_service_origin(api_base) if not mic_factory_set_now else ""
+            if prefetch_origin:
+                pf_done = threading.Event()
+                pf_holder: list[dict[str, Any] | None] = []
+                prefetched_bootstrap = (pf_done, pf_holder)
+
+                def _prefetch_duplex_bootstrap() -> None:
+                    try:
+                        res_bs = api_json(
+                            "/api/realtime/device/duplex-bootstrap",
+                            {"service_origin": prefetch_origin},
+                            api_base=api_base,
+                            timeout=8.0,
+                        )
+                        pf_holder.append(res_bs if isinstance(res_bs, dict) else None)
+                    except Exception as exc:
+                        log(f"realtime duplex bootstrap prefetch unavailable (epoch={epoch}): {exc}")
+                        pf_holder.append(None)
+                    finally:
+                        pf_done.set()
+
+                threading.Thread(
+                    target=_prefetch_duplex_bootstrap,
+                    name=f"lx04-rt-bootstrap-{epoch}",
+                    daemon=True,
+                ).start()
 
     if handoff_will_start:
-        # Realtime mode: keep micolauncher PLAY_AUDIO=ignore and never engage Path B master_mute.
+        # Realtime mode: immediately ignore PLAY_AUDIO + pause competing media sessions
+        # synchronously before show_orb/bootstrap (never engage Path B master_mute).
         if use_adb and not is_official_alarm_active():
-            _ignore_mico_play_audio("realtime_arb_won")
-            _suppress_phonebox_audio()
+            _suppress_competing_playback()
+            _schedule_realtime_native_resuppress(
+                epoch=epoch,
+                use_adb=use_adb,
+                reason="realtime_arb_won",
+            )
             try:
                 guard = get_mute_guard()
                 if cancelled_cooldown or getattr(guard, "_active", False):
@@ -3757,9 +3918,11 @@ def on_arbitration_won(
             use_adb=use_adb,
             ui_mode=eff_ui,
             asr_mode=eff_mode,
+            prefetched_bootstrap=prefetched_bootstrap,
         )
     else:
         _clear_realtime_handoff_pending(epoch=epoch)
+        _cancel_realtime_native_resuppress_timer()
         # Not a realtime handoff: any MiVpm freeze left from a prior session ends now.
         if _mivpm_paused_for_realtime and use_adb:
             try:
@@ -4961,7 +5124,7 @@ def process_logcat_line(
     dispatch_async: bool = True,
 ) -> str | None:
     """Process a single logcat line safely (never raises unhandled exceptions to crash the loop)."""
-    global _last_scroll_suppress_at, _arb_won_in_flight
+    global _last_scroll_suppress_at, _last_native_player_suppress_at, _arb_won_in_flight
     try:
         if is_official_alarm_line(line):
             _on_official_alarm_detected(line, use_adb=use_adb, api_base=api_base)
@@ -4997,20 +5160,41 @@ def process_logcat_line(
             else:
                 on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
-        if (asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or is_realtime_session_active()) and (
-            NATIVE_SPEAK_RE.search(line) or SCROLL_TEXT_RE.search(line)
+        rt_active_or_pending = is_realtime_session_active() or is_realtime_handoff_pending()
+        is_native_speak = bool(NATIVE_SPEAK_RE.search(line))
+        is_scroll = bool(SCROLL_TEXT_RE.search(line))
+        is_rt_native_player = rt_active_or_pending and is_realtime_native_player_line(line)
+        if (asr_mode == ASR_MODE_OFFICIAL_INTERCEPT or rt_active_or_pending) and (
+            is_native_speak or is_scroll or is_rt_native_player
         ):
             if is_official_alarm_active():
-                log("official alarm active -> skip native Speak/ScrollText suppression")
+                log("official alarm active -> skip native Speak/ScrollText/Player suppression")
             else:
                 now_sc = time.time()
                 with _lock:
                     in_wake_window = _in_call or ((now_sc - _last_won < 60.0) and (_last_hangup_at < _last_won))
                 if in_wake_window:
-                    if now_sc - _last_scroll_suppress_at >= 3.0:
-                        _last_scroll_suppress_at = now_sc
-                        is_scroll = bool(SCROLL_TEXT_RE.search(line))
-                        kind = "ScrollText" if is_scroll else "Speak"
+                    if is_rt_native_player and not (is_native_speak or is_scroll):
+                        cooldown_ok = (now_sc - _last_native_player_suppress_at) >= REALTIME_NATIVE_PLAYER_COOLDOWN_SECONDS
+                        if cooldown_ok:
+                            _last_native_player_suppress_at = now_sc
+                    else:
+                        cooldown_ok = (now_sc - _last_scroll_suppress_at) >= 3.0
+                        if cooldown_ok:
+                            _last_scroll_suppress_at = now_sc
+                    if cooldown_ok:
+                        if is_scroll:
+                            kind = "ScrollText"
+                        elif is_native_speak:
+                            kind = "Speak"
+                        else:
+                            lower_line = line.lower()
+                            if "promptsound" in lower_line:
+                                kind = "PromptSound"
+                            elif "ttspcm" in lower_line:
+                                kind = "TtsPcm"
+                            else:
+                                kind = "MediaPlayer"
                         with _lock:
                             our_tts_playing = _device_speech_active or _filler_speech_active
                             asr_seen = _asr_received_epoch == _wake_epoch
@@ -5030,26 +5214,26 @@ def process_logcat_line(
                                     _dismiss_official_speech_ui(ui_mode=ui_mode)
                         elif (
                             not is_scroll
+                            and not is_rt_native_player
                             and not asr_seen
-                            and not is_realtime_session_active()
-                            and not is_realtime_handoff_pending()
+                            and not rt_active_or_pending
                             and get_wake_ack_mode() == WAKE_ACK_MODE_ALLOW_SHORT
                             and since_won < WAKE_ACK_GRACE_SECONDS
                         ):
                             log(f"native {kind} within wake-ack grace ({since_won:.2f}s) -> letting short '我在' finish")
                         else:
                             _cancel_wake_ack_mute_timer()
-                            if is_realtime_session_active() or is_realtime_handoff_pending():
-                                # Never tear down / park MODE_IN_COMMUNICATION mid-call: keep native
-                                # playback suppressed via appops and surface PhoneBox on-demand for ScrollText.
+                            if rt_active_or_pending:
+                                # Never tear down / park MODE_IN_COMMUNICATION mid-call or master_mute:
+                                # keep native playback suppressed via appops + media_session pause,
+                                # and surface PhoneBox on-demand for ScrollText.
                                 log(
-                                    f"native {kind} during realtime -> appops suppress only (keep call route stable)"
+                                    f"native {kind} during realtime -> appops+media_session suppress only (keep call route stable)"
                                 )
                                 if use_adb:
                                     def _suppress_rt_native() -> None:
                                         _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
                                         _suppress_competing_playback()
-                                        _suppress_phonebox_audio()
                                         if is_scroll:
                                             _dismiss_official_speech_ui(ui_mode=ui_mode)
 
@@ -5102,11 +5286,11 @@ def process_logcat_line(
         asr_ev = extract_asr_event(line)
         if asr_ev:
             src_tag, text = asr_ev
-            if is_realtime_session_active():
+            if is_realtime_session_active() or is_realtime_handoff_pending():
                 _cancel_wake_ack_mute_timer()
                 if use_adb and not is_official_alarm_active():
                     _ignore_mico_play_audio(f"realtime_asr_suppress:{src_tag}")
-                    _suppress_phonebox_audio()
+                    _suppress_competing_playback()
                 # Official final is XiaoAI's recognizer, not the realtime user turn.
                 # Continuous 16 kHz PCM is what the model hears. Never inject this
                 # text, and never fall back to injection if the mic is still opening.

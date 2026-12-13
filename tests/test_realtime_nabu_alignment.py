@@ -147,9 +147,11 @@ def test_secondary_wake_ignored_while_realtime_session_active(
     bridge.reset_realtime_handoff_state(clear_cached_mode=True)
     bridge.clear_official_alarm_state()
     ignores: list[str] = []
+    competing: list[str] = []
     show_orb_calls: list[int] = []
 
     monkeypatch.setattr(bridge, "_ignore_mico_play_audio", lambda reason="": ignores.append(reason) or True)
+    monkeypatch.setattr(bridge, "_suppress_competing_playback", lambda: competing.append("pause"))
     monkeypatch.setattr(bridge, "_suppress_phonebox_audio", lambda: None)
     monkeypatch.setattr(bridge, "show_orb", lambda **kw: show_orb_calls.append(1) or {})
 
@@ -170,6 +172,7 @@ def test_secondary_wake_ignored_while_realtime_session_active(
     assert bridge.is_realtime_session_active() is True
     assert bridge._wake_epoch == 42
     assert "realtime_secondary_wake" in ignores
+    assert competing == ["pause"]
 
     bridge.reset_realtime_handoff_state(clear_cached_mode=True)
 

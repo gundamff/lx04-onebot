@@ -148,3 +148,50 @@ def test_phonebox_static_listening_banner_contract() -> None:
     assert "pb-listening-banner" in orb
     assert "listening_capture_active" in pet
     assert "pet-listen-banner" in pet
+
+
+def test_stop_active_turn_cancels_resuppress_timer_and_stops_native_duplex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    import device_wake_bridge as bridge
+
+    bridge.reset_realtime_handoff_state(clear_cached_mode=True)
+    events: list[str] = []
+    monkeypatch.setattr(
+        bridge,
+        "stop_device_realtime_native_duplex",
+        lambda *, epoch=0, use_adb=True, reason="": events.append(f"stop_duplex:{epoch}:{reason}") or True,
+    )
+    monkeypatch.setattr(bridge, "_stop_realtime_mic_uplink", lambda **_: events.append("stop_mic"))
+    monkeypatch.setattr(bridge, "_stop_tts_via_service", lambda: None)
+    monkeypatch.setattr(bridge, "_release_mute_guard", lambda *a, **k: True)
+    monkeypatch.setattr(bridge, "_device_local_restore", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "_allow_mico_play_audio", lambda *a, **k: True)
+    monkeypatch.setattr(bridge, "api_json", lambda path, *a, **k: events.append(f"api:{path}") or {"ok": True})
+    monkeypatch.setattr(bridge, "hangup_to_standby", lambda **_: events.append("hangup") or True)
+    monkeypatch.setattr(bridge, "_suppress_competing_playback", lambda: events.append("unexpected_resuppress"))
+
+    with bridge._lock:
+        bridge._in_call = True
+        bridge._wake_epoch = 60
+        bridge._realtime_session_active = True
+        bridge._realtime_session_epoch = 60
+        bridge._realtime_native_duplex_active = True
+        bridge._realtime_native_duplex_epoch = 60
+
+    bridge._schedule_realtime_native_resuppress(0.2, epoch=60, use_adb=True, reason="test")
+    res = bridge.stop_active_turn_on_bridge(reason="stop_btn", use_adb=True, api_base="http://127.0.0.1:8875")
+    assert res["ok"] is True
+    assert res["was_realtime"] is True
+    assert bridge._realtime_native_resuppress_timer is None
+    assert "stop_duplex:60:stop_btn" in events
+    assert "hangup" in events
+    import time
+
+    time.sleep(0.25)
+    assert "unexpected_resuppress" not in events
+    bridge.reset_realtime_handoff_state(clear_cached_mode=True)
