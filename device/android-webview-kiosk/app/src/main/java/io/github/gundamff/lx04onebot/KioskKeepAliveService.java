@@ -124,6 +124,7 @@ public class KioskKeepAliveService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        DuplexTimelineLogger.init(this);
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         conversationOverlay = new ConversationOverlayHelper(this);
         conversationOverlay.setForegroundCallback(
@@ -537,6 +538,24 @@ public class KioskKeepAliveService extends Service {
         // stays on that thread. Official recognizer release is the bridge's job
         // before this intent, and the capture loop retries until the mic opens.
         Log.i(WakeSpeechHelper.TAG, "keepalive onStartCommand action=" + action + " startId=" + startId);
+        if (action != null && (ACTION_START_REALTIME_MIC.equals(action)
+                || ACTION_STOP_REALTIME_MIC.equals(action)
+                || ACTION_STOP_TTS.equals(action)
+                || ACTION_AUDIO_MUTE.equals(action)
+                || ACTION_AUDIO_RESTORE.equals(action)
+                || ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)
+                || ACTION_HIDE_CONVERSATION_OVERLAY.equals(action)
+                || ACTION_RETURN_TO_ORB.equals(action))) {
+            int cmdEpoch = intent != null ? intent.getIntExtra("mic_epoch", 0) : 0;
+            String shortAct = action.substring(action.lastIndexOf('.') + 1);
+            DuplexTimelineLogger.log(
+                    this,
+                    cmdEpoch,
+                    DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                    "keepalive_cmd",
+                    "action=" + DuplexTimelineLogger.sanitizeToken(shortAct) + " startId=" + startId
+            );
+        }
         if (ACTION_START_REALTIME_MIC.equals(action) || ACTION_STOP_REALTIME_MIC.equals(action)) {
             dispatchRealtimeMicCommand(intent, action);
             sendHeartbeatToWatchdog();
@@ -712,6 +731,13 @@ public class KioskKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         mainFocused = false;
+        DuplexTimelineLogger.log(
+                this,
+                0,
+                DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                "keepalive_destroy",
+                "duplexActive=" + DoubaoSeeduplexNativeSession.get().isActive()
+        );
         WakeSpeechHelper.stopRealtimeNativeDuplex(0);
         WakeSpeechHelper.stopRealtimeMicUplink();
         stopSpeakerHttpServer();

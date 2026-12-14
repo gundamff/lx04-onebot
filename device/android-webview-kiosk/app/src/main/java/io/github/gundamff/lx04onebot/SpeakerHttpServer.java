@@ -342,27 +342,37 @@ final class SpeakerHttpServer {
             }
         }
         if (SpeakerApiContract.ROUTE_REALTIME_DUPLEX_STOP.equals(path)) {
+            logger.info("SpeakerHttpServer duplex stop req epoch=" + epoch);
             try {
                 micControl.stopNativeDuplex(epoch);
             } catch (Throwable t) {
+                logger.warn("SpeakerHttpServer duplex stop failed epoch=" + epoch
+                        + " err=" + t.getClass().getSimpleName());
                 return new ProactiveSpeakCoordinator.ApiResponse(
                         500, errorBody("duplex_stop_failed", t.getMessage() != null ? t.getMessage() : "stop failed")
                 );
             }
+            logger.info("SpeakerHttpServer duplex stop ok epoch=" + epoch);
             Map<String, Object> ok = new LinkedHashMap<>();
             ok.put("ok", true);
             ok.put("armed", false);
             ok.put("mic_epoch", epoch);
             return new ProactiveSpeakCoordinator.ApiResponse(200, ok);
         }
+        Object rawPrompt = body.get("system_prompt");
+        int promptLen = rawPrompt instanceof String ? ((String) rawPrompt).trim().length() : 0;
+        logger.info("SpeakerHttpServer duplex start req epoch=" + epoch + " promptLen=" + promptLen);
         boolean started;
         try {
             started = micControl.startNativeDuplex(body, epoch);
         } catch (Throwable t) {
+            logger.warn("SpeakerHttpServer duplex start failed epoch=" + epoch
+                    + " err=" + t.getClass().getSimpleName());
             return new ProactiveSpeakCoordinator.ApiResponse(
                     500, errorBody("duplex_start_failed", t.getMessage() != null ? t.getMessage() : "start failed")
             );
         }
+        logger.info("SpeakerHttpServer duplex start done epoch=" + epoch + " started=" + started);
         Map<String, Object> okStart = new LinkedHashMap<>();
         okStart.put("ok", started);
         okStart.put("armed", started);

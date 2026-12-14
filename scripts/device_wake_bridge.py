@@ -234,6 +234,8 @@ _NATIVE_TTS_WAKEUP_ACK_RE = re.compile(
     re.I,
 )
 WAKE_SPEECH_LINE = re.compile(r"Lx04WakeSpeech\s*:\s*(?P<msg>.+)$")
+DUPLEX_TL_LINE = re.compile(r"Lx04DoubaoNative\s*:\s*(?P<msg>DUPLEX_TL\b.+)$")
+_LOGCAT_TS_RE = re.compile(r"^(?P<ts>\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})\b")
 NATIVE_SPEAK_RE = re.compile(
     r"(?:MICO\.cap.*?SpeechSynthesizer\.Speak|\"namespace\"\s*:\s*\"SpeechSynthesizer\".*?\"name\"\s*:\s*\"Speak\")",
     re.I,
@@ -416,6 +418,123 @@ _realtime_native_duplex_epoch: int = 0
 _device_aivs_ip_cached: str | None = None
 _device_aivs_ip_managed_prev: str | None = None
 _arb_won_in_flight: bool = False
+_realtime_tl_first_pcm_logged: bool = False
+_realtime_tl_first_speech_seen_logged: bool = False
+_realtime_tl_first_user_text_logged: bool = False
+_realtime_tl_first_downlink_logged: bool = False
+_realtime_tl_last_orb_state: str = ""
+_realtime_tl_last_running: bool | None = None
+_realtime_tl_last_ready: bool | None = None
+_realtime_tl_last_recording: bool | None = None
+_realtime_tl_last_playing: bool | None = None
+_realtime_tl_last_speech_seen: bool | None = None
+_realtime_tl_last_mic_frames: int = -1
+_realtime_tl_last_mic_bytes: int = -1
+_realtime_tl_last_audio_bytes: int = -1
+_realtime_tl_last_audio_chunks: int = -1
+_realtime_tl_last_user_text_len: int = -1
+_realtime_tl_last_assistant_text_len: int = -1
+_realtime_tl_last_error: str = ""
+_realtime_tl_last_summary_mono: float = 0.0
+_REALTIME_TL_SUMMARY_INTERVAL_SECONDS = 2.0
+_REALTIME_TL_LOG_PATH = Path(__file__).resolve().parent.parent / "_runtime-logs" / "bridge-realtime-timeline.log"
+_REALTIME_TL_LOG_MAX_BYTES = 4 * 1024 * 1024
+_realtime_tl_file_lock = threading.Lock()
+_REALTIME_TL_FORBIDDEN_KEYS = frozenset(
+    {
+        "api_key",
+        "access_key",
+        "token",
+        "secret",
+        "password",
+        "system_prompt",
+        "prompt",
+        "instructions",
+        "jev_key",
+        "authorization",
+    }
+)
+_REALTIME_TL_FORBIDDEN_SUBSTRINGS = (
+    "api_key",
+    "apikey",
+    "access_key",
+    "accesskey",
+    "token",
+    "authorization",
+    "secret",
+    "password",
+    "bearer",
+)
+
+
+def _reset_realtime_tl_state_locked() -> None:
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
+    global _realtime_tl_last_running, _realtime_tl_last_ready
+    global _realtime_tl_last_recording, _realtime_tl_last_playing
+    global _realtime_tl_last_speech_seen
+    global _realtime_tl_last_mic_frames, _realtime_tl_last_mic_bytes
+    global _realtime_tl_last_audio_bytes, _realtime_tl_last_audio_chunks
+    global _realtime_tl_last_user_text_len, _realtime_tl_last_assistant_text_len
+    global _realtime_tl_last_error, _realtime_tl_last_summary_mono
+    _realtime_tl_first_pcm_logged = False
+    _realtime_tl_first_speech_seen_logged = False
+    _realtime_tl_first_user_text_logged = False
+    _realtime_tl_first_downlink_logged = False
+    _realtime_tl_last_orb_state = ""
+    _realtime_tl_last_running = None
+    _realtime_tl_last_ready = None
+    _realtime_tl_last_recording = None
+    _realtime_tl_last_playing = None
+    _realtime_tl_last_speech_seen = None
+    _realtime_tl_last_mic_frames = -1
+    _realtime_tl_last_mic_bytes = -1
+    _realtime_tl_last_audio_bytes = -1
+    _realtime_tl_last_audio_chunks = -1
+    _realtime_tl_last_user_text_len = -1
+    _realtime_tl_last_assistant_text_len = -1
+    _realtime_tl_last_error = ""
+    _realtime_tl_last_summary_mono = 0.0
+
+
+def _is_realtime_tl_forbidden_key(key: str) -> bool:
+    lk = key.strip().lower()
+    if lk in _REALTIME_TL_FORBIDDEN_KEYS:
+        return True
+    return any(sub in lk for sub in _REALTIME_TL_FORBIDDEN_SUBSTRINGS)
+
+
+def _resolve_realtime_tl_log_path() -> Path | None:
+    explicit = os.environ.get("LX04_REALTIME_TL_LOG", "").strip()
+    if explicit:
+        if explicit.lower() in {"0", "off", "none", "false"}:
+            return None
+        return Path(explicit)
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return None
+    return _REALTIME_TL_LOG_PATH
+
+
+def _append_realtime_tl_file(line: str) -> None:
+    target = _resolve_realtime_tl_log_path()
+    if target is None or not line:
+        return
+    try:
+        with _realtime_tl_file_lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and target.stat().st_size >= _REALTIME_TL_LOG_MAX_BYTES:
+                rotated = target.with_name(target.name + ".1")
+                try:
+                    if rotated.exists():
+                        rotated.unlink()
+                    target.replace(rotated)
+                except OSError:
+                    pass
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except OSError:
+        pass
 
 _ACTIVE_SPEECH_MARKERS = (
     "start() session=",
@@ -459,7 +578,57 @@ _AUDIO_URL_PRESENT_RE = re.compile(r"\baudio=\S+")
 
 
 def log(msg: str) -> None:
-    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+    now = datetime.now()
+    print(f"[{now:%H:%M:%S}.{now.microsecond // 1000:03d}] {msg}", flush=True)
+
+
+def _extract_logcat_ts(line: str) -> str:
+    m = _LOGCAT_TS_RE.search(line or "")
+    if not m:
+        return ""
+    return re.sub(r"\s+", "T", m.group("ts").strip())
+
+
+def extract_duplex_timeline_log(line: str) -> str | None:
+    m = DUPLEX_TL_LINE.search(line or "")
+    if not m:
+        return None
+    return m.group("msg").strip()
+
+
+def log_realtime_tl(
+    event: str,
+    *,
+    epoch: int | None = None,
+    sid: int | str | None = None,
+    **fields: Any,
+) -> None:
+    """Emit a single-line millisecond-aligned bridge diagnostic event (never logs secrets)."""
+    now = datetime.now()
+    wall = f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}"
+    mono_ms = int(time.monotonic() * 1000)
+    ep = 0 if epoch is None else int(epoch)
+    parts = [
+        "realtime_tl",
+        f"epoch={ep}",
+    ]
+    if sid is not None and str(sid) != "":
+        parts.append(f"sid={sid}")
+    parts.append(f"event={event}")
+    parts.append(f"monoMs={mono_ms}")
+    parts.append(f"wall={wall}")
+    for key, val in fields.items():
+        if val is None:
+            continue
+        if _is_realtime_tl_forbidden_key(key):
+            continue
+        sval = str(val).replace("\r", " ").replace("\n", " ").strip()
+        if sval.lower().startswith("bearer ") or sval.lower().startswith("authorization:"):
+            continue
+        parts.append(f"{key}={sval}")
+    line = f"[{now:%H:%M:%S}.{now.microsecond // 1000:03d}] {' '.join(parts)}"
+    print(line, flush=True)
+    _append_realtime_tl_file(line)
 
 
 def adb(*args: str) -> subprocess.CompletedProcess[str]:
@@ -520,14 +689,34 @@ def set_phonebox_client(client: PhoneBoxClient | None) -> None:
 
 def _try_phonebox_goto(page: str, *, countdown: int = 0) -> bool:
     """Switch PhoneBox page via official public POST /api/goto/<page>?countdown=0."""
+    t0 = time.monotonic()
     try:
         _ensure_phonebox_instant_switch()
         get_phonebox_client().goto_page(page, countdown=countdown)
         _set_phonebox_current_page(page)
+        cost_ms = int(max(0.0, (time.monotonic() - t0) * 1000.0))
         log(f"phonebox goto ok page={page} countdown={countdown}")
+        log_realtime_tl(
+            "phonebox_goto",
+            epoch=_wake_epoch,
+            page=page,
+            countdown=countdown,
+            ok=True,
+            costMs=cost_ms,
+        )
         return True
     except Exception as exc:
+        cost_ms = int(max(0.0, (time.monotonic() - t0) * 1000.0))
         log(f"phonebox goto unavailable (page={page}): {exc}")
+        log_realtime_tl(
+            "phonebox_goto",
+            epoch=_wake_epoch,
+            page=page,
+            countdown=countdown,
+            ok=False,
+            costMs=cost_ms,
+            errClass=type(exc).__name__,
+        )
         return False
 
 
@@ -731,6 +920,9 @@ def stop_active_turn_on_bridge(
     global _in_call, _device_speech_active, _filler_speech_active, _turn_complete, _query_in_flight_text
     global _realtime_session_active, _realtime_session_epoch, _realtime_handoff_pending_epoch
     global _realtime_session_seen_non_idle
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
     _cancel_hangup_timer()
     _cancel_wake_ack_mute_timer()
     _cancel_no_asr_timer()
@@ -752,6 +944,7 @@ def stop_active_turn_on_bridge(
         _realtime_session_epoch = -1
         _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
+        _reset_realtime_tl_state_locked()
     if was_realtime:
         _stop_realtime_session_monitor()
         stop_device_realtime_native_duplex(epoch=duplex_epoch, use_adb=use_adb, reason=reason)
@@ -783,6 +976,14 @@ def stop_active_turn_on_bridge(
     log(
         f"bridge turn stopped ({reason}, filler_stopped={filler_stopped}, "
         f"was_speaking={was_speaking}, was_in_call={was_in_call}, was_realtime={was_realtime})"
+    )
+    log_realtime_tl(
+        "stop_turn",
+        epoch=duplex_epoch,
+        reason=reason,
+        wasRealtime=was_realtime,
+        wasSpeaking=was_speaking,
+        wasInCall=was_in_call,
     )
     if was_realtime:
         log(f"user_stop realtime handoff ({reason}) -> hangup_to_standby")
@@ -1053,6 +1254,10 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _realtime_native_duplex_active, _realtime_native_duplex_epoch
     global _device_aivs_ip_cached, _device_aivs_ip_managed_prev, _arb_won_in_flight
     global _last_native_player_suppress_at
+    global _realtime_first_pcm_at
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
     _device_mic_forward_ready = False
     _realtime_mic_epoch = 0
     _realtime_downlink_unmuted = False
@@ -1062,6 +1267,8 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     _device_aivs_ip_managed_prev = None
     _arb_won_in_flight = False
     _last_native_player_suppress_at = 0.0
+    _realtime_first_pcm_at = 0.0
+    _reset_realtime_tl_state_locked()
     _cancel_realtime_call_route_timer()
     _cancel_realtime_native_resuppress_timer()
     _stop_realtime_session_monitor()
@@ -2443,17 +2650,36 @@ def arm_device_realtime_native_duplex(
     if not use_adb:
         return False
     if not isinstance(duplex_body, dict) or not duplex_body:
+        log_realtime_tl(
+            "duplex_arm_failed",
+            epoch=epoch,
+            reason="empty_body",
+            promptLen=0,
+            settleMs=0,
+            costMs=0,
+        )
         return False
     try:
         port = _ensure_device_mic_http_forward()
     except Exception as exc:
         log(f"realtime duplex http forward failed: {exc}")
+        log_realtime_tl(
+            "duplex_arm_failed",
+            epoch=epoch,
+            reason="http_forward_failed",
+            errClass=type(exc).__name__,
+            promptLen=len(str(duplex_body.get("system_prompt") or "")),
+            settleMs=0,
+            costMs=0,
+        )
         return False
     payload = dict(duplex_body)
     payload["mic_epoch"] = int(epoch)
     payload.setdefault("min_settle_ms", _compute_realtime_min_settle_ms(use_adb=use_adb))
     payload.setdefault("idle_timeout_ms", int(REALTIME_DUPLEX_IDLE_TIMEOUT_MS))
     payload.setdefault("max_duration_ms", int(REALTIME_DUPLEX_MAX_DURATION_MS))
+    prompt_len = len(str(payload.get("system_prompt") or ""))
+    settle_ms = payload.get("min_settle_ms")
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/realtime-duplex/start",
@@ -2461,20 +2687,49 @@ def arm_device_realtime_native_duplex(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    arm_started = time.monotonic()
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=2.5) as resp:
-            ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+            status_code = int(getattr(resp, "status", 0) or 0)
+            ok = 200 <= status_code < 300
+            arm_ms = int(max(0.0, (time.monotonic() - arm_started) * 1000.0))
             if ok:
                 with _lock:
                     _realtime_native_duplex_active = True
                     _realtime_native_duplex_epoch = int(epoch)
+                log_realtime_tl(
+                    "duplex_arm_ok",
+                    epoch=epoch,
+                    costMs=arm_ms,
+                    settleMs=settle_ms,
+                    promptLen=prompt_len,
+                    hasSystemPrompt=prompt_len > 0,
+                )
+            else:
+                log_realtime_tl(
+                    "duplex_arm_failed",
+                    epoch=epoch,
+                    status=status_code,
+                    costMs=arm_ms,
+                    settleMs=settle_ms,
+                    promptLen=prompt_len,
+                )
             log(
                 f"realtime duplex arm via speaker http ok={ok} epoch={epoch} "
-                f"settle_ms={payload.get('min_settle_ms')}"
+                f"settle_ms={settle_ms}"
             )
             return ok
     except Exception as exc:
+        arm_ms = int(max(0.0, (time.monotonic() - arm_started) * 1000.0))
+        log_realtime_tl(
+            "duplex_arm_failed",
+            epoch=epoch,
+            costMs=arm_ms,
+            settleMs=settle_ms,
+            promptLen=prompt_len,
+            errClass=type(exc).__name__,
+        )
         log(f"realtime duplex arm via speaker http failed epoch={epoch}: {exc}")
         return False
 
@@ -2491,16 +2746,40 @@ def stop_device_realtime_native_duplex(
             log(
                 f"realtime duplex stop skipped ({reason}); armed_epoch={armed_ep} not {epoch}"
             )
+            log_realtime_tl(
+                "duplex_stop",
+                epoch=epoch,
+                armedEpoch=armed_ep,
+                skipped=True,
+                ok=False,
+                reason=reason or "epoch_mismatch",
+            )
             return False
         target_ep = int(epoch) if epoch > 0 else int(armed_ep)
         _realtime_native_duplex_active = False
         if epoch <= 0 or target_ep == armed_ep:
             _realtime_native_duplex_epoch = 0
     if not use_adb:
+        log_realtime_tl(
+            "duplex_stop",
+            epoch=target_ep,
+            skipped=True,
+            ok=True,
+            reason=reason or "no_adb",
+        )
         return True
     if not was_active and epoch > 0:
+        log_realtime_tl(
+            "duplex_stop",
+            epoch=target_ep,
+            skipped=True,
+            ok=True,
+            reason=reason or "not_active",
+        )
         return True
     http_ok = False
+    stop_started = time.monotonic()
+    err_cls = ""
     try:
         port = _ensure_device_mic_http_forward()
         body = json.dumps({"mic_epoch": int(target_ep)}).encode("utf-8")
@@ -2517,9 +2796,20 @@ def stop_device_realtime_native_duplex(
             f"realtime duplex stop via speaker http ok={http_ok} epoch={target_ep} ({reason})"
         )
     except Exception as exc:
+        err_cls = type(exc).__name__
         log(
             f"realtime duplex stop via speaker http failed epoch={target_ep} ({reason}): {exc}"
         )
+    stop_ms = int(max(0.0, (time.monotonic() - stop_started) * 1000.0))
+    log_realtime_tl(
+        "duplex_stop",
+        epoch=target_ep,
+        ok=http_ok,
+        costMs=stop_ms,
+        fallbackService=not http_ok,
+        errClass=err_cls or None,
+        reason=reason or "unspecified",
+    )
     if not http_ok:
         _stop_realtime_mic_via_service(epoch=int(target_ep))
     return http_ok
@@ -2790,6 +3080,9 @@ def _finish_realtime_handoff_to_standby(
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_seen_non_idle, _realtime_monitor_stop
     global _realtime_downlink_unmuted
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
     with _lock:
         inactive = not _realtime_session_active
     if inactive:
@@ -2812,6 +3105,7 @@ def _finish_realtime_handoff_to_standby(
         _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
         _realtime_downlink_unmuted = False
+        _reset_realtime_tl_state_locked()
         stop_ev = _realtime_monitor_stop
         _realtime_monitor_stop = None
     if stop_ev is not None:
@@ -2838,6 +3132,13 @@ def _finish_realtime_handoff_to_standby(
         _restore_official_record_audio(reason)
         _stop_tts_via_service()
     log(f"realtime session ended ({reason}) -> hangup_to_standby")
+    log_realtime_tl(
+        "stop_turn",
+        epoch=owned_mic_epoch or (epoch or 0),
+        reason=reason,
+        source="handoff_finish",
+        wasNativeDuplex=was_native_duplex,
+    )
     hangup_to_standby(
         use_adb=use_adb,
         api_base=api_base,
@@ -2872,8 +3173,15 @@ def poll_realtime_session_status(
         now = time.monotonic()
         if not _realtime_poll_error_since:
             _realtime_poll_error_since = now
+        log_realtime_tl(
+            "poll_error",
+            epoch=epoch,
+            errClass=type(exc).__name__,
+            errorForMs=int(max(0.0, (now - _realtime_poll_error_since) * 1000.0)),
+        )
         if now - _realtime_poll_error_since >= REALTIME_POLL_ERROR_ABORT_SECONDS:
             log("realtime host unreachable too long -> end session + resume MiVpm")
+            log_realtime_tl("poll_exit", epoch=epoch, reason="host_unreachable")
             _realtime_poll_error_since = 0.0
             _finish_realtime_handoff_to_standby(
                 reason="host_unreachable",
@@ -2893,10 +3201,221 @@ def poll_realtime_session_status(
     orb_state = str(st.get("orb_state") or "idle").strip().lower()
     mic_frames = int(st.get("mic_frames_sent") or 0)
     mic_bytes = int(st.get("mic_bytes_sent") or 0)
+    audio_bytes = int(st.get("audio_bytes_played") or 0)
+    audio_chunks = int(st.get("audio_chunks_played") or 0)
 
     # First continuous PCM frame => safe to unmute ALARM downlink (master_mute silences it).
     global _realtime_downlink_unmuted
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
+    global _realtime_tl_last_running, _realtime_tl_last_ready
+    global _realtime_tl_last_recording, _realtime_tl_last_playing
+    global _realtime_tl_last_speech_seen
+    global _realtime_tl_last_mic_frames, _realtime_tl_last_mic_bytes
+    global _realtime_tl_last_audio_bytes, _realtime_tl_last_audio_chunks
+    global _realtime_tl_last_user_text_len, _realtime_tl_last_assistant_text_len
+    global _realtime_tl_last_error, _realtime_tl_last_summary_mono
     speech_seen = bool(st.get("user_speech_seen"))
+    user_text_len = len(str(st.get("user_text") or "").strip())
+    assistant_text_len = len(str(st.get("assistant_text") or "").strip())
+    turns_completed = int(st.get("turns_completed") or 0)
+    last_err = str(st.get("last_error") or "").strip()
+    now_tl = time.monotonic()
+    since_session_ms = (
+        int(max(0.0, (now_tl - started_at) * 1000.0)) if started_at > 0.0 else 0
+    )
+    with _lock:
+        prev_orb_tl = _realtime_tl_last_orb_state
+        prev_running_tl = _realtime_tl_last_running
+        prev_ready_tl = _realtime_tl_last_ready
+        prev_recording_tl = _realtime_tl_last_recording
+        prev_playing_tl = _realtime_tl_last_playing
+        prev_speech_tl = _realtime_tl_last_speech_seen
+        prev_mic_frames_tl = _realtime_tl_last_mic_frames
+        prev_mic_bytes_tl = _realtime_tl_last_mic_bytes
+        prev_audio_bytes_tl = _realtime_tl_last_audio_bytes
+        prev_audio_chunks_tl = _realtime_tl_last_audio_chunks
+        prev_user_len_tl = _realtime_tl_last_user_text_len
+        prev_asst_len_tl = _realtime_tl_last_assistant_text_len
+        prev_err_tl = _realtime_tl_last_error
+        prev_summary_mono = _realtime_tl_last_summary_mono
+
+        recording_flag = (
+            bool(st.get("recording"))
+            if "recording" in st
+            else bool(
+                running
+                and (
+                    (prev_mic_frames_tl >= 0 and mic_frames > prev_mic_frames_tl)
+                    or (ready and mic_frames > 0)
+                )
+            )
+        )
+        playing_flag = (
+            bool(st.get("playing"))
+            if "playing" in st
+            else bool(
+                st.get("playback_active")
+                or orb_state == "speaking"
+                or (prev_audio_bytes_tl >= 0 and audio_bytes > prev_audio_bytes_tl)
+            )
+        )
+
+        _realtime_tl_last_orb_state = orb_state
+        _realtime_tl_last_running = running
+        _realtime_tl_last_ready = ready
+        _realtime_tl_last_recording = recording_flag
+        _realtime_tl_last_playing = playing_flag
+        _realtime_tl_last_speech_seen = speech_seen
+        _realtime_tl_last_mic_frames = mic_frames
+        _realtime_tl_last_mic_bytes = mic_bytes
+        _realtime_tl_last_audio_bytes = audio_bytes
+        _realtime_tl_last_audio_chunks = audio_chunks
+        _realtime_tl_last_user_text_len = user_text_len
+        _realtime_tl_last_assistant_text_len = assistant_text_len
+        _realtime_tl_last_error = last_err
+
+        emit_first_pcm = (mic_frames > 0 or mic_bytes > 0) and not _realtime_tl_first_pcm_logged
+        if emit_first_pcm:
+            _realtime_tl_first_pcm_logged = True
+        emit_first_speech = speech_seen and not _realtime_tl_first_speech_seen_logged
+        if emit_first_speech:
+            _realtime_tl_first_speech_seen_logged = True
+        emit_first_user_text = user_text_len > 0 and not _realtime_tl_first_user_text_logged
+        if emit_first_user_text:
+            _realtime_tl_first_user_text_logged = True
+        emit_first_audio = (
+            (audio_bytes > 0 or (orb_state == "speaking" and prev_orb_tl != "speaking"))
+            and not _realtime_tl_first_downlink_logged
+        )
+        if emit_first_audio:
+            _realtime_tl_first_downlink_logged = True
+
+        changed_flags: list[str] = []
+        if running != prev_running_tl:
+            changed_flags.append("running")
+        if ready != prev_ready_tl:
+            changed_flags.append("ready")
+        if recording_flag != prev_recording_tl:
+            changed_flags.append("recording")
+        if playing_flag != prev_playing_tl:
+            changed_flags.append("playing")
+        if speech_seen != prev_speech_tl:
+            changed_flags.append("speech_seen")
+        if last_err != prev_err_tl:
+            changed_flags.append("last_error")
+
+        counters_changed = (
+            mic_frames != prev_mic_frames_tl
+            or mic_bytes != prev_mic_bytes_tl
+            or audio_bytes != prev_audio_bytes_tl
+            or audio_chunks != prev_audio_chunks_tl
+            or user_text_len != prev_user_len_tl
+            or assistant_text_len != prev_asst_len_tl
+        )
+        periodic_due = (
+            prev_summary_mono <= 0.0
+            or (now_tl - prev_summary_mono) >= _REALTIME_TL_SUMMARY_INTERVAL_SECONDS
+        )
+        emit_summary = counters_changed or periodic_due
+        if emit_summary:
+            _realtime_tl_last_summary_mono = now_tl
+
+    if emit_first_pcm:
+        log_realtime_tl(
+            "first_pcm_seen",
+            epoch=epoch,
+            micFrames=mic_frames,
+            micBytes=mic_bytes,
+            orb=orb_state,
+            sinceSessionMs=since_session_ms,
+        )
+    if emit_first_speech:
+        log_realtime_tl(
+            "first_speech_seen",
+            epoch=epoch,
+            micFrames=mic_frames,
+            orb=orb_state,
+            sinceSessionMs=since_session_ms,
+        )
+    if emit_first_user_text:
+        log_realtime_tl(
+            "first_user_text",
+            epoch=epoch,
+            userTextLen=user_text_len,
+            orb=orb_state,
+            sinceSessionMs=since_session_ms,
+        )
+    if emit_first_audio:
+        trigger = "audio_bytes_played" if audio_bytes > 0 else "orb_speaking"
+        log_realtime_tl(
+            "first_audio_played",
+            epoch=epoch,
+            trigger=trigger,
+            audioBytes=audio_bytes,
+            audioChunks=audio_chunks,
+            orb=orb_state,
+            prevOrb=prev_orb_tl or "-",
+            sinceSessionMs=since_session_ms,
+        )
+    if orb_state != prev_orb_tl:
+        log_realtime_tl(
+            "orb_state",
+            epoch=epoch,
+            prevOrb=prev_orb_tl or "-",
+            orb=orb_state,
+            running=running,
+            ready=ready,
+            recording=recording_flag,
+            playing=playing_flag,
+            micFrames=mic_frames,
+            micBytes=mic_bytes,
+            audioBytes=audio_bytes,
+            audioChunks=audio_chunks,
+            sinceSessionMs=since_session_ms,
+        )
+    if changed_flags:
+        log_realtime_tl(
+            "poll_flags_changed",
+            epoch=epoch,
+            changed=",".join(changed_flags),
+            running=running,
+            ready=ready,
+            recording=recording_flag,
+            prevRecording=prev_recording_tl if prev_recording_tl is not None else "-",
+            playing=playing_flag,
+            prevPlaying=prev_playing_tl if prev_playing_tl is not None else "-",
+            speechSeen=speech_seen,
+            orb=orb_state,
+            micFrames=mic_frames,
+            micBytes=mic_bytes,
+            audioBytes=audio_bytes,
+            audioChunks=audio_chunks,
+            lastError=last_err or None,
+            sinceSessionMs=since_session_ms,
+        )
+    if emit_summary:
+        log_realtime_tl(
+            "poll_summary",
+            epoch=epoch,
+            reason="delta" if counters_changed else "periodic",
+            orb=orb_state,
+            running=running,
+            ready=ready,
+            recording=recording_flag,
+            playing=playing_flag,
+            micFrames=mic_frames,
+            micBytes=mic_bytes,
+            audioBytes=audio_bytes,
+            audioChunks=audio_chunks,
+            speechSeen=speech_seen,
+            userTextLen=user_text_len,
+            assistantTextLen=assistant_text_len,
+            turns=turns_completed,
+            lastError=last_err or None,
+            sinceSessionMs=since_session_ms,
+        )
     if use_adb and (mic_frames > 0 or mic_bytes > 0 or speech_seen):
         with _lock:
             already = _realtime_downlink_unmuted
@@ -2921,6 +3440,15 @@ def poll_realtime_session_status(
         _ensure_realtime_downlink_unmuted("realtime_downlink")
 
     if not running:
+        log_realtime_tl(
+            "poll_exit",
+            epoch=epoch,
+            reason="session_stopped",
+            orb=orb_state,
+            micFrames=mic_frames,
+            audioBytes=audio_bytes,
+            sinceSessionMs=since_session_ms,
+        )
         _finish_realtime_handoff_to_standby(
             reason="session_stopped",
             epoch=epoch,
@@ -2939,7 +3467,7 @@ def poll_realtime_session_status(
     global _realtime_first_pcm_at
     if _realtime_first_pcm_at <= 0.0 and (mic_frames > 0 or mic_bytes > 0):
         _realtime_first_pcm_at = time.monotonic()
-        log(f"realtime first PCM clock armed (frames={mic_frames} bytes={mic_bytes})")
+        log(f"realtime first PCM clock armed (epoch={epoch} frames={mic_frames} bytes={mic_bytes})")
     ceiling_elapsed = (
         (time.monotonic() - _realtime_first_pcm_at)
         if _realtime_first_pcm_at > 0.0
@@ -2961,6 +3489,15 @@ def poll_realtime_session_status(
             api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
         except Exception:
             pass
+        log_realtime_tl(
+            "poll_exit",
+            epoch=epoch,
+            reason="no_speech_timeout",
+            orb=orb_state,
+            micFrames=mic_frames,
+            audioBytes=audio_bytes,
+            sinceSessionMs=since_session_ms,
+        )
         _finish_realtime_handoff_to_standby(
             reason="no_speech_timeout",
             epoch=epoch,
@@ -3000,6 +3537,15 @@ def poll_realtime_session_status(
                 api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
             except Exception:
                 pass
+            log_realtime_tl(
+                "poll_exit",
+                epoch=epoch,
+                reason="stall_watchdog",
+                orb=orb_state,
+                micFrames=mic_frames,
+                audioBytes=audio_bytes,
+                sinceSessionMs=since_session_ms,
+            )
             _finish_realtime_handoff_to_standby(
                 reason="stall_watchdog",
                 epoch=epoch,
@@ -3026,6 +3572,15 @@ def poll_realtime_session_status(
             api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
         except Exception:
             pass
+        log_realtime_tl(
+            "poll_exit",
+            epoch=epoch,
+            reason="orb_idle",
+            orb=orb_state,
+            micFrames=mic_frames,
+            audioBytes=audio_bytes,
+            sinceSessionMs=since_session_ms,
+        )
         _finish_realtime_handoff_to_standby(
             reason="orb_idle",
             epoch=epoch,
@@ -3041,6 +3596,16 @@ def poll_realtime_session_status(
             api_json("/api/realtime/session/stop", {}, api_base=api_base, timeout=5.0)
         except Exception:
             pass
+        log_realtime_tl(
+            "poll_exit",
+            epoch=epoch,
+            reason="session_error",
+            orb=orb_state,
+            lastError=last_err or None,
+            micFrames=mic_frames,
+            audioBytes=audio_bytes,
+            sinceSessionMs=since_session_ms,
+        )
         _finish_realtime_handoff_to_standby(
             reason="session_error",
             epoch=epoch,
@@ -3073,18 +3638,29 @@ def poll_realtime_session_status(
                     push_sub = "正在听"
                 else:
                     push_sub = ""
+                push_ok = False
                 try:
-                    _try_phonebox_push_orb(
-                        orb_state,
-                        push_sub,
-                        user_txt,
-                        thinking_detail=assistant_txt if orb_state == "thinking" else "",
-                        thinking_stage="waiting_realtime" if orb_state == "thinking" else "",
-                        tts_active=orb_state == "speaking",
-                        keep_orb=orb_state not in {"idle", "error"},
+                    push_ok = bool(
+                        _try_phonebox_push_orb(
+                            orb_state,
+                            push_sub,
+                            user_txt,
+                            thinking_detail=assistant_txt if orb_state == "thinking" else "",
+                            thinking_stage="waiting_realtime" if orb_state == "thinking" else "",
+                            tts_active=orb_state == "speaking",
+                            keep_orb=orb_state not in {"idle", "error"},
+                        )
                     )
                 except Exception:
-                    pass
+                    push_ok = False
+                log_realtime_tl(
+                    "phonebox_push_orb",
+                    epoch=epoch,
+                    orb=orb_state,
+                    userTextLen=len(user_txt),
+                    assistantTextLen=len(assistant_txt),
+                    ok=push_ok,
+                )
 
     return "running"
 
@@ -3159,8 +3735,14 @@ def start_realtime_handoff_session(**kwargs: Any) -> dict[str, Any] | None:
     """
     try:
         res = _start_realtime_handoff_session_impl(**kwargs)
-    except BaseException:
+    except BaseException as exc:
         log("realtime handoff start raised -> stop duplex + resume MiVpm")
+        log_realtime_tl(
+            "handoff_start_failed",
+            epoch=int(kwargs.get("epoch") or 0),
+            stage="wrapper",
+            errClass=type(exc).__name__,
+        )
         try:
             stop_device_realtime_native_duplex(
                 epoch=int(kwargs.get("epoch") or 0),
@@ -3209,6 +3791,9 @@ def _start_realtime_handoff_session_impl(
     global _realtime_mic_epoch, _realtime_downlink_unmuted
     global _realtime_activity_sig, _realtime_activity_at
     global _realtime_phonebox_push_sig, _realtime_poll_tick
+    global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
+    global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
+    global _realtime_tl_last_orb_state
     _mark_realtime_handoff_pending(epoch)
     _cancel_wake_ack_mute_timer()
     _cancel_realtime_call_route_timer()
@@ -3216,12 +3801,20 @@ def _start_realtime_handoff_session_impl(
     _realtime_activity_at = 0.0
     _realtime_phonebox_push_sig = None
     _realtime_poll_tick = 0
+    _reset_realtime_tl_state_locked()
     _stop_realtime_session_monitor()
     _stop_realtime_mic_uplink(use_adb=False)
     _realtime_mic_epoch = int(epoch)
     _realtime_downlink_unmuted = False
     with _lock:
         mic_factory_set = callable(_realtime_mic_uplink_factory)
+    log_realtime_tl(
+        "handoff_start",
+        epoch=epoch,
+        useAdb=use_adb,
+        prefetched=prefetched_bootstrap is not None,
+        micFactory=mic_factory_set,
+    )
 
     # Suppress native playback immediately via appops + media_session pause (never master_mute).
     if use_adb and not is_official_alarm_active():
@@ -3252,6 +3845,8 @@ def _start_realtime_handoff_session_impl(
 
     duplex_bootstrap: dict[str, Any] | None = None
     if use_adb and origin and not mic_factory_set:
+        t_bs = time.monotonic()
+        bs_err_cls = ""
         if prefetched_bootstrap is not None:
             pf_done, pf_holder = prefetched_bootstrap
             if pf_done.wait(timeout=8.0) and pf_holder:
@@ -3265,7 +3860,24 @@ def _start_realtime_handoff_session_impl(
                     timeout=8.0,
                 )
             except Exception as exc:
+                bs_err_cls = type(exc).__name__
                 log(f"realtime duplex bootstrap unavailable (epoch={epoch}): {exc}")
+        bs_ok = isinstance(duplex_bootstrap, dict)
+        bs_prompt_len = (
+            len(str(duplex_bootstrap.get("system_prompt") or "")) if bs_ok else 0
+        )
+        log_realtime_tl(
+            "duplex_bootstrap",
+            epoch=epoch,
+            ok=bs_ok,
+            prefetched=prefetched_bootstrap is not None,
+            waitMs=int(max(0.0, (time.monotonic() - t_bs) * 1000.0)),
+            promptLen=bs_prompt_len,
+            hasSystemPrompt=bs_prompt_len > 0,
+            model=duplex_bootstrap.get("model") if bs_ok else None,
+            voice=duplex_bootstrap.get("voice") if bs_ok else None,
+            errClass=bs_err_cls or None,
+        )
 
     # Arm on-device Doubao duplex immediately before host session/start and orb UI push.
     # DoubaoSeeduplexNativeSession owns AudioFocus + WS session.created + settle + setMode(3)
@@ -3299,6 +3911,7 @@ def _start_realtime_handoff_session_impl(
     session_result: dict[str, Any] | None = None
     session_error: BaseException | None = None
     session_done = threading.Event()
+    t_host_start = time.monotonic()
 
     def _start_host_session_async() -> None:
         nonlocal session_result, session_error
@@ -3350,6 +3963,13 @@ def _start_realtime_handoff_session_impl(
     if exc is not None:
         err_msg = str(exc) or repr(exc)
         log(f"realtime session handoff start failed (epoch={epoch}): {err_msg}")
+        log_realtime_tl(
+            "handoff_start_failed",
+            epoch=epoch,
+            nativeDuplex=native_duplex_armed,
+            hostStartMs=int(max(0.0, (time.monotonic() - t_host_start) * 1000.0)),
+            errClass=type(exc).__name__,
+        )
         _cancel_realtime_call_route_timer()
         _cancel_realtime_native_resuppress_timer()
         if native_duplex_armed:
@@ -3393,6 +4013,17 @@ def _start_realtime_handoff_session_impl(
     log(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "
         f"sink={res.get('playback_sink')} native_duplex={native_duplex_armed} running={res.get('running')})"
+    )
+    log_realtime_tl(
+        "handoff_active",
+        epoch=epoch,
+        provider=res.get("provider"),
+        sink=res.get("playback_sink"),
+        nativeDuplex=native_duplex_armed,
+        running=res.get("running"),
+        ready=res.get("ready"),
+        orb=res.get("orb_state"),
+        hostStartMs=int(max(0.0, (time.monotonic() - t_host_start) * 1000.0)),
     )
     if mic_factory_set and not native_duplex_armed:
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
@@ -3489,6 +4120,7 @@ def show_orb(
     ui_mode: str | None = None,
 ) -> dict[str, Any] | None:
     global _in_call, _last_ops_assert_at
+    t_show = time.monotonic()
     eff_mode = normalize_asr_mode(asr_mode) if asr_mode is not None else get_asr_mode()
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     _cancel_hangup_timer()
@@ -3524,6 +4156,15 @@ def show_orb(
         if force_front and (time.time() - _last_ops_assert_at >= 2.0):
             _last_ops_assert_at = 0.0
         _assert_takeover_ops_async()
+    log_realtime_tl(
+        "page_show_orb",
+        epoch=_wake_epoch,
+        uiMode=eff_ui,
+        targetPage=target_page,
+        usedPhonebox=used_phonebox_page,
+        realtimeHandoff=realtime_handoff,
+        costMs=int(max(0.0, (time.monotonic() - t_show) * 1000.0)),
+    )
     return snap
 
 
@@ -3624,13 +4265,20 @@ def hangup_to_standby(
     global _in_call, _device_speech_active, _turn_complete, _last_hangup_at
     global _last_turn_reply_started_epoch, _last_turn_reply_text
     global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
+    t_hangup = time.monotonic()
     with _lock:
         if not force and _device_speech_active:
             log("hangup skipped: device speech session active")
+            log_realtime_tl(
+                "hangup_skipped",
+                epoch=_wake_epoch,
+                reason="device_speech_active",
+            )
             return False
         was_realtime = _realtime_session_active
         was_native_duplex = _realtime_native_duplex_active
         captured_mic_epoch = _realtime_native_duplex_epoch or _realtime_mic_epoch
+        hangup_epoch = captured_mic_epoch or _wake_epoch
         _realtime_session_active = False
         _realtime_session_epoch = -1
         _realtime_handoff_pending_epoch = -1
@@ -3643,6 +4291,14 @@ def hangup_to_standby(
     _cancel_realtime_native_resuppress_timer()
     _cancel_early_filler(reason="hangup_to_standby")
     _stop_realtime_session_monitor()
+    log_realtime_tl(
+        "hangup_standby",
+        epoch=hangup_epoch,
+        wasRealtime=was_realtime,
+        wasNativeDuplex=was_native_duplex,
+        force=force,
+        useAdb=use_adb,
+    )
     if was_native_duplex or was_realtime:
         stop_device_realtime_native_duplex(
             epoch=captured_mic_epoch, use_adb=use_adb, reason="hangup_to_standby"
@@ -3735,6 +4391,13 @@ def hangup_to_standby(
             _try_phonebox_push_orb_snapshot(snap)
         else:
             _try_phonebox_push_orb("idle", "", "")
+    log_realtime_tl(
+        "hangup_done",
+        epoch=hangup_epoch,
+        phoneboxReturned=phonebox_returned,
+        holdMute=hold_mute,
+        costMs=int(max(0.0, (time.monotonic() - t_hangup) * 1000.0)),
+    )
     return True
 
 
@@ -3758,8 +4421,10 @@ def on_arbitration_won(
         # MODE_IN_COMMUNICATION and re-enter it over a new native wake sound.
         if _realtime_session_active or (_realtime_handoff_pending_epoch >= 0 and _in_call):
             _last_won = now
+            ignored_epoch = _wake_epoch
             log("arbitration WON ignored: realtime session already active/pending (single-flight)")
             secondary_rt = True
+            debounced_ms = -1
         else:
             secondary_rt = False
             rt_configured = (
@@ -3768,7 +4433,15 @@ def on_arbitration_won(
             )
             debounce_sec = REALTIME_WAKE_DEBOUNCE_SECONDS if rt_configured else 1.2
             if now - _last_won <= debounce_sec:
+                debounced_ms = int(max(0.0, (now - _last_won) * 1000.0))
+                ignored_epoch = _wake_epoch
                 _last_won = now
+                log_realtime_tl(
+                    "arbitration_ignored",
+                    epoch=ignored_epoch,
+                    reason="debounce",
+                    deltaMs=debounced_ms,
+                )
                 return False
             _last_won = now
             _last_hangup_at = 0.0
@@ -3793,6 +4466,11 @@ def on_arbitration_won(
             cached_mode_missing = _runtime_conversation_mode is None
 
     if secondary_rt:
+        log_realtime_tl(
+            "arbitration_ignored",
+            epoch=ignored_epoch,
+            reason="realtime_active",
+        )
         if use_adb and not is_official_alarm_active():
             try:
                 _ignore_mico_play_audio("realtime_secondary_wake")
@@ -3821,6 +4499,13 @@ def on_arbitration_won(
     log(
         f"arbitration WON -> orb (epoch={epoch} asr_mode={eff_mode} ui_mode={eff_ui} "
         f"wake_ack={eff_wake_ack})"
+    )
+    log_realtime_tl(
+        "arbitration_won",
+        epoch=epoch,
+        asrMode=eff_mode,
+        uiMode=eff_ui,
+        wakeAck=eff_wake_ack,
     )
 
     # Resolve realtime mode BEFORE applying Path B wake-ack / master_mute policy so cold cache
@@ -3901,6 +4586,7 @@ def on_arbitration_won(
     # Switch orb page FIRST (API ~tens of ms once minDwell=0). Wakeup/keyguard
     # each cost ~1s+ over adb and used to delay goto enough that users saw the
     # PhoneBox countdown banner and tapped 「立即切换」manually.
+    t_show_orb = time.monotonic()
     orb_snap = show_orb(
         use_adb=use_adb,
         api_base=api_base,
@@ -3910,6 +4596,12 @@ def on_arbitration_won(
     )
 
     if is_realtime_handoff_enabled(orb_snapshot=orb_snap, api_base=api_base):
+        log_realtime_tl(
+            "handoff_enter",
+            epoch=epoch,
+            prefetched=prefetched_bootstrap is not None,
+            showOrbMs=int(max(0.0, (time.monotonic() - t_show_orb) * 1000.0)),
+        )
         _cancel_wake_ack_mute_timer()
         _mark_realtime_handoff_pending(epoch)
         start_realtime_handoff_session(
@@ -5131,6 +5823,13 @@ def process_logcat_line(
             return "official_alarm_allowed"
 
         if ARB_WON.search(line):
+            logcat_ts = _extract_logcat_ts(line)
+            log_realtime_tl(
+                "wake_detected",
+                epoch=_wake_epoch,
+                logcatTs=logcat_ts or "-",
+                asyncDispatch=dispatch_async,
+            )
             if dispatch_async:
                 with _lock:
                     busy = (
@@ -5157,6 +5856,14 @@ def process_logcat_line(
                     threading.Thread(target=_run_arb_won, name="lx04-arb-won", daemon=True).start()
                 else:
                     log("arbitration WON skipped async dispatch (in-flight or realtime active)")
+                    log_realtime_tl(
+                        "wake_ignored",
+                        epoch=_wake_epoch,
+                        reason="busy",
+                        arbInFlight=_arb_won_in_flight,
+                        rtActive=_realtime_session_active,
+                        rtPending=_realtime_handoff_pending_epoch >= 0,
+                    )
             else:
                 on_arbitration_won(asr_mode=asr_mode, api_base=api_base, use_adb=use_adb, ui_mode=ui_mode)
 
@@ -5230,6 +5937,11 @@ def process_logcat_line(
                                 log(
                                     f"native {kind} during realtime -> appops+media_session suppress only (keep call route stable)"
                                 )
+                                log_realtime_tl(
+                                    "realtime_native_suppress",
+                                    epoch=_realtime_session_epoch if _realtime_session_epoch > 0 else _wake_epoch,
+                                    kind=kind,
+                                )
                                 if use_adb:
                                     def _suppress_rt_native() -> None:
                                         _ignore_mico_play_audio(f"realtime_native_{kind.lower()}")
@@ -5283,6 +5995,15 @@ def process_logcat_line(
         if ws_msg:
             return handle_wake_speech_event(ws_msg, use_adb=use_adb, api_base=api_base)
 
+        duplex_tl_msg = extract_duplex_timeline_log(line)
+        if duplex_tl_msg:
+            log(f"device duplex_tl: {duplex_tl_msg}")
+            now_dtl = datetime.now()
+            _append_realtime_tl_file(
+                f"[{now_dtl:%H:%M:%S}.{now_dtl.microsecond // 1000:03d}] device_duplex_tl {duplex_tl_msg}"
+            )
+            return "device_duplex_tl"
+
         asr_ev = extract_asr_event(line)
         if asr_ev:
             src_tag, text = asr_ev
@@ -5296,6 +6017,12 @@ def process_logcat_line(
                 # text, and never fall back to injection if the mic is still opening.
                 log(
                     f"official ASR final ignored; continuous mic is the realtime uplink ({src_tag}): {text}"
+                )
+                log_realtime_tl(
+                    "realtime_official_asr_ignored",
+                    epoch=_realtime_session_epoch if _realtime_session_epoch > 0 else _wake_epoch,
+                    src=src_tag,
+                    textLen=len(text or ""),
                 )
                 return "asr_ignored_realtime_active"
             in_wake_window = (time.time() - _last_won < 60.0) or _in_call
@@ -5374,6 +6101,11 @@ def _start_bridge_control_server(*, api_base: str) -> ThreadingHTTPServer | None
                 payload = {}
             reason = str(payload.get("reason") or "user_stop").strip() or "user_stop"
             log(f"bridge control stop-turn reason={reason}")
+            log_realtime_tl(
+                "stop_turn_req",
+                epoch=_realtime_native_duplex_epoch or _realtime_session_epoch or _wake_epoch,
+                reason=reason,
+            )
             try:
                 res = stop_active_turn_on_bridge(
                     reason=reason,

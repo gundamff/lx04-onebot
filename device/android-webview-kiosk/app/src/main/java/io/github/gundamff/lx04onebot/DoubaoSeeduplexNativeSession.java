@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -85,6 +86,13 @@ final class DoubaoSeeduplexNativeSession {
     private static final float MIN_AUDIBLE_DOWNLINK_GAIN = 0.06f;
     private static final float DEFAULT_FALLBACK_DOWNLINK_GAIN = 0.28f;
     private static final long GAIN_REFRESH_INTERVAL_MS = 500L;
+    private static final int UPLINK_STATS_FRAME_INTERVAL = 50;
+    private static final long UPLINK_STATS_TIME_INTERVAL_MS = 500L;
+    private static final int DOWNLINK_RX_PACKET_INTERVAL = 10;
+    private static final long DOWNLINK_RX_TIME_INTERVAL_MS = 500L;
+    private static final int DOWNLINK_PLAY_CHUNK_INTERVAL = 25;
+    private static final long DOWNLINK_PLAY_TIME_INTERVAL_MS = 500L;
+    private static final int MAX_LOG_TEXT_CHARS = 80;
 
     static final class Config {
         final String endpointUrl;
@@ -222,7 +230,47 @@ final class DoubaoSeeduplexNativeSession {
     private volatile String lastError = "";
     private volatile String endReason = "";
 
+    private volatile Context timelineContext;
+    private volatile long sessionStartElapsedMs = 0L;
+    private volatile long wsConnectStartElapsedMs = 0L;
+    private volatile long wsOpenElapsedMs = 0L;
+    private volatile long hardwareActiveElapsedMs = 0L;
+    private final AtomicBoolean firstPcmReadLogged = new AtomicBoolean(false);
+    private final AtomicBoolean firstUplinkLogged = new AtomicBoolean(false);
+    private final AtomicBoolean userSpeechSeenLogged = new AtomicBoolean(false);
+    private final AtomicBoolean firstAsrDeltaLogged = new AtomicBoolean(false);
+    private final AtomicBoolean firstModelTextDeltaLogged = new AtomicBoolean(false);
+    private final AtomicBoolean sessionFirstDownlinkRxLogged = new AtomicBoolean(false);
+    private final AtomicBoolean sessionFirstDownlinkPlayLogged = new AtomicBoolean(false);
+    private final AtomicInteger downlinkResponseSeq = new AtomicInteger(0);
+    private volatile String lastDownlinkRxRespId = null;
+    private final AtomicInteger asrDeltaSeq = new AtomicInteger(0);
+    private final AtomicInteger modelTextDeltaSeq = new AtomicInteger(0);
+    private final AtomicInteger downlinkRxPackets = new AtomicInteger(0);
+    private final AtomicLong downlinkRxBytes = new AtomicLong(0L);
+    private final AtomicInteger respDownlinkRxPackets = new AtomicInteger(0);
+    private final AtomicLong respDownlinkRxBytes = new AtomicLong(0L);
+    private volatile long lastDownlinkRxLogElapsedMs = 0L;
+    private final AtomicInteger bargeInDroppedPackets = new AtomicInteger(0);
+    private final AtomicInteger telemetryFailCount = new AtomicInteger(0);
+
     private DoubaoSeeduplexNativeSession() {
+    }
+
+    long getCurrentSessionId() {
+        return currentSessionId;
+    }
+
+    private void logTl(int epoch, long sessionId, String event, String details) {
+        long startMs = sessionStartElapsedMs;
+        String extra = details == null ? "" : details;
+        if (startMs > 0L) {
+            long sinceStart = Math.max(0L, SystemClock.elapsedRealtime() - startMs);
+            extra = extra.isEmpty()
+                    ? ("sinceStartMs=" + sinceStart)
+                    : ("sinceStartMs=" + sinceStart + " " + extra);
+        }
+        DuplexTimelineLogger.log(timelineContext, epoch, sessionId, event, extra);
     }
 
     boolean isActive() {
@@ -254,21 +302,49 @@ final class DoubaoSeeduplexNativeSession {
         synchronized (lifecycleLock) {
             final boolean busy = active || (sessionThread != null && sessionThread.isAlive());
             if (busy) {
+                long activeSinceStart = sessionStartElapsedMs > 0L
+                        ? Math.max(0L, SystemClock.elapsedRealtime() - sessionStartElapsedMs)
+                        : -1L;
                 if (epoch <= 0 || targetEpoch == armedEpoch) {
                     Log.i(TAG, "duplex single-flight already active epoch=" + armedEpoch);
+                    DuplexTimelineLogger.log(
+                            appCtx,
+                            targetEpoch,
+                            currentSessionId,
+                            "duplex_start_ignored",
+                            "sinceStartMs=" + activeSinceStart
+                                    + " reason=already_active_same_epoch armedEpoch=" + armedEpoch
+                    );
                     return true;
                 }
                 Log.i(TAG, "duplex single-flight ignore start while active epoch="
                         + targetEpoch + " armed=" + armedEpoch);
+                DuplexTimelineLogger.log(
+                        appCtx,
+                        targetEpoch,
+                        currentSessionId,
+                        "duplex_start_ignored",
+                        "sinceStartMs=" + activeSinceStart
+                                + " reason=active_other_epoch armedEpoch=" + armedEpoch
+                );
                 return false;
             }
             final long now = SystemClock.elapsedRealtime();
             if (lastStartElapsedMs > 0L && (now - lastStartElapsedMs) < START_DEBOUNCE_MS) {
                 Log.i(TAG, "duplex debounce ignore start epoch=" + targetEpoch
                         + " deltaMs=" + (now - lastStartElapsedMs));
+                DuplexTimelineLogger.log(
+                        appCtx,
+                        targetEpoch,
+                        currentSessionId,
+                        "duplex_start_ignored",
+                        "reason=debounce deltaMs=" + (now - lastStartElapsedMs)
+                );
                 return false;
             }
             sessionId = ++currentSessionId;
+            timelineContext = appCtx;
+            DuplexTimelineLogger.init(appCtx);
             armedEpoch = targetEpoch;
             active = true;
             stopRequested = false;
@@ -278,6 +354,28 @@ final class DoubaoSeeduplexNativeSession {
             bargeInMuted = false;
             modelResponsePending = false;
             userSpeechSeen = false;
+            sessionStartElapsedMs = now;
+            wsConnectStartElapsedMs = 0L;
+            wsOpenElapsedMs = 0L;
+            hardwareActiveElapsedMs = 0L;
+            firstPcmReadLogged.set(false);
+            firstUplinkLogged.set(false);
+            userSpeechSeenLogged.set(false);
+            firstAsrDeltaLogged.set(false);
+            firstModelTextDeltaLogged.set(false);
+            sessionFirstDownlinkRxLogged.set(false);
+            sessionFirstDownlinkPlayLogged.set(false);
+            downlinkResponseSeq.set(0);
+            lastDownlinkRxRespId = null;
+            asrDeltaSeq.set(0);
+            modelTextDeltaSeq.set(0);
+            downlinkRxPackets.set(0);
+            downlinkRxBytes.set(0L);
+            respDownlinkRxPackets.set(0);
+            respDownlinkRxBytes.set(0L);
+            lastDownlinkRxLogElapsedMs = 0L;
+            bargeInDroppedPackets.set(0);
+            telemetryFailCount.set(0);
             lastStartElapsedMs = now;
             lastActivityElapsedMs = now;
             speakingHoldUntilElapsedMs = 0L;
@@ -310,20 +408,40 @@ final class DoubaoSeeduplexNativeSession {
             sessionThread = worker;
         }
         worker.start();
+        final String sanitizedEp = sanitizeEndpoint(config.endpointUrl);
         Log.i(TAG, "duplex start epoch=" + targetEpoch
                 + " sid=" + sessionId
                 + " settleMs=" + config.minSettleMs
                 + " promptLen=" + config.systemPrompt.length()
-                + " endpoint=" + sanitizeEndpoint(config.endpointUrl));
+                + " endpoint=" + sanitizedEp);
+        final String tlPath = DuplexTimelineLogger.getResolvedPath();
+        logTl(
+                targetEpoch,
+                sessionId,
+                "duplex_start",
+                "promptLen=" + config.systemPrompt.length()
+                        + " hasSystemPrompt=" + (!config.systemPrompt.isEmpty())
+                        + " settleMs=" + config.minSettleMs
+                        + " idleMs=" + config.idleTimeoutMs
+                        + " maxMs=" + config.maxDurationMs
+                        + " model=" + DuplexTimelineLogger.sanitizeToken(config.model)
+                        + " voice=" + DuplexTimelineLogger.sanitizeToken(config.voice)
+                        + " endpoint=" + sanitizedEp
+                        + (tlPath.isEmpty() ? "" : (" logFile=" + tlPath))
+        );
         return true;
     }
 
     void stop(int epoch) {
         final Thread toJoin;
         final int effectiveEpoch;
+        final long effectiveSid;
+        final String stopReason;
         synchronized (lifecycleLock) {
+            effectiveSid = currentSessionId;
             if (active && epoch > 0 && epoch != armedEpoch) {
                 Log.i(TAG, "duplex ignore stop epoch=" + epoch + " armed=" + armedEpoch);
+                logTl(epoch, effectiveSid, "stop_ignored", "armedEpoch=" + armedEpoch);
                 return;
             }
             effectiveEpoch = epoch > 0 ? epoch : armedEpoch;
@@ -333,10 +451,13 @@ final class DoubaoSeeduplexNativeSession {
             if (endReason.isEmpty()) {
                 endReason = "external_stop";
             }
+            stopReason = endReason;
             stopRequested = true;
             lastStartElapsedMs = 0L; // Explicit stop allows immediate deliberate redial.
             toJoin = sessionThread;
         }
+        logTl(effectiveEpoch, effectiveSid, "stop_requested",
+                "source=external reason=" + DuplexTimelineLogger.sanitizeToken(stopReason));
         signalAllWaiters();
         if (toJoin != null && toJoin != Thread.currentThread()) {
             toJoin.interrupt();
@@ -347,50 +468,71 @@ final class DoubaoSeeduplexNativeSession {
             }
         }
         Log.i(TAG, "duplex stop completed epoch=" + effectiveEpoch);
+        logTl(effectiveEpoch, effectiveSid, "stop_completed",
+                "reason=" + DuplexTimelineLogger.sanitizeToken(endReason.isEmpty() ? stopReason : endReason));
     }
 
     void setInputMuted(boolean muted) {
         inputMuted = muted;
         WebSocket ws = webSocket;
+        boolean sent = false;
         if (!wsReady || ws == null) {
+            logTl(armedEpoch, currentSessionId, "input_mute_changed",
+                    "muted=" + muted + " wsReady=" + wsReady + " wsSent=false");
             return;
         }
         try {
             JSONObject payload = new JSONObject();
             payload.put("type", muted ? "input_audio_mute.commit" : "input_audio_unmute.commit");
-            ws.send(payload.toString());
+            sent = ws.send(payload.toString());
         } catch (Throwable ignored) {
         }
+        logTl(armedEpoch, currentSessionId, "input_mute_changed",
+                "muted=" + muted + " wsReady=true wsSent=" + sent);
     }
 
     void interruptResponse() {
         WebSocket ws = webSocket;
+        boolean sent = false;
+        boolean wasSpeaking = isSpeakingNow();
+        boolean wasPending = modelResponsePending;
         if (wsReady && ws != null) {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("type", "response.cancel");
-                ws.send(payload.toString());
+                sent = ws.send(payload.toString());
             } catch (Throwable ignored) {
             }
         }
+        String targetRespId;
         synchronized (textLock) {
             bargeInResponseId = currentResponseId;
+            targetRespId = currentResponseId;
         }
         bargeInMuted = true;
         modelResponsePending = false;
+        logTl(armedEpoch, currentSessionId, "interrupt",
+                "source=client wsSent=" + sent
+                        + " respId=" + DuplexTimelineLogger.sanitizeToken(targetRespId)
+                        + " wasSpeaking=" + wasSpeaking
+                        + " wasModelPending=" + wasPending);
         requestDownlinkFlush();
     }
 
     private void requestStopFromSession(long sessionId, String reason) {
+        final int sessionEpoch;
         synchronized (lifecycleLock) {
             if (sessionId != currentSessionId) {
                 return;
             }
+            sessionEpoch = armedEpoch;
             if (endReason.isEmpty() && reason != null && !reason.isEmpty()) {
                 endReason = reason;
             }
             stopRequested = true;
         }
+        logTl(sessionEpoch, sessionId, "stop_requested",
+                "source=internal reason=" + DuplexTimelineLogger.sanitizeToken(reason));
         signalAllWaiters();
     }
 
@@ -432,6 +574,7 @@ final class DoubaoSeeduplexNativeSession {
                 lastError = "audio_manager_null";
                 endReason = "audio_manager_null";
                 Log.e(TAG, "duplex abort: AudioManager unavailable");
+                logTl(epoch, sessionId, "abort", "reason=audio_manager_null");
                 return;
             }
 
@@ -439,10 +582,14 @@ final class DoubaoSeeduplexNativeSession {
             focusListener = focusChange -> {
                 if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                     Log.w(TAG, "duplex AUDIOFOCUS_LOSS -> stopping session epoch=" + epoch);
+                    logTl(epoch, sessionId, "audio_focus_loss", "focusChange=" + focusChange);
                     lastError = "audiofocus_loss";
                     requestStopFromSession(sessionId, "audiofocus_loss");
+                } else {
+                    logTl(epoch, sessionId, "audio_focus_change", "focusChange=" + focusChange);
                 }
             };
+            final long focusStartElapsed = SystemClock.elapsedRealtime();
             int focusResult;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -463,14 +610,19 @@ final class DoubaoSeeduplexNativeSession {
                 );
                 focusResult = legacyRes;
             }
+            final long focusCostMs = Math.max(0L, SystemClock.elapsedRealtime() - focusStartElapsed);
             if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 lastError = "audiofocus_denied";
                 endReason = "audiofocus_denied";
                 Log.w(TAG, "duplex abort: audio focus denied result=" + focusResult + " epoch=" + epoch);
+                logTl(epoch, sessionId, "audio_focus_denied",
+                        "result=" + focusResult + " costMs=" + focusCostMs);
                 return;
             }
             focusGranted = true;
             Log.i(TAG, "duplex audio focus granted epoch=" + epoch);
+            logTl(epoch, sessionId, "audio_focus_granted",
+                    "result=" + focusResult + " costMs=" + focusCostMs);
 
             if (stopRequested) {
                 return;
@@ -494,6 +646,9 @@ final class DoubaoSeeduplexNativeSession {
             }
 
             final long connectStartElapsed = SystemClock.elapsedRealtime();
+            wsConnectStartElapsedMs = connectStartElapsed;
+            logTl(epoch, sessionId, "ws_connect_start",
+                    "endpoint=" + sanitizeEndpoint(config.endpointUrl));
             openedWs = connectWebSocket(config, sessionId);
 
             // Wait for session.created (up to 20s, matching Nabu el.java).
@@ -520,10 +675,17 @@ final class DoubaoSeeduplexNativeSession {
                 }
                 Log.w(TAG, "duplex exit before audio route ready=" + wsReady
                         + " reason=" + endReason + " epoch=" + epoch);
+                logTl(epoch, sessionId, "ws_ready_exit",
+                        "wsReady=" + wsReady
+                                + " wsClosed=" + wsClosedOrFailed
+                                + " stopReq=" + stopRequested
+                                + " reason=" + DuplexTimelineLogger.sanitizeToken(endReason)
+                                + " waitMs=" + Math.max(0L, SystemClock.elapsedRealtime() - connectStartElapsed));
                 return;
             }
 
             // Enforce quiet settle floor while still in MODE_NORMAL (overlapped with WS handshake).
+            final long settleStartElapsed = SystemClock.elapsedRealtime();
             if (config.minSettleMs > 0L) {
                 final long settleDeadline = connectStartElapsed + config.minSettleMs;
                 synchronized (sessionSignalLock) {
@@ -540,20 +702,34 @@ final class DoubaoSeeduplexNativeSession {
                     }
                 }
                 if (wsClosedOrFailed || stopRequested) {
+                    logTl(epoch, sessionId, "settle_aborted",
+                            "wsClosed=" + wsClosedOrFailed
+                                    + " stopReq=" + stopRequested
+                                    + " waitedMs=" + Math.max(0L, SystemClock.elapsedRealtime() - settleStartElapsed));
                     return;
                 }
             }
+            final long settleDoneElapsed = SystemClock.elapsedRealtime();
+            logTl(epoch, sessionId, "settle_done",
+                    "settleMs=" + config.minSettleMs
+                            + " waitedMs=" + Math.max(0L, settleDoneElapsed - settleStartElapsed)
+                            + " sinceConnectMs=" + Math.max(0L, settleDoneElapsed - connectStartElapsed));
 
             // Step 4 (Nabu el.java atomic order):
             // save route -> setMode(3) -> setSpeakerphoneOn -> AudioRecord(7) -> AEC -> AudioTrack(0, 24k).play() -> startRecording()
+            final long modeStartElapsed = SystemClock.elapsedRealtime();
             savedMode = audioManager.getMode();
             savedSpeakerphone = audioManager.isSpeakerphoneOn();
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             callModeEntered = true;
 
+            boolean wiredHeadset = false;
+            boolean btSco = false;
             boolean useSpeakerphone = false;
             try {
-                useSpeakerphone = !audioManager.isWiredHeadsetOn() && !audioManager.isBluetoothScoOn();
+                wiredHeadset = audioManager.isWiredHeadsetOn();
+                btSco = audioManager.isBluetoothScoOn();
+                useSpeakerphone = !wiredHeadset && !btSco;
             } catch (Throwable t) {
                 Log.w(TAG, "duplex route headset check failed", t);
             }
@@ -562,10 +738,19 @@ final class DoubaoSeeduplexNativeSession {
             } catch (Throwable t) {
                 Log.w(TAG, "duplex setSpeakerphoneOn failed", t);
             }
+            final long routeEnteredElapsed = SystemClock.elapsedRealtime();
             Log.i(TAG, "duplex call route entered savedMode=" + savedMode
                     + " speakerphone=" + useSpeakerphone + " epoch=" + epoch);
+            logTl(epoch, sessionId, "call_route_entered",
+                    "savedMode=" + savedMode
+                            + " newMode=" + AudioManager.MODE_IN_COMMUNICATION
+                            + " speakerphone=" + useSpeakerphone
+                            + " wiredHeadset=" + wiredHeadset
+                            + " btSco=" + btSco
+                            + " costMs=" + Math.max(0L, routeEnteredElapsed - modeStartElapsed));
 
             // Open VOICE_COMMUNICATION (7) 16kHz mono PCM16 AudioRecord.
+            final long recInitStartElapsed = SystemClock.elapsedRealtime();
             int minRecBuf = AudioRecord.getMinBufferSize(
                     INPUT_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
@@ -586,23 +771,36 @@ final class DoubaoSeeduplexNativeSession {
                 lastError = "audiorecord_init_failed";
                 endReason = "audiorecord_init_failed";
                 Log.e(TAG, "duplex AudioRecord init failed state=" + recorder.getState());
+                logTl(epoch, sessionId, "audiorecord_fail",
+                        "stage=init state=" + recorder.getState() + " recBufBytes=" + recBufBytes);
                 return;
             }
 
             // Attach platform AEC before startRecording.
+            boolean aecEnabled = false;
+            int recAudioSessionId = recorder.getAudioSessionId();
             if (AcousticEchoCanceler.isAvailable()) {
                 try {
-                    aec = AcousticEchoCanceler.create(recorder.getAudioSessionId());
+                    aec = AcousticEchoCanceler.create(recAudioSessionId);
                     if (aec != null) {
                         aec.setEnabled(true);
-                        Log.i(TAG, "duplex AEC enabled session=" + recorder.getAudioSessionId());
+                        aecEnabled = true;
+                        Log.i(TAG, "duplex AEC enabled session=" + recAudioSessionId);
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "duplex AEC attach failed", t);
                 }
             }
+            final long recReadyElapsed = SystemClock.elapsedRealtime();
+            logTl(epoch, sessionId, "audiorecord_ready",
+                    "minRecBuf=" + minRecBuf
+                            + " recBufBytes=" + recBufBytes
+                            + " audioSessionId=" + recAudioSessionId
+                            + " aecEnabled=" + aecEnabled
+                            + " costMs=" + Math.max(0L, recReadyElapsed - recInitStartElapsed));
 
             // Pre-create & play 24kHz STREAM_VOICE_CALL AudioTrack BEFORE starting capture/downlink.
+            final long trackInitStartElapsed = SystemClock.elapsedRealtime();
             int minTrackBuf = AudioTrack.getMinBufferSize(
                     OUTPUT_RATE,
                     AudioFormat.CHANNEL_OUT_MONO,
@@ -624,20 +822,52 @@ final class DoubaoSeeduplexNativeSession {
                 lastError = "audiotrack_init_failed";
                 endReason = "audiotrack_init_failed";
                 Log.e(TAG, "duplex AudioTrack init failed state=" + playerTrack.getState());
+                logTl(epoch, sessionId, "audiotrack_fail",
+                        "stage=init state=" + playerTrack.getState() + " trackBufBytes=" + trackBufBytes);
                 return;
             }
-            playerTrack.play();
+            try {
+                playerTrack.play();
+            } catch (Throwable t) {
+                logTl(epoch, sessionId, "audiotrack_fail",
+                        "stage=play errClass=" + t.getClass().getSimpleName()
+                                + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS));
+                throw t;
+            }
+            final long trackPlayElapsed = SystemClock.elapsedRealtime();
+            logTl(epoch, sessionId, "audiotrack_play",
+                    "minTrackBuf=" + minTrackBuf
+                            + " trackBufBytes=" + trackBufBytes
+                            + " playState=" + playerTrack.getPlayState()
+                            + " costMs=" + Math.max(0L, trackPlayElapsed - trackInitStartElapsed));
 
-            recorder.startRecording();
+            try {
+                recorder.startRecording();
+            } catch (Throwable t) {
+                logTl(epoch, sessionId, "audiorecord_fail",
+                        "stage=start errClass=" + t.getClass().getSimpleName()
+                                + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS));
+                throw t;
+            }
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                 lastError = "audiorecord_start_failed";
                 endReason = "audiorecord_start_failed";
                 Log.e(TAG, "duplex AudioRecord startRecording failed state=" + recorder.getRecordingState());
+                logTl(epoch, sessionId, "audiorecord_fail",
+                        "stage=start state=" + recorder.getRecordingState());
                 return;
             }
+            final long hwActiveElapsed = SystemClock.elapsedRealtime();
+            hardwareActiveElapsedMs = hwActiveElapsed;
             final float initialDownlinkGain = computeSafeDownlinkGain(audioManager);
             Log.i(TAG, "duplex hardware active (rec+aec+24k_track) epoch=" + epoch
                     + " downlinkGain=" + String.format(Locale.US, "%.2f", initialDownlinkGain));
+            logTl(epoch, sessionId, "audiorecord_start",
+                    "recStartCostMs=" + Math.max(0L, hwActiveElapsed - trackPlayElapsed));
+            logTl(epoch, sessionId, "hardware_active",
+                    "downlinkGain=" + String.format(Locale.US, "%.2f", initialDownlinkGain)
+                            + " aecEnabled=" + aecEnabled
+                            + " routeToActiveMs=" + Math.max(0L, hwActiveElapsed - modeStartElapsed));
 
             // Step 5: Launch dedicated downlink & uplink workers (zero cross-thread track access).
             final long sessionReadyElapsed = SystemClock.elapsedRealtime();
@@ -667,6 +897,7 @@ final class DoubaoSeeduplexNativeSession {
                     if ((now - sessionReadyElapsed) >= config.maxDurationMs) {
                         endReason = "max_duration";
                         Log.i(TAG, "duplex max duration reached epoch=" + epoch);
+                        logTl(epoch, sessionId, "monitor_stop", "reason=max_duration");
                         break;
                     }
                     if (!isSpeakingNow()
@@ -674,6 +905,7 @@ final class DoubaoSeeduplexNativeSession {
                             && (now - lastActivityElapsedMs) >= config.idleTimeoutMs) {
                         endReason = "idle_timeout";
                         Log.i(TAG, "duplex idle timeout reached epoch=" + epoch);
+                        logTl(epoch, sessionId, "monitor_stop", "reason=idle_timeout");
                         break;
                     }
                     try {
@@ -691,6 +923,9 @@ final class DoubaoSeeduplexNativeSession {
                 endReason = "session_exception";
             }
             Log.e(TAG, "duplex session error epoch=" + epoch, t);
+            logTl(epoch, sessionId, "session_exception",
+                    "errClass=" + t.getClass().getSimpleName()
+                            + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS));
         } finally {
             // Step 7 (Nabu el.java strict reverse-order symmetric teardown):
             // stop workers -> join -> rec.stop/release -> aec.release -> track.pause/flush/release ->
@@ -704,16 +939,26 @@ final class DoubaoSeeduplexNativeSession {
             joinQuietly(downlinkThread, 1500L);
 
             if (recorder != null) {
+                boolean wasRecording = false;
                 try {
                     if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                        wasRecording = true;
                         recorder.stop();
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logTl(epoch, sessionId, "audiorecord_fail",
+                            "stage=stop errClass=" + t.getClass().getSimpleName());
                 }
                 try {
                     recorder.release();
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logTl(epoch, sessionId, "audiorecord_fail",
+                            "stage=release errClass=" + t.getClass().getSimpleName());
                 }
+                logTl(epoch, sessionId, "audiorecord_stop",
+                        "wasRecording=" + wasRecording
+                                + " micFrames=" + micFramesSent.get()
+                                + " micBytes=" + micBytesSent.get());
             }
 
             if (aec != null) {
@@ -724,35 +969,54 @@ final class DoubaoSeeduplexNativeSession {
             }
 
             if (playerTrack != null) {
+                boolean wasPlaying = false;
                 try {
                     if (playerTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                        wasPlaying = true;
                         playerTrack.pause();
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logTl(epoch, sessionId, "audiotrack_fail",
+                            "stage=stop errClass=" + t.getClass().getSimpleName());
                 }
                 try {
                     playerTrack.flush();
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logTl(epoch, sessionId, "audiotrack_fail",
+                            "stage=flush errClass=" + t.getClass().getSimpleName());
                 }
                 try {
                     playerTrack.release();
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logTl(epoch, sessionId, "audiotrack_fail",
+                            "stage=release errClass=" + t.getClass().getSimpleName());
                 }
+                logTl(epoch, sessionId, "audiotrack_stop",
+                        "wasPlaying=" + wasPlaying
+                                + " audioChunks=" + audioChunksPlayed.get()
+                                + " audioBytes=" + audioBytesPlayed.get());
             }
 
             if (callModeEntered && audioManager != null) {
+                boolean restoreOk = true;
                 try {
                     audioManager.setSpeakerphoneOn(savedSpeakerphone);
                 } catch (Throwable t) {
+                    restoreOk = false;
                     Log.w(TAG, "duplex restore speakerphone failed", t);
                 }
                 try {
                     audioManager.setMode(savedMode);
                 } catch (Throwable t) {
+                    restoreOk = false;
                     Log.e(TAG, "duplex restore audio mode failed savedMode=" + savedMode, t);
                 }
                 Log.i(TAG, "duplex call route restored mode=" + savedMode
                         + " speakerphone=" + savedSpeakerphone + " epoch=" + epoch);
+                logTl(epoch, sessionId, "call_route_restored",
+                        "savedMode=" + savedMode
+                                + " speakerphone=" + savedSpeakerphone
+                                + " ok=" + restoreOk);
             }
 
             WebSocket wsToClose;
@@ -796,8 +1060,11 @@ final class DoubaoSeeduplexNativeSession {
                         int ignored = audioManager.abandonAudioFocus(focusListener);
                     }
                     Log.i(TAG, "duplex audio focus abandoned epoch=" + epoch);
+                    logTl(epoch, sessionId, "audio_focus_abandoned", "ok=true");
                 } catch (Throwable t) {
                     Log.w(TAG, "duplex abandon audio focus failed", t);
+                    logTl(epoch, sessionId, "audio_focus_abandoned",
+                            "ok=false errClass=" + t.getClass().getSimpleName());
                 }
             }
 
@@ -820,72 +1087,267 @@ final class DoubaoSeeduplexNativeSession {
             }
             Log.i(TAG, "duplex session cleaned up epoch=" + epoch
                     + " sid=" + sessionId + " reason=" + endReason);
+            final long cleanupElapsed = SystemClock.elapsedRealtime();
+            final long durMs = sessionStartElapsedMs > 0L
+                    ? Math.max(0L, cleanupElapsed - sessionStartElapsedMs)
+                    : 0L;
+            logTl(epoch, sessionId, "cleanup_done",
+                    "reason=" + DuplexTimelineLogger.sanitizeToken(endReason.isEmpty() ? "normal" : endReason)
+                            + " lastError=" + DuplexTimelineLogger.sanitizeToken(lastError)
+                            + " durationMs=" + durMs
+                            + " micFrames=" + micFramesSent.get()
+                            + " micBytes=" + micBytesSent.get()
+                            + " downlinkRxPkts=" + downlinkRxPackets.get()
+                            + " downlinkRxBytes=" + downlinkRxBytes.get()
+                            + " audioChunks=" + audioChunksPlayed.get()
+                            + " audioBytes=" + audioBytesPlayed.get()
+                            + " userSpeechSeen=" + userSpeechSeen);
         }
     }
 
     private void runUplinkLoop(final AudioRecord recorder, final long sessionId) {
+        final int sessionEpoch = armedEpoch;
         final byte[] frame = new byte[INPUT_FRAME_BYTES];
         int offset = 0;
-        while (!stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
-            int n;
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    n = recorder.read(frame, offset, INPUT_FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING);
-                } else {
-                    n = recorder.read(frame, offset, INPUT_FRAME_BYTES - offset);
+        int winFrames = 0;
+        long winBytes = 0L;
+        int winMaxPeak = 0;
+        int winSpeechFrames = 0;
+        int winMutedFrames = 0;
+        int winBpDropped = 0;
+        int winZeroReads = 0;
+        int winSendFail = 0;
+        int totalSendFail = 0;
+        long lastStatsElapsedMs = SystemClock.elapsedRealtime();
+        try {
+            while (!stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
+                int n;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        n = recorder.read(frame, offset, INPUT_FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING);
+                    } else {
+                        n = recorder.read(frame, offset, INPUT_FRAME_BYTES - offset);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "duplex uplink read error", t);
+                    logTl(sessionEpoch, sessionId, "audiorecord_fail",
+                            "stage=read errClass=" + t.getClass().getSimpleName()
+                                    + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS));
+                    lastError = "uplink_read_error";
+                    requestStopFromSession(sessionId, "uplink_read_error");
+                    return;
                 }
-            } catch (Throwable t) {
-                Log.w(TAG, "duplex uplink read error", t);
-                lastError = "uplink_read_error";
-                requestStopFromSession(sessionId, "uplink_read_error");
-                return;
-            }
-            if (n < 0) {
-                Log.w(TAG, "duplex uplink AudioRecord error code=" + n);
-                lastError = "uplink_read_" + n;
-                requestStopFromSession(sessionId, "uplink_read_error");
-                return;
-            }
-            if (n == 0) {
-                SystemClock.sleep(5L);
-                continue;
-            }
-            offset += n;
-            if (offset < INPUT_FRAME_BYTES) {
-                SystemClock.sleep(5L);
-                continue;
-            }
-            offset = 0;
-
-            if (inputMuted) {
-                continue;
-            }
-            WebSocket ws = webSocket;
-            if (!wsReady || ws == null) {
-                continue;
-            }
-            // Backpressure guard matching Nabu zk.java (128 KiB).
-            if (ws.queueSize() >= MAX_WS_QUEUE_BYTES) {
-                continue;
-            }
-
-            // Pure raw PCM16 uplink (zero soft gain). Track speech peak for activity/idle only.
-            int peak = pcm16Peak(frame, INPUT_FRAME_BYTES);
-            if (peak >= SPEECH_ACTIVITY_PEAK_THRESHOLD) {
-                userSpeechSeen = true;
-                lastActivityElapsedMs = SystemClock.elapsedRealtime();
-            }
-
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("type", "input_audio_buffer.append");
-                payload.put("audio", Base64.encodeToString(frame, Base64.NO_WRAP));
-                if (ws.send(payload.toString())) {
-                    micBytesSent.addAndGet(INPUT_FRAME_BYTES);
-                    micFramesSent.incrementAndGet();
+                if (n < 0) {
+                    Log.w(TAG, "duplex uplink AudioRecord error code=" + n);
+                    logTl(sessionEpoch, sessionId, "audiorecord_fail",
+                            "stage=read code=" + n + " micFrames=" + micFramesSent.get());
+                    lastError = "uplink_read_" + n;
+                    requestStopFromSession(sessionId, "uplink_read_error");
+                    return;
                 }
-            } catch (Throwable t) {
-                lastError = "append_failed";
+                if (n == 0) {
+                    winZeroReads++;
+                    long nowZero = SystemClock.elapsedRealtime();
+                    if ((nowZero - lastStatsElapsedMs) >= UPLINK_STATS_TIME_INTERVAL_MS
+                            && (winFrames > 0 || winZeroReads > 0 || winMutedFrames > 0
+                            || winBpDropped > 0 || winSendFail > 0)) {
+                        WebSocket wsSnap = webSocket;
+                        long qBytes = wsSnap != null ? wsSnap.queueSize() : -1L;
+                        logTl(sessionEpoch, sessionId, "uplink_stats",
+                                "frames=" + micFramesSent.get()
+                                        + " bytes=" + micBytesSent.get()
+                                        + " winFrames=" + winFrames
+                                        + " winBytes=" + winBytes
+                                        + " peak=" + winMaxPeak
+                                        + " speechFrames=" + winSpeechFrames
+                                        + " mutedFrames=" + winMutedFrames
+                                        + " bpDropped=" + winBpDropped
+                                        + " zeroReads=" + winZeroReads
+                                        + " sendFail=" + winSendFail
+                                        + " wsQueueBytes=" + qBytes);
+                        winFrames = 0;
+                        winBytes = 0L;
+                        winMaxPeak = 0;
+                        winSpeechFrames = 0;
+                        winMutedFrames = 0;
+                        winBpDropped = 0;
+                        winZeroReads = 0;
+                        winSendFail = 0;
+                        lastStatsElapsedMs = nowZero;
+                    }
+                    SystemClock.sleep(5L);
+                    continue;
+                }
+                if (firstPcmReadLogged.compareAndSet(false, true)) {
+                    long hwMs = hardwareActiveElapsedMs;
+                    long sinceHw = hwMs > 0L ? Math.max(0L, SystemClock.elapsedRealtime() - hwMs) : -1L;
+                    logTl(sessionEpoch, sessionId, "first_pcm_read",
+                            "readBytes=" + n + " sinceHardwareActiveMs=" + sinceHw);
+                }
+                offset += n;
+                if (offset < INPUT_FRAME_BYTES) {
+                    SystemClock.sleep(5L);
+                    continue;
+                }
+                offset = 0;
+
+                if (inputMuted) {
+                    winMutedFrames++;
+                    long nowMuted = SystemClock.elapsedRealtime();
+                    if ((nowMuted - lastStatsElapsedMs) >= UPLINK_STATS_TIME_INTERVAL_MS) {
+                        WebSocket wsSnap = webSocket;
+                        long qBytes = wsSnap != null ? wsSnap.queueSize() : -1L;
+                        logTl(sessionEpoch, sessionId, "uplink_stats",
+                                "frames=" + micFramesSent.get()
+                                        + " bytes=" + micBytesSent.get()
+                                        + " winFrames=" + winFrames
+                                        + " winBytes=" + winBytes
+                                        + " peak=" + winMaxPeak
+                                        + " speechFrames=" + winSpeechFrames
+                                        + " mutedFrames=" + winMutedFrames
+                                        + " bpDropped=" + winBpDropped
+                                        + " zeroReads=" + winZeroReads
+                                        + " sendFail=" + winSendFail
+                                        + " wsQueueBytes=" + qBytes);
+                        winFrames = 0;
+                        winBytes = 0L;
+                        winMaxPeak = 0;
+                        winSpeechFrames = 0;
+                        winMutedFrames = 0;
+                        winBpDropped = 0;
+                        winZeroReads = 0;
+                        winSendFail = 0;
+                        lastStatsElapsedMs = nowMuted;
+                    }
+                    continue;
+                }
+                WebSocket ws = webSocket;
+                if (!wsReady || ws == null) {
+                    continue;
+                }
+                // Backpressure guard matching Nabu zk.java (128 KiB).
+                long wsQ = ws.queueSize();
+                if (wsQ >= MAX_WS_QUEUE_BYTES) {
+                    winBpDropped++;
+                    long nowBp = SystemClock.elapsedRealtime();
+                    if ((nowBp - lastStatsElapsedMs) >= UPLINK_STATS_TIME_INTERVAL_MS) {
+                        logTl(sessionEpoch, sessionId, "uplink_stats",
+                                "frames=" + micFramesSent.get()
+                                        + " bytes=" + micBytesSent.get()
+                                        + " winFrames=" + winFrames
+                                        + " winBytes=" + winBytes
+                                        + " peak=" + winMaxPeak
+                                        + " speechFrames=" + winSpeechFrames
+                                        + " mutedFrames=" + winMutedFrames
+                                        + " bpDropped=" + winBpDropped
+                                        + " zeroReads=" + winZeroReads
+                                        + " sendFail=" + winSendFail
+                                        + " wsQueueBytes=" + wsQ);
+                        winFrames = 0;
+                        winBytes = 0L;
+                        winMaxPeak = 0;
+                        winSpeechFrames = 0;
+                        winMutedFrames = 0;
+                        winBpDropped = 0;
+                        winZeroReads = 0;
+                        winSendFail = 0;
+                        lastStatsElapsedMs = nowBp;
+                    }
+                    continue;
+                }
+
+                // Pure raw PCM16 uplink (zero soft gain). Track speech peak for activity/idle only.
+                int peak = pcm16Peak(frame, INPUT_FRAME_BYTES);
+                if (peak > winMaxPeak) {
+                    winMaxPeak = peak;
+                }
+                if (peak >= SPEECH_ACTIVITY_PEAK_THRESHOLD) {
+                    winSpeechFrames++;
+                    userSpeechSeen = true;
+                    lastActivityElapsedMs = SystemClock.elapsedRealtime();
+                    if (userSpeechSeenLogged.compareAndSet(false, true)) {
+                        logTl(sessionEpoch, sessionId, "user_speech_seen",
+                                "source=uplink_peak peak=" + peak + " micFrames=" + micFramesSent.get());
+                    }
+                }
+
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("type", "input_audio_buffer.append");
+                    payload.put("audio", Base64.encodeToString(frame, Base64.NO_WRAP));
+                    if (ws.send(payload.toString())) {
+                        long totalSentBytes = micBytesSent.addAndGet(INPUT_FRAME_BYTES);
+                        int totalSentFrames = micFramesSent.incrementAndGet();
+                        winFrames++;
+                        winBytes += INPUT_FRAME_BYTES;
+                        if (firstUplinkLogged.compareAndSet(false, true)) {
+                            long hwMs = hardwareActiveElapsedMs;
+                            long sinceHw = hwMs > 0L ? Math.max(0L, SystemClock.elapsedRealtime() - hwMs) : -1L;
+                            logTl(sessionEpoch, sessionId, "first_uplink_sent",
+                                    "frameBytes=" + INPUT_FRAME_BYTES
+                                            + " totalBytes=" + totalSentBytes
+                                            + " frames=" + totalSentFrames
+                                            + " peak=" + peak
+                                            + " wsQueueBytes=" + ws.queueSize()
+                                            + " sinceHardwareActiveMs=" + sinceHw);
+                        }
+                        long nowSent = SystemClock.elapsedRealtime();
+                        if (winFrames >= UPLINK_STATS_FRAME_INTERVAL
+                                || (nowSent - lastStatsElapsedMs) >= UPLINK_STATS_TIME_INTERVAL_MS) {
+                            logTl(sessionEpoch, sessionId, "uplink_stats",
+                                    "frames=" + totalSentFrames
+                                            + " bytes=" + totalSentBytes
+                                            + " winFrames=" + winFrames
+                                            + " winBytes=" + winBytes
+                                            + " peak=" + winMaxPeak
+                                            + " speechFrames=" + winSpeechFrames
+                                            + " mutedFrames=" + winMutedFrames
+                                            + " bpDropped=" + winBpDropped
+                                            + " zeroReads=" + winZeroReads
+                                            + " sendFail=" + winSendFail
+                                            + " wsQueueBytes=" + ws.queueSize());
+                            winFrames = 0;
+                            winBytes = 0L;
+                            winMaxPeak = 0;
+                            winSpeechFrames = 0;
+                            winMutedFrames = 0;
+                            winBpDropped = 0;
+                            winZeroReads = 0;
+                            winSendFail = 0;
+                            lastStatsElapsedMs = nowSent;
+                        }
+                    } else {
+                        winSendFail++;
+                        totalSendFail++;
+                        if (totalSendFail == 1 || totalSendFail % 20 == 0) {
+                            logTl(sessionEpoch, sessionId, "uplink_send_fail",
+                                    "count=" + totalSendFail + " wsQueueBytes=" + ws.queueSize());
+                        }
+                    }
+                } catch (Throwable t) {
+                    lastError = "append_failed";
+                    winSendFail++;
+                    totalSendFail++;
+                    if (totalSendFail == 1 || totalSendFail % 20 == 0) {
+                        logTl(sessionEpoch, sessionId, "uplink_send_fail",
+                                "count=" + totalSendFail + " errClass=" + t.getClass().getSimpleName());
+                    }
+                }
+            }
+        } finally {
+            if (winFrames > 0 || winZeroReads > 0 || winMutedFrames > 0
+                    || winBpDropped > 0 || winSendFail > 0) {
+                logTl(sessionEpoch, sessionId, "uplink_stats",
+                        "final=true frames=" + micFramesSent.get()
+                                + " bytes=" + micBytesSent.get()
+                                + " winFrames=" + winFrames
+                                + " winBytes=" + winBytes
+                                + " peak=" + winMaxPeak
+                                + " speechFrames=" + winSpeechFrames
+                                + " mutedFrames=" + winMutedFrames
+                                + " bpDropped=" + winBpDropped
+                                + " zeroReads=" + winZeroReads
+                                + " sendFail=" + winSendFail);
             }
         }
     }
@@ -895,101 +1357,313 @@ final class DoubaoSeeduplexNativeSession {
             final AudioManager audioManager,
             final long sessionId
     ) {
+        final int sessionEpoch = armedEpoch;
+        int lastLoggedPlayRespSeq = 0;
         float downlinkGain = computeSafeDownlinkGain(audioManager);
         long lastGainCheckMs = SystemClock.elapsedRealtime();
-        while (!stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
-            byte[] chunk = null;
-            boolean doFlush = false;
-            synchronized (downlinkQueueLock) {
-                if (flushRequested) {
-                    downlinkQueue.clear();
-                    downlinkQueuedBytes = 0;
-                    flushRequested = false;
-                    doFlush = true;
-                } else {
-                    chunk = downlinkQueue.pollFirst();
-                    if (chunk != null) {
-                        downlinkQueuedBytes = Math.max(0, downlinkQueuedBytes - chunk.length);
-                    }
-                }
-                if (!doFlush && chunk == null && !stopRequested && !wsClosedOrFailed) {
-                    try {
-                        downlinkQueueLock.wait(50L);
-                    } catch (InterruptedException ie) {
-                        return;
-                    }
-                    continue;
-                }
-            }
-
-            if (doFlush) {
-                speakingHoldUntilElapsedMs = 0L;
-                try {
-                    if (playerTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                        playerTrack.pause();
-                    }
-                    playerTrack.flush();
-                    playerTrack.play();
-                } catch (Throwable t) {
-                    Log.w(TAG, "duplex downlink flush failed", t);
-                }
-                continue;
-            }
-
-            if (chunk == null || chunk.length == 0) {
-                continue;
-            }
-
-            long gainNow = SystemClock.elapsedRealtime();
-            if ((gainNow - lastGainCheckMs) >= GAIN_REFRESH_INTERVAL_MS) {
-                downlinkGain = computeSafeDownlinkGain(audioManager);
-                lastGainCheckMs = gainNow;
-            }
-            scalePcm16InPlace(chunk, chunk.length, downlinkGain);
-
-            int off = 0;
-            while (off < chunk.length && !stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
+        boolean playActive = false;
+        long playEpisodeStartMs = 0L;
+        long playEpisodeBytes = 0L;
+        int playEpisodeChunks = 0;
+        int playEpisodeMaxPeak = 0;
+        long winPlayBytes = 0L;
+        int winPlayChunks = 0;
+        int winPlayMaxPeak = 0;
+        int winWriteZeros = 0;
+        long lastPlayStatsMs = SystemClock.elapsedRealtime();
+        try {
+            while (!stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
+                byte[] chunk = null;
+                boolean doFlush = false;
+                boolean idleWait = false;
+                int droppedFlushBytes = 0;
                 synchronized (downlinkQueueLock) {
                     if (flushRequested) {
-                        break;
-                    }
-                }
-                int wrote;
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        wrote = playerTrack.write(
-                                chunk,
-                                off,
-                                chunk.length - off,
-                                AudioTrack.WRITE_NON_BLOCKING
-                        );
+                        droppedFlushBytes = downlinkQueuedBytes;
+                        downlinkQueue.clear();
+                        downlinkQueuedBytes = 0;
+                        flushRequested = false;
+                        doFlush = true;
                     } else {
-                        wrote = playerTrack.write(chunk, off, chunk.length - off);
+                        chunk = downlinkQueue.pollFirst();
+                        if (chunk != null) {
+                            downlinkQueuedBytes = Math.max(0, downlinkQueuedBytes - chunk.length);
+                        }
                     }
-                } catch (Throwable t) {
-                    Log.w(TAG, "duplex downlink write error", t);
-                    lastError = "downlink_write_error";
-                    requestStopFromSession(sessionId, "downlink_write_error");
-                    return;
+                    if (!doFlush && chunk == null && !stopRequested && !wsClosedOrFailed) {
+                        try {
+                            downlinkQueueLock.wait(50L);
+                        } catch (InterruptedException ie) {
+                            return;
+                        }
+                        idleWait = true;
+                    }
                 }
-                if (wrote < 0) {
-                    Log.w(TAG, "duplex downlink AudioTrack write error code=" + wrote);
-                    lastError = "downlink_write_" + wrote;
-                    requestStopFromSession(sessionId, "downlink_write_error");
-                    return;
-                }
-                if (wrote == 0) {
-                    SystemClock.sleep(8L);
+
+                if (idleWait) {
+                    long nowIdle = SystemClock.elapsedRealtime();
+                    if (playActive && nowIdle >= speakingHoldUntilElapsedMs) {
+                        int curRespSeq = downlinkResponseSeq.get();
+                        String respIdSnap;
+                        synchronized (textLock) {
+                            respIdSnap = currentResponseId;
+                        }
+                        if (winPlayBytes > 0L || winPlayChunks > 0) {
+                            logTl(sessionEpoch, sessionId, "downlink_play_stats",
+                                    "chunks=" + audioChunksPlayed.get()
+                                            + " totalBytes=" + audioBytesPlayed.get()
+                                            + " winChunks=" + winPlayChunks
+                                            + " winBytes=" + winPlayBytes
+                                            + " peak=" + winPlayMaxPeak
+                                            + " queuedBytes=0"
+                                            + " writeZeros=" + winWriteZeros
+                                            + " gain=" + String.format(Locale.US, "%.2f", downlinkGain)
+                                            + " respSeq=" + curRespSeq
+                                            + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                            winPlayBytes = 0L;
+                            winPlayChunks = 0;
+                            winPlayMaxPeak = 0;
+                            winWriteZeros = 0;
+                            lastPlayStatsMs = nowIdle;
+                        }
+                        long epDurMs = playEpisodeStartMs > 0L ? Math.max(0L, nowIdle - playEpisodeStartMs) : 0L;
+                        playActive = false;
+                        logTl(sessionEpoch, sessionId, "play_end",
+                                "reason=drain episodeBytes=" + playEpisodeBytes
+                                        + " episodeChunks=" + playEpisodeChunks
+                                        + " durationMs=" + epDurMs
+                                        + " peak=" + playEpisodeMaxPeak
+                                        + " totalBytes=" + audioBytesPlayed.get()
+                                        + " respSeq=" + curRespSeq
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                    }
                     continue;
                 }
-                off += wrote;
-                long now = SystemClock.elapsedRealtime();
-                audioBytesPlayed.addAndGet(wrote);
-                lastActivityElapsedMs = now;
-                speakingHoldUntilElapsedMs = now + SPEAKING_HOLD_MS;
+
+                if (doFlush) {
+                    speakingHoldUntilElapsedMs = 0L;
+                    String respIdSnap;
+                    synchronized (textLock) {
+                        respIdSnap = currentResponseId;
+                    }
+                    boolean flushOk = true;
+                    try {
+                        if (playerTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                            playerTrack.pause();
+                        }
+                        playerTrack.flush();
+                        playerTrack.play();
+                    } catch (Throwable t) {
+                        flushOk = false;
+                        Log.w(TAG, "duplex downlink flush failed", t);
+                        logTl(sessionEpoch, sessionId, "audiotrack_fail",
+                                "stage=flush_play errClass=" + t.getClass().getSimpleName());
+                    }
+                    logTl(sessionEpoch, sessionId, "downlink_flush",
+                            "ok=" + flushOk
+                                    + " hadPlayActive=" + playActive
+                                    + " droppedQueueBytes=" + droppedFlushBytes
+                                    + " totalBytes=" + audioBytesPlayed.get()
+                                    + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                    if (playActive) {
+                        long nowFlush = SystemClock.elapsedRealtime();
+                        long epDurMs = playEpisodeStartMs > 0L ? Math.max(0L, nowFlush - playEpisodeStartMs) : 0L;
+                        playActive = false;
+                        winPlayBytes = 0L;
+                        winPlayChunks = 0;
+                        winPlayMaxPeak = 0;
+                        winWriteZeros = 0;
+                        lastPlayStatsMs = nowFlush;
+                        logTl(sessionEpoch, sessionId, "play_end",
+                                "reason=flush episodeBytes=" + playEpisodeBytes
+                                        + " episodeChunks=" + playEpisodeChunks
+                                        + " durationMs=" + epDurMs
+                                        + " peak=" + playEpisodeMaxPeak
+                                        + " totalBytes=" + audioBytesPlayed.get()
+                                        + " respSeq=" + downlinkResponseSeq.get()
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                    }
+                    continue;
+                }
+
+                if (chunk == null || chunk.length == 0) {
+                    continue;
+                }
+
+                long gainNow = SystemClock.elapsedRealtime();
+                if ((gainNow - lastGainCheckMs) >= GAIN_REFRESH_INTERVAL_MS) {
+                    downlinkGain = computeSafeDownlinkGain(audioManager);
+                    lastGainCheckMs = gainNow;
+                }
+                scalePcm16InPlace(chunk, chunk.length, downlinkGain);
+                final int chunkPeak = pcm16Peak(chunk, chunk.length);
+                if (chunkPeak > winPlayMaxPeak) {
+                    winPlayMaxPeak = chunkPeak;
+                }
+                if (playActive && chunkPeak > playEpisodeMaxPeak) {
+                    playEpisodeMaxPeak = chunkPeak;
+                }
+
+                int off = 0;
+                while (off < chunk.length && !stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
+                    synchronized (downlinkQueueLock) {
+                        if (flushRequested) {
+                            break;
+                        }
+                    }
+                    int wrote;
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            wrote = playerTrack.write(
+                                    chunk,
+                                    off,
+                                    chunk.length - off,
+                                    AudioTrack.WRITE_NON_BLOCKING
+                            );
+                        } else {
+                            wrote = playerTrack.write(chunk, off, chunk.length - off);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "duplex downlink write error", t);
+                        logTl(sessionEpoch, sessionId, "audiotrack_fail",
+                                "stage=write errClass=" + t.getClass().getSimpleName()
+                                        + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS));
+                        lastError = "downlink_write_error";
+                        requestStopFromSession(sessionId, "downlink_write_error");
+                        return;
+                    }
+                    if (wrote < 0) {
+                        Log.w(TAG, "duplex downlink AudioTrack write error code=" + wrote);
+                        logTl(sessionEpoch, sessionId, "audiotrack_fail",
+                                "stage=write code=" + wrote + " totalBytes=" + audioBytesPlayed.get());
+                        lastError = "downlink_write_" + wrote;
+                        requestStopFromSession(sessionId, "downlink_write_error");
+                        return;
+                    }
+                    if (wrote == 0) {
+                        winWriteZeros++;
+                        SystemClock.sleep(8L);
+                        continue;
+                    }
+                    off += wrote;
+                    long now = SystemClock.elapsedRealtime();
+                    long totalPlayed = audioBytesPlayed.addAndGet(wrote);
+                    lastActivityElapsedMs = now;
+                    speakingHoldUntilElapsedMs = now + SPEAKING_HOLD_MS;
+                    winPlayBytes += wrote;
+                    int curRespSeq = downlinkResponseSeq.get();
+                    if (!playActive) {
+                        playActive = true;
+                        playEpisodeStartMs = now;
+                        playEpisodeBytes = wrote;
+                        playEpisodeChunks = 0;
+                        playEpisodeMaxPeak = chunkPeak;
+                        lastPlayStatsMs = now;
+                        int qBytesStart;
+                        synchronized (downlinkQueueLock) {
+                            qBytesStart = downlinkQueuedBytes;
+                        }
+                        String respIdStart;
+                        synchronized (textLock) {
+                            respIdStart = currentResponseId;
+                        }
+                        logTl(sessionEpoch, sessionId, "play_start",
+                                "wrote=" + wrote
+                                        + " totalBytes=" + totalPlayed
+                                        + " queuedBytes=" + qBytesStart
+                                        + " peak=" + chunkPeak
+                                        + " respSeq=" + curRespSeq
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdStart)
+                                        + " gain=" + String.format(Locale.US, "%.2f", downlinkGain));
+                    } else {
+                        playEpisodeBytes += wrote;
+                    }
+                    boolean isSessionFirst = sessionFirstDownlinkPlayLogged.compareAndSet(false, true);
+                    if (isSessionFirst || (curRespSeq > 0 && curRespSeq != lastLoggedPlayRespSeq)) {
+                        lastLoggedPlayRespSeq = curRespSeq;
+                        int qBytes;
+                        synchronized (downlinkQueueLock) {
+                            qBytes = downlinkQueuedBytes;
+                        }
+                        String respIdSnap;
+                        synchronized (textLock) {
+                            respIdSnap = currentResponseId;
+                        }
+                        logTl(sessionEpoch, sessionId, "first_downlink_play",
+                                "wrote=" + wrote
+                                        + " totalBytes=" + totalPlayed
+                                        + " queuedBytes=" + qBytes
+                                        + " peak=" + chunkPeak
+                                        + " firstInSession=" + isSessionFirst
+                                        + " respSeq=" + curRespSeq
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap)
+                                        + " gain=" + String.format(Locale.US, "%.2f", downlinkGain));
+                    }
+                }
+                if (off >= chunk.length) {
+                    int totalChunks = audioChunksPlayed.incrementAndGet();
+                    winPlayChunks++;
+                    if (playActive) {
+                        playEpisodeChunks++;
+                    }
+                    long nowChunk = SystemClock.elapsedRealtime();
+                    if (winPlayChunks >= DOWNLINK_PLAY_CHUNK_INTERVAL
+                            || (nowChunk - lastPlayStatsMs) >= DOWNLINK_PLAY_TIME_INTERVAL_MS) {
+                        int qBytes;
+                        synchronized (downlinkQueueLock) {
+                            qBytes = downlinkQueuedBytes;
+                        }
+                        String respIdSnap;
+                        synchronized (textLock) {
+                            respIdSnap = currentResponseId;
+                        }
+                        logTl(sessionEpoch, sessionId, "downlink_play_stats",
+                                "chunks=" + totalChunks
+                                        + " totalBytes=" + audioBytesPlayed.get()
+                                        + " winChunks=" + winPlayChunks
+                                        + " winBytes=" + winPlayBytes
+                                        + " peak=" + winPlayMaxPeak
+                                        + " queuedBytes=" + qBytes
+                                        + " writeZeros=" + winWriteZeros
+                                        + " gain=" + String.format(Locale.US, "%.2f", downlinkGain)
+                                        + " respSeq=" + downlinkResponseSeq.get()
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                        winPlayBytes = 0L;
+                        winPlayChunks = 0;
+                        winPlayMaxPeak = 0;
+                        winWriteZeros = 0;
+                        lastPlayStatsMs = nowChunk;
+                    }
+                }
             }
-            if (off >= chunk.length) {
-                audioChunksPlayed.incrementAndGet();
+        } finally {
+            if (playActive) {
+                long nowExit = SystemClock.elapsedRealtime();
+                long epDurMs = playEpisodeStartMs > 0L ? Math.max(0L, nowExit - playEpisodeStartMs) : 0L;
+                String respIdSnap;
+                synchronized (textLock) {
+                    respIdSnap = currentResponseId;
+                }
+                if (winPlayBytes > 0L || winPlayChunks > 0) {
+                    logTl(sessionEpoch, sessionId, "downlink_play_stats",
+                            "final=true chunks=" + audioChunksPlayed.get()
+                                    + " totalBytes=" + audioBytesPlayed.get()
+                                    + " winChunks=" + winPlayChunks
+                                    + " winBytes=" + winPlayBytes
+                                    + " peak=" + winPlayMaxPeak
+                                    + " writeZeros=" + winWriteZeros
+                                    + " gain=" + String.format(Locale.US, "%.2f", downlinkGain)
+                                    + " respSeq=" + downlinkResponseSeq.get()
+                                    + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
+                }
+                logTl(sessionEpoch, sessionId, "play_end",
+                        "reason=loop_exit episodeBytes=" + playEpisodeBytes
+                                + " episodeChunks=" + playEpisodeChunks
+                                + " durationMs=" + epDurMs
+                                + " peak=" + playEpisodeMaxPeak
+                                + " totalBytes=" + audioBytesPlayed.get()
+                                + " respSeq=" + downlinkResponseSeq.get()
+                                + " respId=" + DuplexTimelineLogger.sanitizeToken(respIdSnap));
             }
         }
     }
@@ -998,17 +1672,27 @@ final class DoubaoSeeduplexNativeSession {
         if (pcm == null || pcm.length == 0 || stopRequested) {
             return;
         }
+        int droppedBytes = 0;
+        int queuedAfter;
         synchronized (downlinkQueueLock) {
             while (downlinkQueuedBytes + pcm.length > MAX_DOWNLINK_QUEUE_BYTES
                     && !downlinkQueue.isEmpty()) {
                 byte[] dropped = downlinkQueue.pollFirst();
                 if (dropped != null) {
+                    droppedBytes += dropped.length;
                     downlinkQueuedBytes = Math.max(0, downlinkQueuedBytes - dropped.length);
                 }
             }
             downlinkQueue.addLast(pcm);
             downlinkQueuedBytes += pcm.length;
+            queuedAfter = downlinkQueuedBytes;
             downlinkQueueLock.notifyAll();
+        }
+        if (droppedBytes > 0) {
+            logTl(armedEpoch, currentSessionId, "downlink_queue_overflow",
+                    "droppedBytes=" + droppedBytes
+                            + " incomingBytes=" + pcm.length
+                            + " queuedBytes=" + queuedAfter);
         }
     }
 
@@ -1028,6 +1712,7 @@ final class DoubaoSeeduplexNativeSession {
     }
 
     private WebSocket connectWebSocket(final Config config, final long sessionId) {
+        final int sessionEpoch = armedEpoch;
         Request.Builder rb = new Request.Builder()
                 .url(config.endpointUrl)
                 .addHeader("X-Api-Key", config.apiKey)
@@ -1049,6 +1734,8 @@ final class DoubaoSeeduplexNativeSession {
             public void onOpen(WebSocket ws, Response response) {
                 synchronized (lifecycleLock) {
                     if (sessionId != currentSessionId || stopRequested) {
+                        logTl(sessionEpoch, sessionId, "ws_open_stale",
+                                "stopReq=" + stopRequested + " curSid=" + currentSessionId);
                         try {
                             ws.close(1000, "stale");
                         } catch (Throwable ignored) {
@@ -1057,7 +1744,15 @@ final class DoubaoSeeduplexNativeSession {
                     }
                     webSocket = ws;
                 }
-                sendSessionCreate(ws, config);
+                long openNow = SystemClock.elapsedRealtime();
+                wsOpenElapsedMs = openNow;
+                int httpCode = response != null ? response.code() : 0;
+                long connectMs = wsConnectStartElapsedMs > 0L
+                        ? Math.max(0L, openNow - wsConnectStartElapsedMs)
+                        : -1L;
+                logTl(sessionEpoch, sessionId, "ws_open",
+                        "httpCode=" + httpCode + " connectMs=" + connectMs);
+                sendSessionCreate(ws, config, sessionEpoch, sessionId);
             }
 
             @Override
@@ -1077,6 +1772,17 @@ final class DoubaoSeeduplexNativeSession {
             }
 
             @Override
+            public void onClosing(WebSocket ws, int code, String reason) {
+                if (sessionId != currentSessionId) {
+                    return;
+                }
+                logTl(sessionEpoch, sessionId, "ws_closing",
+                        "code=" + code
+                                + " stopReq=" + stopRequested
+                                + " reason=" + DuplexTimelineLogger.quoteTruncate(reason, MAX_LOG_TEXT_CHARS));
+            }
+
+            @Override
             public void onFailure(WebSocket ws, Throwable t, Response response) {
                 if (sessionId != currentSessionId) {
                     return;
@@ -1088,6 +1794,13 @@ final class DoubaoSeeduplexNativeSession {
                     }
                     Log.w(TAG, "duplex ws failure", t);
                 }
+                int httpCode = response != null ? response.code() : 0;
+                String errClass = t != null ? t.getClass().getSimpleName() : "unknown";
+                logTl(sessionEpoch, sessionId, "ws_failure",
+                        "httpCode=" + httpCode
+                                + " errClass=" + errClass
+                                + " errMsg=" + DuplexTimelineLogger.safeErrorMessage(t, MAX_LOG_TEXT_CHARS)
+                                + " stopReq=" + stopRequested);
                 synchronized (lifecycleLock) {
                     if (webSocket == ws) {
                         webSocket = null;
@@ -1106,6 +1819,10 @@ final class DoubaoSeeduplexNativeSession {
                 if (!stopRequested && endReason.isEmpty()) {
                     endReason = "ws_closed_" + code;
                 }
+                logTl(sessionEpoch, sessionId, "ws_closed",
+                        "code=" + code
+                                + " stopReq=" + stopRequested
+                                + " reason=" + DuplexTimelineLogger.quoteTruncate(reason, MAX_LOG_TEXT_CHARS));
                 synchronized (lifecycleLock) {
                     if (webSocket == ws) {
                         webSocket = null;
@@ -1145,12 +1862,20 @@ final class DoubaoSeeduplexNativeSession {
         return root;
     }
 
-    private void sendSessionCreate(WebSocket ws, Config config) {
+    private void sendSessionCreate(WebSocket ws, Config config, int epoch, long sessionId) {
         try {
-            ws.send(buildSessionCreatePayload(config).toString());
+            boolean sent = ws.send(buildSessionCreatePayload(config).toString());
+            logTl(epoch, sessionId, "session_create_sent",
+                    "sent=" + sent
+                            + " promptLen=" + config.systemPrompt.length()
+                            + " hasSystemPrompt=" + (!config.systemPrompt.isEmpty())
+                            + " model=" + DuplexTimelineLogger.sanitizeToken(config.model)
+                            + " voice=" + DuplexTimelineLogger.sanitizeToken(config.voice));
         } catch (Throwable t) {
             lastError = "session_create_failed";
             Log.w(TAG, "duplex session.create failed", t);
+            logTl(epoch, sessionId, "session_create_failed",
+                    "errClass=" + t.getClass().getSimpleName());
             wsClosedOrFailed = true;
             signalAllWaiters();
         }
@@ -1160,15 +1885,42 @@ final class DoubaoSeeduplexNativeSession {
         if (text == null || text.isEmpty()) {
             return;
         }
+        final int sessionEpoch = armedEpoch;
         try {
             JSONObject msg = new JSONObject(text);
             String type = msg.optString("type", "");
             long now = SystemClock.elapsedRealtime();
 
+            boolean isAudioDelta = "response.output_audio.delta".equals(type)
+                    || "response.audio.delta".equals(type);
+            boolean isTextOrAsrDelta = !isAudioDelta && type.endsWith(".delta");
+            if (!isAudioDelta && !isTextOrAsrDelta) {
+                logTl(sessionEpoch, sessionId, "server_event",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + buildSafeServerEventFields(msg));
+            }
+
             if ("session.created".equals(type)) {
                 wsReady = true;
                 lastActivityElapsedMs = now;
                 Log.i(TAG, "duplex ws session.created");
+                String serverSid = msg.optString("session_id", "");
+                if (serverSid.isEmpty()) {
+                    JSONObject sessObj = msg.optJSONObject("session");
+                    if (sessObj != null) {
+                        serverSid = sessObj.optString("id", "");
+                    }
+                }
+                long sinceConnect = wsConnectStartElapsedMs > 0L
+                        ? Math.max(0L, now - wsConnectStartElapsedMs)
+                        : -1L;
+                long sinceWsOpen = wsOpenElapsedMs > 0L
+                        ? Math.max(0L, now - wsOpenElapsedMs)
+                        : -1L;
+                logTl(sessionEpoch, sessionId, "session_created",
+                        "sinceConnectMs=" + sinceConnect
+                                + " sinceWsOpenMs=" + sinceWsOpen
+                                + " serverSid=" + DuplexTimelineLogger.sanitizeToken(serverSid));
                 signalAllWaiters();
                 return;
             }
@@ -1178,29 +1930,82 @@ final class DoubaoSeeduplexNativeSession {
                 }
                 wsClosedOrFailed = true;
                 Log.i(TAG, "duplex server ended session type=" + type);
+                logTl(sessionEpoch, sessionId, "server_session_ended",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type));
                 signalAllWaiters();
+                return;
+            }
+
+            if ("input_audio_buffer.speech_started".equals(type)) {
+                logTl(sessionEpoch, sessionId, "user_speech_start",
+                        "source=vad type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " micFrames=" + micFramesSent.get()
+                                + buildSafeServerEventFields(msg));
+                return;
+            }
+            if ("input_audio_buffer.speech_stopped".equals(type)) {
+                logTl(sessionEpoch, sessionId, "user_speech_end",
+                        "source=vad type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " micFrames=" + micFramesSent.get()
+                                + buildSafeServerEventFields(msg));
+                return;
+            }
+            if ("input_audio_buffer.committed".equals(type)) {
+                logTl(sessionEpoch, sessionId, "server_vad",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " micFrames=" + micFramesSent.get()
+                                + buildSafeServerEventFields(msg));
                 return;
             }
 
             // Barge-in on new user speech start (Nabu dl.java).
             if ("input_audio_transcription.started".equals(type)
                     || "conversation.item.input_audio_transcription.started".equals(type)) {
+                boolean prevUserSpeechSeen = userSpeechSeen;
+                boolean wasSpeaking = isSpeakingNow();
+                boolean wasPending = modelResponsePending;
+                String prevRespId;
                 synchronized (textLock) {
                     userTextBuf.setLength(0);
+                    prevRespId = currentResponseId;
                     bargeInResponseId = currentResponseId;
                 }
                 bargeInMuted = true;
                 modelResponsePending = false;
                 userSpeechSeen = true;
                 lastActivityElapsedMs = now;
+                firstAsrDeltaLogged.set(false);
+                asrDeltaSeq.set(0);
+                lastDownlinkRxRespId = null;
+                logTl(sessionEpoch, sessionId, "user_speech_start",
+                        "source=transcription_started type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " prevUserSpeechSeen=" + prevUserSpeechSeen
+                                + " wasSpeaking=" + wasSpeaking
+                                + " wasModelPending=" + wasPending
+                                + " micFrames=" + micFramesSent.get());
+                if (wasSpeaking || wasPending || !prevRespId.isEmpty()) {
+                    logTl(sessionEpoch, sessionId, "barge_in",
+                            "source=transcription_started type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " prevRespId=" + DuplexTimelineLogger.sanitizeToken(prevRespId)
+                                    + " wasSpeaking=" + wasSpeaking
+                                    + " wasModelPending=" + wasPending);
+                }
+                if (userSpeechSeenLogged.compareAndSet(false, true)) {
+                    logTl(sessionEpoch, sessionId, "user_speech_seen",
+                            "source=transcription_started type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " micFrames=" + micFramesSent.get());
+                }
                 requestDownlinkFlush();
                 return;
             }
 
             if (type.contains("input_audio_transcription") || "asr.delta".equals(type)
                     || "asr.completed".equals(type)) {
+                boolean prevUserSpeechSeen = userSpeechSeen;
                 String delta = msg.optString("delta", "");
                 String full = msg.optString("transcript", msg.optString("text", ""));
+                int curUserTextLen;
+                String userTextSnap;
                 synchronized (textLock) {
                     if (type.endsWith(".delta") && !delta.isEmpty()) {
                         userTextBuf.append(delta);
@@ -1214,19 +2019,72 @@ final class DoubaoSeeduplexNativeSession {
                         userTextBuf.append(delta);
                         userText = delta;
                     }
+                    userTextSnap = userText;
+                    curUserTextLen = userTextSnap.length();
                 }
                 userSpeechSeen = true;
                 lastActivityElapsedMs = now;
+                if (userSpeechSeenLogged.compareAndSet(false, true)) {
+                    logTl(sessionEpoch, sessionId, "user_speech_seen",
+                            "source=asr type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " micFrames=" + micFramesSent.get());
+                }
+                if (type.endsWith(".delta")) {
+                    int seq = asrDeltaSeq.incrementAndGet();
+                    if (firstAsrDeltaLogged.compareAndSet(false, true)) {
+                        logTl(sessionEpoch, sessionId, "first_asr_delta",
+                                "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                        + " seq=" + seq
+                                        + " deltaLen=" + delta.length()
+                                        + " userTextLen=" + curUserTextLen
+                                        + " delta=" + DuplexTimelineLogger.quoteTruncate(delta, MAX_LOG_TEXT_CHARS)
+                                        + " micFrames=" + micFramesSent.get());
+                    }
+                    logTl(sessionEpoch, sessionId, "asr_delta",
+                            "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " seq=" + seq
+                                    + " deltaLen=" + delta.length()
+                                    + " userTextLen=" + curUserTextLen
+                                    + " delta=" + DuplexTimelineLogger.quoteTruncate(delta, MAX_LOG_TEXT_CHARS)
+                                    + " text=" + DuplexTimelineLogger.quoteTruncate(userTextSnap, MAX_LOG_TEXT_CHARS)
+                                    + " micFrames=" + micFramesSent.get());
+                } else {
+                    firstAsrDeltaLogged.set(false);
+                    asrDeltaSeq.set(0);
+                    logTl(sessionEpoch, sessionId, "asr_final",
+                            "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " textLen=" + curUserTextLen
+                                    + " text=" + DuplexTimelineLogger.quoteTruncate(userTextSnap, MAX_LOG_TEXT_CHARS)
+                                    + " prevUserSpeechSeen=" + prevUserSpeechSeen
+                                    + " micFrames=" + micFramesSent.get());
+                    if (type.endsWith(".stopped") || type.endsWith(".ended")) {
+                        logTl(sessionEpoch, sessionId, "user_speech_end",
+                                "source=transcription_stopped type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                        + " textLen=" + curUserTextLen
+                                        + " micFrames=" + micFramesSent.get());
+                    }
+                }
                 return;
             }
 
             if ("response.canceled".equals(type) || "response.cancelled".equals(type)) {
+                String canceledRespId;
                 synchronized (textLock) {
                     bargeInResponseId = currentResponseId;
+                    canceledRespId = currentResponseId;
                 }
                 bargeInMuted = true;
                 modelResponsePending = false;
                 lastActivityElapsedMs = now;
+                lastDownlinkRxRespId = null;
+                firstModelTextDeltaLogged.set(false);
+                modelTextDeltaSeq.set(0);
+                logTl(sessionEpoch, sessionId, "response_canceled",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " respId=" + DuplexTimelineLogger.sanitizeToken(canceledRespId)
+                                + " respRxPkts=" + respDownlinkRxPackets.get()
+                                + " respRxBytes=" + respDownlinkRxBytes.get()
+                                + " audioBytesPlayed=" + audioBytesPlayed.get());
                 requestDownlinkFlush();
                 return;
             }
@@ -1234,6 +2092,7 @@ final class DoubaoSeeduplexNativeSession {
             String respId = extractResponseId(msg);
 
             if ("response.created".equals(type) || "response.output_item.added".equals(type)) {
+                String effRespId;
                 synchronized (textLock) {
                     if (!respId.isEmpty() && !respId.equals(currentResponseId)) {
                         currentResponseId = respId;
@@ -1242,22 +2101,33 @@ final class DoubaoSeeduplexNativeSession {
                     if (!respId.isEmpty() && !respId.equals(bargeInResponseId)) {
                         bargeInMuted = false;
                     }
+                    effRespId = respId.isEmpty() ? currentResponseId : respId;
                 }
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
+                firstModelTextDeltaLogged.set(false);
+                modelTextDeltaSeq.set(0);
+                logTl(sessionEpoch, sessionId, "response_created",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
                 return;
             }
 
             if ("response.output_audio.started".equals(type) || "response.audio.started".equals(type)) {
+                String effRespId;
                 synchronized (textLock) {
                     if (!respId.isEmpty() && !respId.equals(currentResponseId)) {
                         currentResponseId = respId;
                         assistantTextBuf.setLength(0);
                     }
+                    effRespId = respId.isEmpty() ? currentResponseId : respId;
                 }
                 bargeInMuted = false;
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
+                logTl(sessionEpoch, sessionId, "response_audio_started",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
                 return;
             }
 
@@ -1265,6 +2135,9 @@ final class DoubaoSeeduplexNativeSession {
                     || type.contains("response.text")) {
                 String delta = msg.optString("delta", "");
                 String full = msg.optString("transcript", msg.optString("text", ""));
+                String effRespId;
+                int curAssistantLen;
+                String assistantSnap;
                 synchronized (textLock) {
                     if (!respId.isEmpty() && !respId.equals(currentResponseId)) {
                         currentResponseId = respId;
@@ -1282,13 +2155,40 @@ final class DoubaoSeeduplexNativeSession {
                         assistantTextBuf.append(delta);
                         assistantText = delta;
                     }
+                    effRespId = respId.isEmpty() ? currentResponseId : respId;
+                    assistantSnap = assistantText;
+                    curAssistantLen = assistantSnap.length();
                 }
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
+                if (type.endsWith(".delta")) {
+                    int seq = modelTextDeltaSeq.incrementAndGet();
+                    if (firstModelTextDeltaLogged.compareAndSet(false, true)) {
+                        logTl(sessionEpoch, sessionId, "first_model_text_delta",
+                                "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                        + " seq=" + seq
+                                        + " deltaLen=" + delta.length()
+                                        + " delta=" + DuplexTimelineLogger.quoteTruncate(delta, MAX_LOG_TEXT_CHARS)
+                                        + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
+                    }
+                    logTl(sessionEpoch, sessionId, "model_text_delta",
+                            "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " seq=" + seq
+                                    + " deltaLen=" + delta.length()
+                                    + " textLen=" + curAssistantLen
+                                    + " delta=" + DuplexTimelineLogger.quoteTruncate(delta, MAX_LOG_TEXT_CHARS)
+                                    + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
+                } else {
+                    logTl(sessionEpoch, sessionId, "model_text_done",
+                            "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                    + " textLen=" + curAssistantLen
+                                    + " text=" + DuplexTimelineLogger.quoteTruncate(assistantSnap, MAX_LOG_TEXT_CHARS)
+                                    + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
+                }
                 return;
             }
 
-            if ("response.output_audio.delta".equals(type) || "response.audio.delta".equals(type)) {
+            if (isAudioDelta) {
                 if (bargeInMuted) {
                     boolean isNewResponse;
                     synchronized (textLock) {
@@ -1299,9 +2199,17 @@ final class DoubaoSeeduplexNativeSession {
                         }
                     }
                     if (!isNewResponse) {
+                        int dropped = bargeInDroppedPackets.incrementAndGet();
+                        if (dropped == 1 || dropped % 20 == 0) {
+                            logTl(sessionEpoch, sessionId, "downlink_rx_dropped",
+                                    "reason=barge_in_muted count=" + dropped
+                                            + " respId=" + DuplexTimelineLogger.sanitizeToken(respId));
+                        }
                         return;
                     }
                     bargeInMuted = false;
+                    logTl(sessionEpoch, sessionId, "barge_in_cleared",
+                            "respId=" + DuplexTimelineLogger.sanitizeToken(respId));
                 }
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
@@ -1309,7 +2217,55 @@ final class DoubaoSeeduplexNativeSession {
                 if (!b64.isEmpty()) {
                     byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
                     if (pcm != null && pcm.length > 0) {
+                        String effRespId;
+                        synchronized (textLock) {
+                            effRespId = respId.isEmpty() ? currentResponseId : respId;
+                        }
+                        boolean firstInSession = sessionFirstDownlinkRxLogged.compareAndSet(false, true);
+                        String prevRxRespId = lastDownlinkRxRespId;
+                        boolean newRespAudio = firstInSession
+                                || prevRxRespId == null
+                                || (!effRespId.isEmpty() && !effRespId.equals(prevRxRespId));
+                        int respSeq;
+                        if (newRespAudio) {
+                            lastDownlinkRxRespId = effRespId;
+                            respSeq = downlinkResponseSeq.incrementAndGet();
+                            respDownlinkRxPackets.set(0);
+                            respDownlinkRxBytes.set(0L);
+                            lastDownlinkRxLogElapsedMs = now;
+                        } else {
+                            respSeq = downlinkResponseSeq.get();
+                        }
+                        int totalPktSeq = downlinkRxPackets.incrementAndGet();
+                        long totalRxBytes = downlinkRxBytes.addAndGet(pcm.length);
+                        int respPkt = respDownlinkRxPackets.incrementAndGet();
+                        long respBytes = respDownlinkRxBytes.addAndGet(pcm.length);
                         enqueueDownlink(pcm);
+                        int qBytes;
+                        synchronized (downlinkQueueLock) {
+                            qBytes = downlinkQueuedBytes;
+                        }
+                        if (newRespAudio) {
+                            logTl(sessionEpoch, sessionId, "first_downlink_rx",
+                                    "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                            + " pcmBytes=" + pcm.length
+                                            + " firstInSession=" + firstInSession
+                                            + " respSeq=" + respSeq
+                                            + " queuedBytes=" + qBytes
+                                            + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
+                        } else if (respPkt % DOWNLINK_RX_PACKET_INTERVAL == 0
+                                || (now - lastDownlinkRxLogElapsedMs) >= DOWNLINK_RX_TIME_INTERVAL_MS) {
+                            lastDownlinkRxLogElapsedMs = now;
+                            logTl(sessionEpoch, sessionId, "downlink_rx",
+                                    "seq=" + totalPktSeq
+                                            + " respSeq=" + respSeq
+                                            + " respPkt=" + respPkt
+                                            + " pktBytes=" + pcm.length
+                                            + " respBytes=" + respBytes
+                                            + " totalRxBytes=" + totalRxBytes
+                                            + " queuedBytes=" + qBytes
+                                            + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId));
+                        }
                     }
                 }
                 return;
@@ -1321,16 +2277,130 @@ final class DoubaoSeeduplexNativeSession {
                     || "response.done".equals(type) || "response.completed".equals(type)) {
                 modelResponsePending = false;
                 lastActivityElapsedMs = now;
+                lastDownlinkRxRespId = null;
+                firstModelTextDeltaLogged.set(false);
+                modelTextDeltaSeq.set(0);
+                String effRespId;
+                synchronized (textLock) {
+                    effRespId = respId.isEmpty() ? currentResponseId : respId;
+                }
+                int qBytes;
+                synchronized (downlinkQueueLock) {
+                    qBytes = downlinkQueuedBytes;
+                }
+                logTl(sessionEpoch, sessionId, "response_done",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " respId=" + DuplexTimelineLogger.sanitizeToken(effRespId)
+                                + " respRxPkts=" + respDownlinkRxPackets.get()
+                                + " respRxBytes=" + respDownlinkRxBytes.get()
+                                + " totalRxBytes=" + downlinkRxBytes.get()
+                                + " queuedBytes=" + qBytes
+                                + " audioChunksPlayed=" + audioChunksPlayed.get()
+                                + " audioBytesPlayed=" + audioBytesPlayed.get());
                 return;
             }
 
             if ("error".equals(type)) {
                 lastError = "server_error";
                 Log.w(TAG, "duplex server error type=" + type);
+                String errCode = "";
+                String errType = "";
+                String errMsg = "";
+                JSONObject errObj = msg.optJSONObject("error");
+                if (errObj != null) {
+                    errCode = errObj.optString("code", "");
+                    errType = errObj.optString("type", "");
+                    errMsg = errObj.optString("message", "");
+                } else {
+                    errCode = msg.optString("code", "");
+                    errMsg = msg.optString("message", "");
+                }
+                logTl(sessionEpoch, sessionId, "server_error",
+                        "code=" + DuplexTimelineLogger.sanitizeToken(errCode)
+                                + " errType=" + DuplexTimelineLogger.sanitizeToken(errType)
+                                + " errMsg=" + DuplexTimelineLogger.quoteTruncate(errMsg, MAX_LOG_TEXT_CHARS));
+                return;
+            }
+
+            if (isTextOrAsrDelta) {
+                logTl(sessionEpoch, sessionId, "server_event",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " unknownDelta=true"
+                                + buildSafeServerEventFields(msg));
             }
         } catch (Throwable t) {
             Log.w(TAG, "duplex json parse failed", t);
+            logTl(sessionEpoch, sessionId, "server_json_error",
+                    "errClass=" + t.getClass().getSimpleName()
+                            + " textLen=" + text.length());
         }
+    }
+
+    private static String buildSafeServerEventFields(JSONObject msg) {
+        if (msg == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(96);
+        String eventId = msg.optString("event_id", "");
+        if (!eventId.isEmpty()) {
+            sb.append(" eventId=").append(DuplexTimelineLogger.sanitizeToken(eventId));
+        }
+        String respId = extractResponseId(msg);
+        if (!respId.isEmpty()) {
+            sb.append(" respId=").append(DuplexTimelineLogger.sanitizeToken(respId));
+        }
+        String itemId = msg.optString("item_id", "");
+        if (!itemId.isEmpty()) {
+            sb.append(" itemId=").append(DuplexTimelineLogger.sanitizeToken(itemId));
+        }
+        String status = msg.optString("status", "");
+        if (status.isEmpty()) {
+            JSONObject respObj = msg.optJSONObject("response");
+            if (respObj != null) {
+                status = respObj.optString("status", "");
+            }
+        }
+        if (!status.isEmpty()) {
+            sb.append(" status=").append(DuplexTimelineLogger.sanitizeToken(status));
+        }
+        String role = msg.optString("role", "");
+        if (!role.isEmpty()) {
+            sb.append(" role=").append(DuplexTimelineLogger.sanitizeToken(role));
+        }
+        String name = msg.optString("name", "");
+        if (!name.isEmpty()) {
+            sb.append(" name=").append(DuplexTimelineLogger.sanitizeToken(name));
+        }
+        String callId = msg.optString("call_id", "");
+        if (!callId.isEmpty()) {
+            sb.append(" callId=").append(DuplexTimelineLogger.sanitizeToken(callId));
+        }
+        if (msg.has("audio_start_ms")) {
+            sb.append(" audioStartMs=").append(msg.optLong("audio_start_ms", -1L));
+        }
+        if (msg.has("audio_end_ms")) {
+            sb.append(" audioEndMs=").append(msg.optLong("audio_end_ms", -1L));
+        }
+        if (msg.has("delta")) {
+            Object d = msg.opt("delta");
+            if (d instanceof String) {
+                sb.append(" deltaLen=").append(((String) d).length());
+            }
+        }
+        if (msg.has("code")) {
+            String code = msg.optString("code", "");
+            if (!code.isEmpty()) {
+                sb.append(" code=").append(DuplexTimelineLogger.sanitizeToken(code));
+            }
+        }
+        JSONObject errObj = msg.optJSONObject("error");
+        if (errObj != null) {
+            String ec = errObj.optString("code", errObj.optString("type", ""));
+            if (!ec.isEmpty()) {
+                sb.append(" errCode=").append(DuplexTimelineLogger.sanitizeToken(ec));
+            }
+        }
+        return sb.toString();
     }
 
     private static String extractResponseId(JSONObject msg) {
@@ -1369,6 +2439,8 @@ final class DoubaoSeeduplexNativeSession {
             body.put("user_speech_seen", userSpeechSeen);
             body.put("running", !ended && active && wsReady);
             body.put("ready", !ended && wsReady);
+            body.put("recording", !ended && active && hardwareActiveElapsedMs > 0L && !inputMuted);
+            body.put("playing", !ended && isSpeakingNow());
             body.put("ended", ended);
             if (!endReason.isEmpty()) {
                 body.put("end_reason", endReason);
@@ -1400,8 +2472,24 @@ final class DoubaoSeeduplexNativeSession {
             }
             if (code < 200 || code >= 300) {
                 conn.disconnect();
+                int failNum = telemetryFailCount.incrementAndGet();
+                if (ended || failNum == 1 || failNum % 10 == 0) {
+                    logTl(epoch, currentSessionId, "telemetry_post_fail",
+                            "httpCode=" + code + " ended=" + ended + " count=" + failNum);
+                }
+            } else if (ended) {
+                logTl(epoch, currentSessionId, "telemetry_post_final",
+                        "httpCode=" + code + " micFrames=" + micFramesSent.get()
+                                + " audioBytes=" + audioBytesPlayed.get());
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            int failNum = telemetryFailCount.incrementAndGet();
+            if (ended || failNum == 1 || failNum % 10 == 0) {
+                logTl(epoch, currentSessionId, "telemetry_post_fail",
+                        "ended=" + ended
+                                + " count=" + failNum
+                                + " errClass=" + t.getClass().getSimpleName());
+            }
             if (conn != null) {
                 conn.disconnect();
             }
@@ -1526,7 +2614,25 @@ final class DoubaoSeeduplexNativeSession {
         if (url == null) {
             return "";
         }
-        int q = url.indexOf('?');
-        return q > 0 ? url.substring(0, q) : url;
+        String trimmed = url.trim();
+        int q = trimmed.indexOf('?');
+        if (q >= 0) {
+            trimmed = trimmed.substring(0, q);
+        }
+        int hash = trimmed.indexOf('#');
+        if (hash >= 0) {
+            trimmed = trimmed.substring(0, hash);
+        }
+        int schemeIdx = trimmed.indexOf("://");
+        if (schemeIdx >= 0) {
+            int authStart = schemeIdx + 3;
+            int pathStart = trimmed.indexOf('/', authStart);
+            int authEnd = pathStart >= 0 ? pathStart : trimmed.length();
+            int atIdx = trimmed.lastIndexOf('@', authEnd - 1);
+            if (atIdx >= authStart) {
+                trimmed = trimmed.substring(0, authStart) + trimmed.substring(atIdx + 1);
+            }
+        }
+        return trimmed;
     }
 }

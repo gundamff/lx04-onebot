@@ -267,12 +267,16 @@ public final class WakeSpeechHelper {
             int epoch,
             ConversationOverlayHelper overlay
     ) {
+        final long armStartElapsed = SystemClock.elapsedRealtime();
+        final int reqEp = epoch > 0 ? epoch : 1;
         if (context == null || duplexBody == null || duplexBody.isEmpty()) {
             Log.i(TAG, "realtime_duplex abort missing config");
+            DuplexTimelineLogger.log(context, reqEp, 0L, "duplex_arm_abort", "reason=missing_config");
             return false;
         }
         if (!hasRecordAudioPermission(context)) {
             Log.i(TAG, "realtime_duplex abort RECORD_AUDIO permission missing");
+            DuplexTimelineLogger.log(context, reqEp, 0L, "duplex_arm_abort", "reason=record_audio_permission_missing");
             return false;
         }
         DoubaoSeeduplexNativeSession.Config cfg;
@@ -280,10 +284,17 @@ public final class WakeSpeechHelper {
             cfg = DoubaoSeeduplexNativeSession.Config.fromJson(duplexBody);
         } catch (Throwable t) {
             Log.i(TAG, "realtime_duplex abort invalid config: " + t.getMessage());
+            DuplexTimelineLogger.log(context, reqEp, 0L, "duplex_arm_abort",
+                    "reason=invalid_config errClass=" + t.getClass().getSimpleName());
             return false;
         }
         final Context app = context.getApplicationContext();
+        final Context effCtx = app != null ? app : context;
         final int ep = epoch > 0 ? epoch : 1;
+        DuplexTimelineLogger.log(effCtx, ep, 0L, "duplex_arm_received",
+                "promptLen=" + cfg.systemPrompt.length()
+                        + " hasSystemPrompt=" + (!cfg.systemPrompt.isEmpty())
+                        + " settleMs=" + cfg.minSettleMs);
         synchronized (WakeSpeechHelper.class) {
             stopRecognizerLocked();
             realtimeDuplexNative = true;
@@ -299,7 +310,7 @@ public final class WakeSpeechHelper {
         stopLevelMeterOnly();
         stopRealtimeSpeakerDownlink(0);
         boolean started = DoubaoSeeduplexNativeSession.get().start(
-                app != null ? app : context,
+                effCtx,
                 cfg,
                 ep,
                 overlay,
@@ -311,9 +322,16 @@ public final class WakeSpeechHelper {
                     realtimeDuplexNative = false;
                 }
             }
+            DuplexTimelineLogger.log(effCtx, ep, DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                    "duplex_arm_abort",
+                    "reason=session_start_rejected armCostMs=" + Math.max(0L, SystemClock.elapsedRealtime() - armStartElapsed));
             return false;
         }
-        Log.i(TAG, "realtime_duplex accept epoch=" + ep);
+        final long sid = DoubaoSeeduplexNativeSession.get().getCurrentSessionId();
+        final long armCostMs = Math.max(0L, SystemClock.elapsedRealtime() - armStartElapsed);
+        Log.i(TAG, "realtime_duplex accept epoch=" + ep + " sid=" + sid + " armCostMs=" + armCostMs);
+        DuplexTimelineLogger.log(effCtx, ep, sid, "duplex_accept",
+                "armCostMs=" + armCostMs + " promptLen=" + cfg.systemPrompt.length());
         return true;
     }
 
@@ -329,16 +347,27 @@ public final class WakeSpeechHelper {
             }
             WakeSpeechHelper.class.notifyAll();
         }
+        DuplexTimelineLogger.log(ep, DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                "duplex_stop_req", "source=wake_speech_helper reqEpoch=" + epoch);
         DoubaoSeeduplexNativeSession.get().stop(epoch);
     }
 
     private static void onRealtimeNativeDuplexEnded(int epoch) {
+        int armedSnap;
         synchronized (WakeSpeechHelper.class) {
+            armedSnap = realtimeMicArmedEpoch;
             if (realtimeDuplexNative && (epoch <= 0 || epoch == realtimeMicArmedEpoch)) {
                 realtimeDuplexNative = false;
             }
             WakeSpeechHelper.class.notifyAll();
         }
+        DuplexTimelineLogger.log(
+                realtimeMicContext,
+                epoch,
+                DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                "duplex_ended_cb",
+                "armedEpoch=" + armedSnap + " nativeActive=" + realtimeDuplexNative
+        );
     }
 
     public static boolean armRealtimeMicUplink(Context context, String serviceUrl, int epoch) {
@@ -362,6 +391,13 @@ public final class WakeSpeechHelper {
                 int reqEp = epoch > 0 ? epoch : realtimeMicArmedEpoch;
                 Log.i(TAG, "realtime_mic ignore arm; native duplex active epoch=" + reqEp
                         + " armed=" + realtimeMicArmedEpoch);
+                DuplexTimelineLogger.log(
+                        context,
+                        reqEp,
+                        DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                        "realtime_mic_arm_ignored",
+                        "reason=native_duplex_active armedEpoch=" + realtimeMicArmedEpoch
+                );
                 return true;
             }
             realtimeDuplexNative = false;
@@ -1146,6 +1182,13 @@ public final class WakeSpeechHelper {
             }
         }
         if (stopNative) {
+            DuplexTimelineLogger.log(
+                    realtimeMicContext,
+                    nativeStopEpoch > 0 ? nativeStopEpoch : realtimeMicArmedEpoch,
+                    DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                    "duplex_stop_req",
+                    "source=stop_realtime_mic reqEpoch=" + epoch
+            );
             DoubaoSeeduplexNativeSession.get().stop(nativeStopEpoch);
         }
         stopRealtimeSpeakerDownlink(epoch);

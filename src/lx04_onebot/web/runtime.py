@@ -404,7 +404,25 @@ class PreviewRuntime:
         self._realtime_speaker_play_hook: Callable[[str, int], None] | None = None
         self._realtime_speaker_stop_hook: Callable[[], None] | None = None
         self._realtime_adb_runner: Callable[..., Any] | None = None
+        self._device_telemetry_epoch: int = 0
         self._device_telemetry_prev_orb: str = ""
+        self._device_telemetry_prev_mic_frames: int = 0
+        self._device_telemetry_prev_mic_bytes: int = 0
+        self._device_telemetry_prev_audio_bytes: int = 0
+        self._device_telemetry_prev_audio_chunks: int = 0
+        self._device_telemetry_prev_user_speech: bool = False
+        self._device_telemetry_prev_running: bool | None = None
+        self._device_telemetry_prev_ready: bool | None = None
+        self._device_telemetry_prev_recording: bool | None = None
+        self._device_telemetry_prev_playing: bool | None = None
+        self._device_telemetry_prev_listening: bool | None = None
+        self._device_telemetry_prev_speaking: bool | None = None
+        self._device_telemetry_prev_user_text: str = ""
+        self._device_telemetry_prev_assistant_text: str = ""
+        self._device_telemetry_prev_error: str = ""
+        self._device_telemetry_seen_any: bool = False
+        self._host_tl_file_lock = threading.Lock()
+        self._host_tl_log_path: Path | None = None
         self._listening_capture_active: bool = False
         self._early_filler_cache: FillerAudioCache | None = None
         self._early_filler_cache_dir: Path | None = None
@@ -1328,7 +1346,11 @@ class PreviewRuntime:
                     self._log("WARN", f"音箱端 duplex 停止失败：{exc}")
 
         with self._lock:
+            self._device_telemetry_epoch = 0
             self._device_telemetry_prev_orb = ""
+            self._device_telemetry_prev_mic_frames = 0
+            self._device_telemetry_prev_audio_bytes = 0
+            self._device_telemetry_prev_user_speech = False
             self._listening_capture_active = False
 
         speaker_stopped = False
@@ -3069,6 +3091,26 @@ class PreviewRuntime:
             old = self._realtime_mic_preroll.popleft()
             self._realtime_mic_preroll_bytes -= len(old[0])
 
+    def _reset_device_telemetry_tracking_locked(self, *, reset_orb: bool = True) -> None:
+        self._device_telemetry_epoch = 0
+        if reset_orb:
+            self._device_telemetry_prev_orb = ""
+        self._device_telemetry_prev_mic_frames = 0
+        self._device_telemetry_prev_mic_bytes = 0
+        self._device_telemetry_prev_audio_bytes = 0
+        self._device_telemetry_prev_audio_chunks = 0
+        self._device_telemetry_prev_user_speech = False
+        self._device_telemetry_prev_running = None
+        self._device_telemetry_prev_ready = None
+        self._device_telemetry_prev_recording = None
+        self._device_telemetry_prev_playing = None
+        self._device_telemetry_prev_listening = None
+        self._device_telemetry_prev_speaking = None
+        self._device_telemetry_prev_user_text = ""
+        self._device_telemetry_prev_assistant_text = ""
+        self._device_telemetry_prev_error = ""
+        self._device_telemetry_seen_any = False
+
     def _stop_realtime_host_session_quiet(self, *, preserve_mic_arming: bool = False) -> None:
         with self._lock:
             session = self._realtime_session
@@ -3077,6 +3119,7 @@ class PreviewRuntime:
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
             self._realtime_playback_sink = None
+            self._reset_device_telemetry_tracking_locked(reset_orb=False)
             if preserve_mic_arming:
                 # Keep accepting early device PCM into preroll across restart.
                 self._realtime_mic_arming = True
@@ -3163,49 +3206,377 @@ class PreviewRuntime:
             payload["access_key"] = access_key
         if resource_id:
             payload["resource_id"] = resource_id
+        self._log_host_realtime_tl(
+            "duplex_bootstrap_built",
+            epoch=0,
+            promptLen=len(session_options.system_prompt),
+            hasSystemPrompt=bool(session_options.system_prompt),
+            model=model,
+            voice=voice,
+        )
         return payload
 
+    _HOST_TL_FORBIDDEN_KEYS = frozenset(
+        {
+            "api_key",
+            "access_key",
+            "token",
+            "secret",
+            "password",
+            "system_prompt",
+            "prompt",
+            "instructions",
+            "jev_key",
+            "authorization",
+        }
+    )
+    _HOST_TL_FORBIDDEN_SUBSTRINGS = (
+        "api_key",
+        "apikey",
+        "access_key",
+        "accesskey",
+        "token",
+        "authorization",
+        "secret",
+        "password",
+        "bearer",
+    )
+    _HOST_TL_DEFAULT_LOG_PATH = (
+        Path(__file__).resolve().parents[3] / "_runtime-logs" / "host-realtime-timeline.log"
+    )
+    _HOST_TL_LOG_MAX_BYTES = 4 * 1024 * 1024
+
+    @classmethod
+    def _is_host_tl_forbidden_key(cls, key: str) -> bool:
+        lk = key.strip().lower()
+        if lk in cls._HOST_TL_FORBIDDEN_KEYS:
+            return True
+        return any(sub in lk for sub in cls._HOST_TL_FORBIDDEN_SUBSTRINGS)
+
+    @staticmethod
+    def _quote_truncate(raw: str, max_chars: int = 60) -> str:
+        cleaned = " ".join((raw or "").replace("\r", " ").replace("\n", " ").replace('"', "'").split())
+        if len(cleaned) > max_chars:
+            cleaned = cleaned[:max_chars] + "..."
+        return f'"{cleaned}"'
+
+    @staticmethod
+    def _safe_int(val: Any) -> int:
+        try:
+            return int(val or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _resolve_host_tl_log_path(self) -> Path | None:
+        if self._host_tl_log_path is not None:
+            return self._host_tl_log_path
+        explicit = os.environ.get("LX04_HOST_REALTIME_TL_LOG", "").strip()
+        if explicit:
+            if explicit.lower() in {"0", "off", "none", "false"}:
+                return None
+            return Path(explicit)
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return None
+        return self._HOST_TL_DEFAULT_LOG_PATH
+
+    def _append_host_tl_file(self, line: str) -> None:
+        target = self._resolve_host_tl_log_path()
+        if target is None or not line:
+            return
+        try:
+            with self._host_tl_file_lock:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and target.stat().st_size >= self._HOST_TL_LOG_MAX_BYTES:
+                    rotated = target.with_name(target.name + ".1")
+                    try:
+                        if rotated.exists():
+                            rotated.unlink()
+                        target.replace(rotated)
+                    except OSError:
+                        pass
+                with target.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+        except OSError:
+            pass
+
+    def _log_host_realtime_tl(self, event: str, *, epoch: int = 0, **fields: Any) -> None:
+        now = datetime.now()
+        wall = f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}"
+        mono_ms = int(time.monotonic() * 1000)
+        parts = [
+            "host_realtime_tl",
+            f"epoch={int(epoch or 0)}",
+            f"event={event}",
+            f"monoMs={mono_ms}",
+            f"wall={wall}",
+        ]
+        for key, val in fields.items():
+            if val is None:
+                continue
+            if self._is_host_tl_forbidden_key(key):
+                continue
+            sval = str(val).replace("\r", " ").replace("\n", " ").strip()
+            if sval.lower().startswith("bearer ") or sval.lower().startswith("authorization:"):
+                continue
+            parts.append(f"{key}={sval}")
+        line = f"[{now:%H:%M:%S}.{now.microsecond // 1000:03d}] {' '.join(parts)}"
+        self._log("INFO", line)
+        logger.info("%s", line)
+        print(line, flush=True)
+        self._append_host_tl_file(line)
+
     def ingest_device_native_telemetry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ended = bool(payload.get("ended"))
+        end_reason = str(payload.get("end_reason") or "").strip()
+        last_error = str(payload.get("last_error") or "").strip()
+        orb = str(payload.get("orb_state") or "").strip().lower()
+        if ended and orb not in {"idle", "error"}:
+            orb = "error" if last_error else "idle"
+        mic_epoch = self._safe_int(payload.get("mic_epoch"))
+        mic_frames = self._safe_int(payload.get("mic_frames_sent"))
+        mic_bytes = self._safe_int(payload.get("mic_bytes_sent"))
+        audio_bytes = self._safe_int(payload.get("audio_bytes_played"))
+        audio_chunks = self._safe_int(payload.get("audio_chunks_played"))
+        user_speech_seen = bool(payload.get("user_speech_seen"))
+        running_flag = bool(payload.get("running", False))
+        ready_flag = bool(payload.get("ready", False))
+        user_txt = str(payload.get("user_text") or "").strip()
+        assistant_txt = str(payload.get("assistant_text") or "").strip()
         with self._lock:
             session = self._realtime_session
         if session is None:
+            self._log_host_realtime_tl(
+                "telemetry_dropped",
+                epoch=mic_epoch,
+                reason="no_active_session",
+                orb=orb or "-",
+                micFrames=mic_frames,
+                audioBytes=audio_bytes,
+                ended=ended,
+                lastError=last_error or None,
+            )
             return {"ok": False, "error": "no_active_session"}
         backend = session._backend  # noqa: SLF001
         if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
             backend.ingest_telemetry(payload)
         session.apply_device_native_telemetry(payload)
-        ended = bool(payload.get("ended"))
-        orb = str(payload.get("orb_state") or "").strip().lower()
-        if ended and orb not in {"idle", "error"}:
-            orb = "error" if str(payload.get("last_error") or "").strip() else "idle"
-        if ended:
-            self._stop_realtime_host_session_quiet(preserve_mic_arming=False)
-        if orb not in {"listening", "thinking", "speaking", "idle", "error"}:
-            return {"ok": True, "ended": ended}
-        user_txt = str(payload.get("user_text") or "").strip()
-        assistant_txt = str(payload.get("assistant_text") or "").strip()
+        valid_orb = orb in {"listening", "thinking", "speaking", "idle", "error"}
         with self._lock:
+            if mic_epoch > 0 and self._device_telemetry_epoch > 0 and mic_epoch != self._device_telemetry_epoch:
+                self._reset_device_telemetry_tracking_locked(reset_orb=True)
+            if mic_epoch > 0:
+                self._device_telemetry_epoch = mic_epoch
+            prev_seen_any = self._device_telemetry_seen_any
+            prev_mic_frames = self._device_telemetry_prev_mic_frames
+            prev_mic_bytes = self._device_telemetry_prev_mic_bytes
+            prev_audio_bytes = self._device_telemetry_prev_audio_bytes
+            prev_audio_chunks = self._device_telemetry_prev_audio_chunks
+            prev_user_speech = self._device_telemetry_prev_user_speech
             prev_orb = self._device_telemetry_prev_orb
-            self._device_telemetry_prev_orb = orb
+            prev_running = self._device_telemetry_prev_running
+            prev_ready = self._device_telemetry_prev_ready
+            prev_recording = self._device_telemetry_prev_recording
+            prev_playing = self._device_telemetry_prev_playing
+            prev_listening = self._device_telemetry_prev_listening
+            prev_speaking = self._device_telemetry_prev_speaking
+            prev_user_text = self._device_telemetry_prev_user_text
+            prev_assistant_text = self._device_telemetry_prev_assistant_text
+            prev_error = self._device_telemetry_prev_error
+
         listening_capture = False
-        if orb == "speaking" and assistant_txt:
-            subtitle = assistant_txt
-        elif orb == "thinking":
-            subtitle = assistant_txt or self._thinking_label()
-        elif orb == "listening":
-            if prev_orb in {"speaking"}:
-                subtitle = "等你说话"
-                listening_capture = False
-            elif prev_orb in {"thinking"} or user_txt:
-                subtitle = "正在听"
-                listening_capture = True
+        subtitle = ""
+        if valid_orb:
+            if orb == "speaking" and assistant_txt:
+                subtitle = assistant_txt
+            elif orb == "thinking":
+                subtitle = assistant_txt or self._thinking_label()
+            elif orb == "listening":
+                if prev_orb in {"speaking"}:
+                    subtitle = "等你说话"
+                    listening_capture = False
+                elif prev_orb in {"thinking"} or user_txt:
+                    subtitle = "正在听"
+                    listening_capture = True
+                else:
+                    subtitle = "等你说话" if prev_orb == "listening" and not user_txt else "正在听"
+                    listening_capture = subtitle == "正在听"
+            elif orb == "error":
+                subtitle = last_error or "实时语音异常"
             else:
-                subtitle = "等你说话" if prev_orb == "listening" and not user_txt else "正在听"
-                listening_capture = subtitle == "正在听"
-        elif orb == "error":
-            subtitle = str(payload.get("last_error") or "实时语音异常")
-        else:
-            subtitle = assistant_txt if ended else ""
+                subtitle = assistant_txt if ended else ""
+
+        recording_flag = (
+            bool(payload.get("recording"))
+            if "recording" in payload
+            else bool(running_flag and (mic_frames > prev_mic_frames or (ready_flag and mic_frames > 0)))
+        )
+        playing_flag = (
+            bool(payload.get("playing"))
+            if "playing" in payload
+            else bool(orb == "speaking" or audio_bytes > prev_audio_bytes)
+        )
+        speaking_flag = orb == "speaking" or playing_flag
+
+        changed_fields: list[str] = []
+        if mic_frames != prev_mic_frames:
+            changed_fields.append("mic_frames")
+        if mic_bytes != prev_mic_bytes:
+            changed_fields.append("mic_bytes")
+        if audio_bytes != prev_audio_bytes:
+            changed_fields.append("audio_bytes")
+        if audio_chunks != prev_audio_chunks:
+            changed_fields.append("audio_chunks")
+        if valid_orb and orb != prev_orb:
+            changed_fields.append("orb")
+        if running_flag != prev_running:
+            changed_fields.append("running")
+        if ready_flag != prev_ready:
+            changed_fields.append("ready")
+        if recording_flag != prev_recording:
+            changed_fields.append("recording")
+        if playing_flag != prev_playing:
+            changed_fields.append("playing")
+        if valid_orb and listening_capture != prev_listening:
+            changed_fields.append("listening")
+        if speaking_flag != prev_speaking:
+            changed_fields.append("speaking")
+        if user_speech_seen != prev_user_speech:
+            changed_fields.append("user_speech")
+        if user_txt != prev_user_text:
+            changed_fields.append("user_text")
+        if assistant_txt != prev_assistant_text:
+            changed_fields.append("assistant_text")
+        if last_error != prev_error:
+            changed_fields.append("error")
+        if ended:
+            changed_fields.append("ended")
+
+        with self._lock:
+            self._device_telemetry_seen_any = True
+            self._device_telemetry_prev_mic_frames = mic_frames
+            self._device_telemetry_prev_mic_bytes = mic_bytes
+            self._device_telemetry_prev_audio_bytes = audio_bytes
+            self._device_telemetry_prev_audio_chunks = audio_chunks
+            if user_speech_seen:
+                self._device_telemetry_prev_user_speech = True
+            self._device_telemetry_prev_running = running_flag
+            self._device_telemetry_prev_ready = ready_flag
+            self._device_telemetry_prev_recording = recording_flag
+            self._device_telemetry_prev_playing = playing_flag
+            if valid_orb:
+                self._device_telemetry_prev_orb = orb
+                self._device_telemetry_prev_listening = listening_capture
+            self._device_telemetry_prev_speaking = speaking_flag
+            self._device_telemetry_prev_user_text = user_txt
+            self._device_telemetry_prev_assistant_text = assistant_txt
+            self._device_telemetry_prev_error = last_error
+
+        if prev_mic_frames <= 0 and mic_frames > 0:
+            self._log_host_realtime_tl(
+                "telemetry_mic_frames_active",
+                epoch=mic_epoch,
+                micFrames=mic_frames,
+                micBytes=mic_bytes,
+                orb=orb or "-",
+            )
+        if not prev_user_speech and user_speech_seen:
+            self._log_host_realtime_tl(
+                "telemetry_user_speech_seen",
+                epoch=mic_epoch,
+                micFrames=mic_frames,
+                orb=orb or "-",
+            )
+        if prev_audio_bytes <= 0 and audio_bytes > 0:
+            self._log_host_realtime_tl(
+                "telemetry_audio_bytes_active",
+                epoch=mic_epoch,
+                audioBytes=audio_bytes,
+                audioChunks=audio_chunks,
+                orb=orb or "-",
+            )
+        if (not prev_seen_any) or changed_fields:
+            self._log_host_realtime_tl(
+                "telemetry_update",
+                epoch=mic_epoch,
+                changed=",".join(changed_fields) if changed_fields else "initial",
+                orb=orb or "-",
+                prevOrb=prev_orb or "-",
+                running=running_flag,
+                ready=ready_flag,
+                recording=recording_flag,
+                playing=playing_flag,
+                listening=listening_capture,
+                speaking=speaking_flag,
+                micFrames=mic_frames,
+                micBytes=mic_bytes,
+                audioBytes=audio_bytes,
+                audioChunks=audio_chunks,
+                userSpeech=user_speech_seen,
+                userTextLen=len(user_txt),
+                assistantTextLen=len(assistant_txt),
+                userText=(
+                    self._quote_truncate(user_txt, 60)
+                    if ("user_text" in changed_fields and user_txt)
+                    else None
+                ),
+                assistantText=(
+                    self._quote_truncate(assistant_txt, 60)
+                    if ("assistant_text" in changed_fields and assistant_txt)
+                    else None
+                ),
+                lastError=last_error or None,
+                ended=True if ended else None,
+            )
+        if (last_error and last_error != prev_error) or (orb == "error" and prev_orb != "error"):
+            self._log_host_realtime_tl(
+                "telemetry_error",
+                epoch=mic_epoch,
+                error=last_error or "error_orb",
+                orb=orb or "-",
+                micFrames=mic_frames,
+                audioBytes=audio_bytes,
+            )
+        if ended:
+            self._log_host_realtime_tl(
+                "telemetry_ended",
+                epoch=mic_epoch,
+                reason=end_reason or "-",
+                orb=orb or "-",
+                micFrames=mic_frames,
+                audioBytes=audio_bytes,
+                lastError=last_error or None,
+            )
+            self._stop_realtime_host_session_quiet(preserve_mic_arming=False)
+        if not valid_orb:
+            return {"ok": True, "ended": ended}
+        if orb != prev_orb:
+            self._log_host_realtime_tl(
+                "telemetry_orb_changed",
+                epoch=mic_epoch,
+                prevOrb=prev_orb or "-",
+                orb=orb,
+                listening=listening_capture,
+                speaking=speaking_flag,
+                micFrames=mic_frames,
+                audioBytes=audio_bytes,
+            )
+        if orb == "speaking" and prev_orb != "speaking":
+            self._log_host_realtime_tl(
+                "telemetry_orb_speaking",
+                epoch=mic_epoch,
+                prevOrb=prev_orb or "-",
+                audioBytes=audio_bytes,
+                audioChunks=audio_chunks,
+            )
+        if prev_listening is not None and listening_capture != prev_listening:
+            self._log_host_realtime_tl(
+                "telemetry_listening_changed",
+                epoch=mic_epoch,
+                listening=listening_capture,
+                prevListening=prev_listening,
+                orb=orb,
+                prevOrb=prev_orb or "-",
+            )
         with self._lock:
             if orb == "listening":
                 self._listening_capture_active = bool(listening_capture)
@@ -3273,6 +3644,15 @@ class PreviewRuntime:
         data["handoff_enabled"] = handoff_enabled
         data["device_handoff"] = device_handoff
         data["playback_sink"] = playback_sink
+        backend = session._backend  # noqa: SLF001
+        if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
+            tsnap = backend.telemetry_snapshot()
+            if "recording" in tsnap:
+                data["recording"] = bool(tsnap.get("recording"))
+            if "playing" in tsnap:
+                data["playing"] = bool(tsnap.get("playing"))
+            if "mic_epoch" in tsnap:
+                data["mic_epoch"] = self._safe_int(tsnap.get("mic_epoch"))
         return data
 
     def start_realtime_host_session(
@@ -3477,7 +3857,16 @@ class PreviewRuntime:
             self._realtime_mic_arming = True
         try:
             self._run_on_ws_loop(session.start(), timeout=20.0)
-        except Exception:
+        except Exception as exc:
+            self._log_host_realtime_tl(
+                "host_session_start_failed",
+                epoch=0,
+                provider=eff_backend.provider_name,
+                sink=sink_name,
+                deviceHandoff=bool(device_handoff),
+                deviceNative=bool(use_device_native),
+                errClass=type(exc).__name__,
+            )
             with self._lock:
                 self._clear_realtime_mic_preroll_locked()
             try:
@@ -3491,6 +3880,7 @@ class PreviewRuntime:
             self._realtime_device_handoff = bool(device_handoff)
             self._realtime_playback_sink_name = sink_name
             self._realtime_playback_sink = eff_sink
+            self._reset_device_telemetry_tracking_locked(reset_orb=True)
             pending_mic = list(self._realtime_mic_preroll)
             self._realtime_mic_preroll.clear()
             self._realtime_mic_preroll_bytes = 0
@@ -3502,6 +3892,14 @@ class PreviewRuntime:
             "INFO",
             f"[Mode 3] 实时语音宿主机消费循环已启动（provider={session.provider_name}, sink={sink_name}, device_handoff={bool(device_handoff)}）",
         )
+        self._log_host_realtime_tl(
+            "host_session_start",
+            epoch=0,
+            provider=session.provider_name,
+            sink=sink_name,
+            deviceHandoff=bool(device_handoff),
+            deviceNative=bool(use_device_native),
+        )
         return self.realtime_host_status()
 
     def stop_realtime_host_session(self) -> dict[str, Any]:
@@ -3509,16 +3907,25 @@ class PreviewRuntime:
         with self._lock:
             session = self._realtime_session
             sink_to_close = self._realtime_playback_sink
+            prev_sink_name = self._realtime_playback_sink_name
+            prev_epoch = self._device_telemetry_epoch
             self._realtime_session = None
             self._realtime_device_handoff = False
             self._realtime_playback_sink_name = ""
             self._realtime_playback_sink = None
+            self._reset_device_telemetry_tracking_locked(reset_orb=True)
             self._clear_realtime_mic_preroll_locked()
 
         if session is not None:
             provider = session.provider_name
             self._run_on_ws_loop(session.stop(), timeout=10.0)
             self._log("INFO", f"[Mode 3] 实时语音宿主机消费循环已停止（provider={provider}）")
+            self._log_host_realtime_tl(
+                "host_session_stop",
+                epoch=prev_epoch,
+                provider=provider,
+                sink=prev_sink_name or "-",
+            )
         if isinstance(sink_to_close, SpeakerStreamRealtimePlaybackSink):
             sink_to_close.close()
         return self.realtime_host_status()
@@ -3634,8 +4041,14 @@ class PreviewRuntime:
         """Trigger immediate barge-in interruption on the active Mode 3 realtime session."""
         with self._lock:
             session = self._realtime_session
+            epoch = self._device_telemetry_epoch
         if session is None or not session.is_running:
             raise ValueError("实时语音会话未启动。")
+        self._log_host_realtime_tl(
+            "host_session_interrupt",
+            epoch=epoch,
+            provider=session.provider_name,
+        )
         self._run_on_ws_loop(session.interrupt(), timeout=5.0)
         return self.realtime_host_status()
 
