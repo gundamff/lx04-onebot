@@ -41,6 +41,35 @@ final class MiniJson {
         return sb.toString();
     }
 
+    static Object parseValue(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        Parser parser = new Parser(raw);
+        Object value = parser.parseValue(0);
+        parser.skipWs();
+        if (!parser.eof()) {
+            throw new IllegalArgumentException("Unexpected trailing JSON content at index " + parser.pos);
+        }
+        return value;
+    }
+
+    /**
+     * Canonical JSON array/object for realtime {@code local_tools} (never {@link List#toString()}).
+     */
+    static String encodeLocalToolsField(Object toolsRaw) {
+        if (toolsRaw == null) {
+            return "";
+        }
+        if (toolsRaw instanceof String) {
+            return ((String) toolsRaw).trim();
+        }
+        if (toolsRaw instanceof List || toolsRaw instanceof Map) {
+            return stringify(toolsRaw);
+        }
+        return "";
+    }
+
     static String getString(Map<String, Object> map, String key, String defaultVal) {
         if (map == null || key == null || !map.containsKey(key)) {
             return defaultVal;

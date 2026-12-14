@@ -520,6 +520,8 @@ final class SpeakerApiContract {
         final long realtimeMinSettleMs;
         final long realtimeIdleTimeoutMs;
         final long realtimeMaxDurationMs;
+        /** Canonical JSON array string for realtime session tools (e.g. run_local_agent_task). */
+        final String realtimeLocalToolsJson;
 
         SyncedDeviceConfig(
                 long configVersion,
@@ -547,7 +549,8 @@ final class SpeakerApiContract {
                 String realtimeResourceId,
                 long realtimeMinSettleMs,
                 long realtimeIdleTimeoutMs,
-                long realtimeMaxDurationMs
+                long realtimeMaxDurationMs,
+                String realtimeLocalToolsJson
         ) {
             this.configVersion = Math.max(0L, configVersion);
             this.updatedAtMs = Math.max(0L, updatedAtMs);
@@ -579,6 +582,8 @@ final class SpeakerApiContract {
             this.realtimeMaxDurationMs = realtimeMaxDurationMs > 0L
                     ? Math.max(30_000L, Math.min(3_600_000L, realtimeMaxDurationMs))
                     : 900_000L;
+            this.realtimeLocalToolsJson =
+                    realtimeLocalToolsJson == null ? "" : realtimeLocalToolsJson.trim();
         }
 
         static SyncedDeviceConfig empty() {
@@ -608,7 +613,8 @@ final class SpeakerApiContract {
                     "",
                     -1L,
                     45_000L,
-                    900_000L
+                    900_000L,
+                    ""
             );
         }
 
@@ -771,6 +777,11 @@ final class SpeakerApiContract {
                     ? MiniJson.getLong(rt, "max_duration_ms", prev.realtimeMaxDurationMs)
                     : prev.realtimeMaxDurationMs;
 
+            String localToolsJson = prev.realtimeLocalToolsJson;
+            if (rt.containsKey("local_tools")) {
+                localToolsJson = MiniJson.encodeLocalToolsField(rt.get("local_tools"));
+            }
+
             return new SyncedDeviceConfig(
                     version,
                     updatedAt,
@@ -797,7 +808,8 @@ final class SpeakerApiContract {
                     resourceId,
                     minSettleMs,
                     idleMs,
-                    maxMs
+                    maxMs,
+                    localToolsJson
             );
         }
 
@@ -861,6 +873,16 @@ final class SpeakerApiContract {
             m.put("idle_timeout_ms", realtimeIdleTimeoutMs);
             m.put("max_duration_ms", realtimeMaxDurationMs);
             m.put("local_initiated", true);
+            if (!realtimeLocalToolsJson.isEmpty()) {
+                try {
+                    Object tools = MiniJson.parseValue(realtimeLocalToolsJson);
+                    if (tools instanceof java.util.List && !((java.util.List<?>) tools).isEmpty()) {
+                        m.put("local_tools", tools);
+                    }
+                } catch (Throwable ignored) {
+                    // omit malformed local_tools from local start body
+                }
+            }
             return m;
         }
 
@@ -894,6 +916,16 @@ final class SpeakerApiContract {
             rt.put("min_settle_ms", realtimeMinSettleMs);
             rt.put("idle_timeout_ms", realtimeIdleTimeoutMs);
             rt.put("max_duration_ms", realtimeMaxDurationMs);
+            if (!realtimeLocalToolsJson.isEmpty()) {
+                try {
+                    Object tools = MiniJson.parseValue(realtimeLocalToolsJson);
+                    if (tools != null) {
+                        rt.put("local_tools", tools);
+                    }
+                } catch (Throwable ignored) {
+                    // skip malformed persisted tools
+                }
+            }
             root.put("realtime", rt);
             return MiniJson.stringify(root);
         }

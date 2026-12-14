@@ -232,7 +232,7 @@ final class DoubaoSeeduplexNativeSession {
             long maxMs = MiniJson.getLong(body, "max_duration_ms", DEFAULT_MAX_DURATION_MS);
             boolean localInit = MiniJson.getBoolean(body, "local_initiated", false);
             Object toolsRaw = body.get("local_tools");
-            String toolsJson = toolsRaw != null ? String.valueOf(toolsRaw) : "";
+            String toolsJson = MiniJson.encodeLocalToolsField(toolsRaw);
             return new Config(
                     ep,
                     model,
