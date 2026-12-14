@@ -16,6 +16,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from lx04_onebot import __version__
 from lx04_onebot.asr import (
@@ -427,6 +428,9 @@ class PreviewRuntime:
         self._early_filler_cache: FillerAudioCache | None = None
         self._early_filler_cache_dir: Path | None = None
         self._reply_router: JevReplyRouter | None = None
+        self._last_speaker_client_ip: str = ""
+        self._phonebox_instant_switch_cache: dict[tuple[str, str], int] = {}
+        self._allow_background_device_sync_in_tests: bool = False
 
         self.config: AppConfig = self._load_initial_config()
         self._reply_router = JevReplyRouter(self.config.reply_router, secrets_file=self.secrets_path)
@@ -844,6 +848,10 @@ class PreviewRuntime:
                     takeover_on_arbitration_won=bool(
                         wake.get("takeover_on_arbitration_won", cfg.pipeline.takeover_on_arbitration_won)
                     ),
+                    wake_trigger_policy=(
+                        str(wake.get("wake_trigger_policy", cfg.pipeline.wake_trigger_policy)).strip().lower()
+                        or cfg.pipeline.wake_trigger_policy
+                    ),
                     asr_timeout_seconds=float(
                         wake.get("asr_timeout_seconds", cfg.pipeline.asr_timeout_seconds)
                     ),
@@ -967,8 +975,9 @@ class PreviewRuntime:
             self._reset_persistent_reverse_ws()
             self._log(
                 "INFO",
-                f"基础设置已保存至 {self.local_config_path}（唤醒={new_cfg.pipeline.wake_source}, 派生模式={new_cfg.conversation.mode}, 主动={new_cfg.proactive.mode}, OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
+                f"基础设置已保存至 {self.local_config_path}（唤醒={new_cfg.pipeline.wake_source}, 派生模式={new_cfg.conversation.mode}, 触发策略={new_cfg.pipeline.wake_trigger_policy}, 主动={new_cfg.proactive.mode}, OneBot={new_cfg.onebot.mode}, TTS={new_cfg.tts.provider}）",
             )
+            self._schedule_device_config_sync("settings_updated")
             return self.get_basic_settings_payload()
 
     def reset_basic_settings(self, *, provided_pin: str | None = None) -> dict[str, Any]:
@@ -985,6 +994,7 @@ class PreviewRuntime:
             self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
             self._log("WARN", "已将基础设置恢复为默认模板值（未改动仓库示例文件）")
+            self._schedule_device_config_sync("settings_reset")
             return self.get_basic_settings_payload()
 
     def test_connection(self) -> dict[str, Any]:
@@ -1337,10 +1347,17 @@ class PreviewRuntime:
         except Exception as exc:
             self._log("DEBUG", f"wake bridge stop-turn 跳过：{exc}")
         if (was_device_native or was_device_handoff) and not bridge_notified and stop_speaker:
+            with self._lock:
+                last_spk_ip = self._last_speaker_client_ip
             speak_hint_duplex = (self.config.proactive.speak_base_url_hint or "").strip()
+            target_duplex_url = ""
             if speak_hint_duplex.startswith(("http://", "https://")) and "<" not in speak_hint_duplex:
+                target_duplex_url = speak_hint_duplex
+            elif last_spk_ip:
+                target_duplex_url = f"http://{last_spk_ip}:8876"
+            if target_duplex_url:
                 try:
-                    SpeakerApkClient(speak_hint_duplex, timeout=2.0).stop_realtime_duplex(mic_epoch=0)
+                    SpeakerApkClient(target_duplex_url, timeout=2.0).stop_realtime_duplex(mic_epoch=0)
                     device_duplex_stopped = True
                 except Exception as exc:
                     self._log("WARN", f"音箱端 duplex 停止失败：{exc}")
@@ -2819,10 +2836,12 @@ class PreviewRuntime:
             validate_config(new_cfg)
             save_config_toml(new_cfg, self.local_config_path)
             self.config = new_cfg
+            self._phonebox_instant_switch_cache.clear()
             self._log(
                 "INFO",
                 f"PhoneBox 集成配置已更新（agent={new_pb.agent_url}, wake_page={new_pb.orb_page_id}, dsh_pet={new_pb.dsh_pet_page_id}, idle={new_pb.idle_return_seconds}s）",
             )
+            self._schedule_device_config_sync("phonebox_updated")
             return asdict(new_pb)
 
     def install_phonebox_page(
@@ -3032,10 +3051,16 @@ class PreviewRuntime:
             tts_sec = int((tts_duration_ms or 0) / 1000)
             min_idle = max(300, int(pb.idle_return_seconds or 300), min(900, tts_sec + 60))
             if goto_orb:
-                try:
-                    client.ensure_instant_switch(orb_page_id=target_page, min_idle_sec=min_idle)
-                except Exception as exc:
-                    phonebox_error = str(exc)
+                cache_key = (eff_agent, target_page)
+                with self._lock:
+                    cached_idle = self._phonebox_instant_switch_cache.get(cache_key, 0)
+                if cached_idle < min_idle:
+                    try:
+                        client.ensure_instant_switch(orb_page_id=target_page, min_idle_sec=min_idle)
+                        with self._lock:
+                            self._phonebox_instant_switch_cache[cache_key] = min_idle
+                    except Exception as exc:
+                        phonebox_error = str(exc)
                 try:
                     client.goto_page(target_page, countdown=0)
                     phonebox_goto_ok = True
@@ -3216,6 +3241,218 @@ class PreviewRuntime:
         )
         return payload
 
+    @staticmethod
+    def _normalize_speaker_client_ip(raw_ip: str) -> str:
+        ip = (raw_ip or "").strip()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        if not ip or ip in {"127.0.0.1", "::1", "0.0.0.0", "localhost"}:
+            return ""
+        return ip
+
+    @staticmethod
+    def _rewrite_loopback_url_for_device(url: str, fallback_origin: str) -> str:
+        raw = (url or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        try:
+            parsed = urlparse(raw)
+        except Exception:
+            return ""
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return ""
+        host = parsed.hostname.lower()
+        if host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
+            return raw
+        try:
+            fb = urlparse((fallback_origin or "").strip())
+            fb_host = (fb.hostname or "").strip()
+        except Exception:
+            fb_host = ""
+        if not fb_host or fb_host.lower() in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}:
+            return ""
+        port_part = f":{parsed.port}" if parsed.port else ""
+        path_part = parsed.path.rstrip("/") if parsed.path and parsed.path != "/" else ""
+        return f"{parsed.scheme}://{fb_host}{port_part}{path_part}"
+
+    def build_device_sync_config(
+        self,
+        *,
+        service_origin: str = "",
+        phonebox_agent_url: str = "",
+        asr_mode: str = "",
+        ui_mode: str = "",
+        wake_ack_mode: str = "",
+        min_settle_ms: int | None = None,
+        wake_epoch_floor: int = 0,
+        local_wake_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Build complete config sync payload pushed from PC to speaker :8876/v1/config/sync.
+
+        Contains realtime Doubao credentials when configured (loopback/bridge sync only;
+        never logged in plain text).
+        """
+        cfg = self.config
+        origin = (service_origin or "").strip().rstrip("/") or self.resolve_public_base_url()
+        raw_pb = (phonebox_agent_url or "").strip() or (
+            cfg.phonebox.agent_url if cfg.phonebox.enabled else ""
+        )
+        device_pb_url = self._rewrite_loopback_url_for_device(raw_pb, origin) if raw_pb else ""
+
+        if local_wake_enabled is None:
+            env_flag = os.environ.get("LX04_DEVICE_LOCAL_WAKE", "1").strip().lower()
+            eff_local_wake = env_flag not in {"0", "false", "no", "off"}
+        else:
+            eff_local_wake = bool(local_wake_enabled)
+
+        eff_asr_mode = (asr_mode or os.environ.get("LX04_ASR_MODE", "official_intercept")).strip().lower()
+        if eff_asr_mode not in {"official_intercept", "audiorecord"}:
+            eff_asr_mode = "official_intercept"
+        eff_ui_mode = (ui_mode or os.environ.get("LX04_UI_MODE", "auto")).strip().lower()
+        if eff_ui_mode not in {"auto", "phonebox_page", "kiosk_activity"}:
+            eff_ui_mode = "auto"
+        eff_wake_ack_mode = (
+            wake_ack_mode or os.environ.get("LX04_OFFICIAL_WAKE_ACK_MODE", "allow_short")
+        ).strip().lower()
+        if eff_wake_ack_mode not in {"allow_short", "suppress"}:
+            eff_wake_ack_mode = "allow_short"
+
+        provider = (cfg.realtime.provider or "").strip().lower()
+        endpoint = (cfg.realtime.endpoint_url or "").strip()
+        if (
+            not endpoint
+            or "<REALTIME_BACKEND_HOST>" in endpoint.upper()
+            or endpoint.lower().startswith("loopback://")
+        ):
+            endpoint = DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT
+        model = (cfg.realtime.model or "").strip() or DEFAULT_DOUBAO_SEEDUPLEX_MODEL
+        voice = (cfg.realtime.voice or "").strip()
+        if not voice or voice.lower() == "default":
+            voice = DEFAULT_DOUBAO_SEEDUPLEX_VOICE
+        session_options = RealtimeSessionOptions.from_config(cfg.realtime)
+
+        rt_payload: dict[str, Any] = {
+            "provider": provider,
+            "endpoint_url": endpoint,
+            "model": model,
+            "voice": voice,
+            "system_prompt": session_options.system_prompt,
+            "telemetry_origin": origin,
+            "idle_timeout_ms": 45_000,
+            "max_duration_ms": 900_000,
+        }
+        if min_settle_ms is not None:
+            rt_payload["min_settle_ms"] = int(min_settle_ms)
+
+        has_api_key = False
+        if provider == "doubao_seeduplex":
+            api_key = cfg.realtime.resolve_api_key(secrets_file=self.secrets_path)
+            if api_key:
+                has_api_key = True
+                rt_payload["api_key"] = api_key
+                tmp = DoubaoSeeduplexRealtimeBackend(cfg.realtime, secrets_file=self.secrets_path)
+                app_id, access_key, resource_id = tmp._resolve_optional_legacy_fields()  # noqa: SLF001
+                if app_id:
+                    rt_payload["app_id"] = app_id
+                if access_key:
+                    rt_payload["access_key"] = access_key
+                if resource_id:
+                    rt_payload["resource_id"] = resource_id
+            else:
+                rt_payload["clear_api_key"] = True
+        else:
+            rt_payload["clear_api_key"] = True
+
+        payload: dict[str, Any] = {
+            "updated_at_ms": int(time.time() * 1000),
+            "conversation_mode": cfg.conversation.mode,
+            "handoff_after_xiaoai_wake": bool(cfg.realtime.handoff_after_xiaoai_wake),
+            "local_wake_enabled": eff_local_wake,
+            "wake_trigger_policy": cfg.pipeline.wake_trigger_policy,
+            "asr_mode": eff_asr_mode,
+            "ui_mode": eff_ui_mode,
+            "wake_ack_mode": eff_wake_ack_mode,
+            "host_origin": origin,
+            "phonebox_agent_url": device_pb_url,
+            "phonebox_orb_page": (cfg.phonebox.orb_page_id or DEFAULT_ORB_PAGE_ID).strip(),
+            "phonebox_home_page": (cfg.phonebox.home_page or "1").strip(),
+            "wake_epoch_floor": max(0, int(wake_epoch_floor or 0)),
+            "realtime": rt_payload,
+        }
+        self._log_host_realtime_tl(
+            "device_config_payload_built",
+            epoch=0,
+            mode=cfg.conversation.mode,
+            handoff=bool(cfg.realtime.handoff_after_xiaoai_wake),
+            localWake=eff_local_wake,
+            wakePolicy=cfg.pipeline.wake_trigger_policy,
+            provider=provider or "-",
+            keyConfigured=has_api_key,
+            promptLen=len(session_options.system_prompt),
+            pbDirect=bool(device_pb_url),
+            orbPage=payload["phonebox_orb_page"],
+        )
+        return payload
+
+    def push_device_config_sync(self, *, reason: str = "manual") -> dict[str, Any]:
+        """Push latest config to speaker via wake-bridge control server or direct LAN fallback."""
+        bridge_notified = False
+        direct_synced = False
+        direct_error = ""
+        try:
+            from lx04_onebot.wake_bridge_control import request_wake_bridge_sync_config
+
+            bridge_notified = bool(request_wake_bridge_sync_config(reason))
+        except Exception:
+            bridge_notified = False
+
+        if not bridge_notified:
+            with self._lock:
+                speak_hint = (self.config.proactive.speak_base_url_hint or "").strip()
+                last_spk_ip = self._last_speaker_client_ip
+            target_url = ""
+            if speak_hint.startswith(("http://", "https://")) and "<" not in speak_hint and ">" not in speak_hint:
+                target_url = speak_hint
+            elif last_spk_ip:
+                target_url = f"http://{last_spk_ip}:8876"
+            if target_url:
+                try:
+                    sync_payload = self.build_device_sync_config()
+                    SpeakerApkClient(target_url, timeout=3.0).sync_config(sync_payload)
+                    direct_synced = True
+                except Exception as exc:
+                    direct_error = str(exc) or exc.__class__.__name__
+        self._log_host_realtime_tl(
+            "device_config_sync_dispatch",
+            epoch=0,
+            reason=reason,
+            bridgeNotified=bridge_notified,
+            directSynced=direct_synced,
+            directError=direct_error or None,
+        )
+        return {
+            "ok": bridge_notified or direct_synced,
+            "bridge_notified": bridge_notified,
+            "direct_synced": direct_synced,
+            "direct_error": direct_error,
+        }
+
+    def _schedule_device_config_sync(self, reason: str) -> None:
+        if "PYTEST_CURRENT_TEST" in os.environ and not self._allow_background_device_sync_in_tests:
+            return
+
+        def _worker() -> None:
+            try:
+                self.push_device_config_sync(reason=reason)
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_worker,
+            name=f"lx04-device-cfg-sync-{reason}",
+            daemon=True,
+        ).start()
+
     _HOST_TL_FORBIDDEN_KEYS = frozenset(
         {
             "api_key",
@@ -3325,7 +3562,16 @@ class PreviewRuntime:
         print(line, flush=True)
         self._append_host_tl_file(line)
 
-    def ingest_device_native_telemetry(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def ingest_device_native_telemetry(
+        self,
+        payload: dict[str, Any],
+        *,
+        client_ip: str = "",
+    ) -> dict[str, Any]:
+        norm_ip = self._normalize_speaker_client_ip(client_ip)
+        if norm_ip:
+            with self._lock:
+                self._last_speaker_client_ip = norm_ip
         ended = bool(payload.get("ended"))
         end_reason = str(payload.get("end_reason") or "").strip()
         last_error = str(payload.get("last_error") or "").strip()
@@ -3340,10 +3586,39 @@ class PreviewRuntime:
         user_speech_seen = bool(payload.get("user_speech_seen"))
         running_flag = bool(payload.get("running", False))
         ready_flag = bool(payload.get("ready", False))
+        local_initiated = bool(payload.get("local_initiated", False))
         user_txt = str(payload.get("user_text") or "").strip()
         assistant_txt = str(payload.get("assistant_text") or "").strip()
         with self._lock:
             session = self._realtime_session
+            can_auto_attach = (
+                session is None
+                and not ended
+                and local_initiated
+                and self.config.conversation.mode == ConversationMode.REALTIME_VOICE.value
+                and (self.config.realtime.provider or "").strip().lower() == "doubao_seeduplex"
+            )
+        if can_auto_attach:
+            try:
+                self.start_realtime_host_session(
+                    device_handoff=True,
+                    device_native_duplex=True,
+                    playback_sink_mode="device_native",
+                )
+                self._log_host_realtime_tl(
+                    "device_local_session_attached",
+                    epoch=mic_epoch,
+                    orb=orb or "-",
+                    clientIp=norm_ip or "-",
+                )
+            except Exception as exc:
+                self._log_host_realtime_tl(
+                    "device_local_session_attach_failed",
+                    epoch=mic_epoch,
+                    errClass=type(exc).__name__,
+                )
+            with self._lock:
+                session = self._realtime_session
         if session is None:
             self._log_host_realtime_tl(
                 "telemetry_dropped",

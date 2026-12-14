@@ -154,6 +154,14 @@ class SpeakerApkClient:
             {"mic_epoch": int(mic_epoch)},
         )
 
+    def sync_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Push synced runtime/realtime config to the Speaker APK (POST /v1/config/sync)."""
+        return self._request_json("POST", "/v1/config/sync", payload)
+
+    def config_status(self) -> dict[str, Any]:
+        """Read secret-free synced config status from the Speaker APK (GET /v1/config)."""
+        return self._request_json("GET", "/v1/config")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(

@@ -41,6 +41,7 @@ Write-Host "Saved pre-Mode-3 state to $StateFile (previous aivs=[$($prevState.pe
 & $adb -s $Serial shell cmd appops set net.oxog.phonebox.deskpanel PLAY_AUDIO ignore
 & $adb -s $Serial shell cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow
 & $adb -s $Serial shell pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO
+& $adb -s $Serial shell pm grant io.github.gundamff.lx04onebot android.permission.READ_LOGS
 
 # 3. Restart MicoLauncher cleanly to pick up persist.mi.aivs.ip=127.0.0.1
 & $adb -s $Serial shell am force-stop com.xiaomi.micolauncher

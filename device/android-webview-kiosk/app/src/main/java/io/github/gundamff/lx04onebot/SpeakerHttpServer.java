@@ -42,6 +42,14 @@ final class SpeakerHttpServer {
     private final ProactiveSpeakCoordinator coordinator;
     private final Logger logger;
     private final MicControl micControl;
+    private final ConfigControl configControl;
+
+    /** In-process device-local config sync control (pure Java; zero Android imports). */
+    interface ConfigControl {
+        Map<String, Object> syncConfig(Map<String, Object> body, String clientIp);
+
+        Map<String, Object> getConfigStatus(String clientIp);
+    }
 
     /** In-process mic arm. Implemented by the service so this class stays free of Android imports. */
     interface MicControl {
@@ -78,7 +86,7 @@ final class SpeakerHttpServer {
             ProactiveSpeakCoordinator coordinator,
             Logger logger
     ) {
-        this(bindHost, port, coordinator, logger, null);
+        this(bindHost, port, coordinator, logger, null, null);
     }
 
     SpeakerHttpServer(
@@ -88,10 +96,22 @@ final class SpeakerHttpServer {
             Logger logger,
             MicControl micControl
     ) {
+        this(bindHost, port, coordinator, logger, micControl, null);
+    }
+
+    SpeakerHttpServer(
+            String bindHost,
+            int port,
+            ProactiveSpeakCoordinator coordinator,
+            Logger logger,
+            MicControl micControl,
+            ConfigControl configControl
+    ) {
         this.bindHost = (bindHost == null || bindHost.trim().isEmpty()) ? "0.0.0.0" : bindHost.trim();
         this.requestedPort = port;
         this.coordinator = coordinator;
         this.micControl = micControl;
+        this.configControl = configControl;
         this.logger = logger != null ? logger : new Logger() {
             @Override public void info(String msg) {}
             @Override public void warn(String msg) {}
@@ -308,9 +328,71 @@ final class SpeakerHttpServer {
             return dispatchRealtimeDuplex(req, path);
         }
 
+        if (SpeakerApiContract.ROUTE_CONFIG_SYNC.equals(path)
+                || SpeakerApiContract.ROUTE_CONFIG_STATUS.equals(path)) {
+            return dispatchConfig(req, path, clientIp);
+        }
+
         return new ProactiveSpeakCoordinator.ApiResponse(
                 404, errorBody("not_found", "Unknown route: " + path)
         );
+    }
+
+    private ProactiveSpeakCoordinator.ApiResponse dispatchConfig(
+            ParsedRequest req,
+            String path,
+            String clientIp
+    ) {
+        if (configControl == null) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    503, errorBody("config_sync_unavailable", "Device config sync is not wired")
+            );
+        }
+        if (SpeakerApiContract.ROUTE_CONFIG_STATUS.equals(path)) {
+            if (!"GET".equals(req.method)) {
+                return new ProactiveSpeakCoordinator.ApiResponse(
+                        405, errorBody("method_not_allowed", "Use GET for " + path)
+                );
+            }
+            try {
+                Map<String, Object> status = configControl.getConfigStatus(clientIp);
+                return new ProactiveSpeakCoordinator.ApiResponse(200, status);
+            } catch (Throwable t) {
+                logger.warn("SpeakerHttpServer config status failed err=" + t.getClass().getSimpleName());
+                return new ProactiveSpeakCoordinator.ApiResponse(
+                        500, errorBody("config_status_failed", t.getMessage() != null ? t.getMessage() : "failed")
+                );
+            }
+        }
+        if (!"POST".equals(req.method)) {
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    405, errorBody("method_not_allowed", "Use POST for " + path)
+            );
+        }
+        Map<String, Object> body;
+        try {
+            body = MiniJson.parseObject(req.body == null || req.body.isEmpty() ? "{}" : req.body);
+        } catch (IllegalArgumentException iae) {
+            return new ProactiveSpeakCoordinator.ApiResponse(400, errorBody("invalid_request", iae.getMessage()));
+        }
+        try {
+            // Never log req.body or secrets (api_key / access_key / system_prompt).
+            Map<String, Object> status = configControl.syncConfig(body, clientIp);
+            logger.info("SpeakerHttpServer config sync ok mode=" + status.get("conversation_mode")
+                    + " provider=" + status.get("provider")
+                    + " localWake=" + status.get("local_wake_enabled")
+                    + " wakePolicy=" + status.get("wake_trigger_policy")
+                    + " hasApiKey=" + status.get("has_api_key")
+                    + " promptLen=" + status.get("prompt_len"));
+            return new ProactiveSpeakCoordinator.ApiResponse(200, status);
+        } catch (IllegalArgumentException iae) {
+            return new ProactiveSpeakCoordinator.ApiResponse(400, errorBody("invalid_request", iae.getMessage()));
+        } catch (Throwable t) {
+            logger.warn("SpeakerHttpServer config sync failed err=" + t.getClass().getSimpleName());
+            return new ProactiveSpeakCoordinator.ApiResponse(
+                    500, errorBody("config_sync_failed", t.getMessage() != null ? t.getMessage() : "sync failed")
+            );
+        }
     }
 
     private ProactiveSpeakCoordinator.ApiResponse dispatchRealtimeDuplex(ParsedRequest req, String path) {

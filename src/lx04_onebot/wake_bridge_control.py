@@ -50,3 +50,28 @@ def request_wake_bridge_stop_turn(reason: str = "user_stop", *, timeout: float =
     except Exception as exc:
         logger.debug("wake bridge stop-turn unreachable (reason=%s): %s", clean, exc)
         return False
+
+
+def request_wake_bridge_sync_config(reason: str = "settings_updated", *, timeout: float = 2.5) -> bool:
+    """Ask device_wake_bridge to re-sync host config to the speaker APK (no-op if bridge is down)."""
+    clean = (reason or "settings_updated").strip() or "settings_updated"
+    url = f"{bridge_control_base_url()}/v1/sync-config"
+    payload = json.dumps({"reason": clean}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            ok = 200 <= int(getattr(resp, "status", 0) or 0) < 300
+            if ok:
+                logger.info("wake bridge sync-config ok (reason=%s)", clean)
+            return ok
+    except urllib.error.HTTPError as exc:
+        logger.warning("wake bridge sync-config HTTP %s (reason=%s)", exc.code, clean)
+        return False
+    except Exception as exc:
+        logger.debug("wake bridge sync-config unreachable (reason=%s): %s", clean, exc)
+        return False

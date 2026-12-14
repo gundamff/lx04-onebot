@@ -267,6 +267,16 @@ public final class WakeSpeechHelper {
             int epoch,
             ConversationOverlayHelper overlay
     ) {
+        return armRealtimeNativeDuplex(context, duplexBody, epoch, overlay, null);
+    }
+
+    public static boolean armRealtimeNativeDuplex(
+            Context context,
+            java.util.Map<String, Object> duplexBody,
+            int epoch,
+            ConversationOverlayHelper overlay,
+            Runnable onEndedExtra
+    ) {
         final long armStartElapsed = SystemClock.elapsedRealtime();
         final int reqEp = epoch > 0 ? epoch : 1;
         if (context == null || duplexBody == null || duplexBody.isEmpty()) {
@@ -314,7 +324,15 @@ public final class WakeSpeechHelper {
                 cfg,
                 ep,
                 overlay,
-                () -> onRealtimeNativeDuplexEnded(ep)
+                () -> {
+                    onRealtimeNativeDuplexEnded(ep);
+                    if (onEndedExtra != null) {
+                        try {
+                            onEndedExtra.run();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
         );
         if (!started) {
             synchronized (WakeSpeechHelper.class) {

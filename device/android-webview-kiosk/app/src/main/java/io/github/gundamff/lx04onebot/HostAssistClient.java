@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,9 +26,12 @@ class HostAssistClient {
     static final String INTERNAL_ORB_PATH = "/api/internal/apk/orb";
     static final String INTERNAL_TTS_PATH = "/api/internal/apk/tts";
     static final String TTS_DONE_PATH = "/api/orb/tts-done";
+    static final String PHONEBOX_GOTO_HOST_PATH = "/api/phonebox/goto";
 
     private static final int ORB_CONNECT_TIMEOUT_MS = 2500;
     private static final int ORB_READ_TIMEOUT_MS = 4000;
+    private static final int DIRECT_PB_CONNECT_TIMEOUT_MS = 1000;
+    private static final int DIRECT_PB_READ_TIMEOUT_MS = 1500;
     private static final int TTS_CONNECT_TIMEOUT_MS = 4000;
     private static final int TTS_READ_TIMEOUT_MS = 65000;
 
@@ -271,6 +275,92 @@ class HostAssistClient {
         } catch (IOException ignored) {
             return false;
         }
+    }
+
+    /**
+     * Direct speaker -> PhoneBox PC Agent page switch (POST /api/goto/<page>?countdown=0).
+     * Returns true only on 2xx; fails fast on loopback/empty URL or connection refused so
+     * caller can immediately fall back to host /api/internal/apk/orb or legacy Activity.
+     */
+    boolean tryDirectPhoneBoxGoto(String phoneboxAgentUrl, String pageId) {
+        String base = SpeakerApiContract.extractOrigin(phoneboxAgentUrl);
+        if (base.isEmpty() || SpeakerApiContract.isLoopbackOrigin(base)) {
+            return false;
+        }
+        String page = (pageId == null || pageId.trim().isEmpty()) ? "home" : pageId.trim();
+        try {
+            String encoded = URLEncoder.encode(page, "UTF-8").replace("+", "%20");
+            HttpReply reply = postJson(
+                    base + "/api/goto/" + encoded + "?countdown=0",
+                    "{}",
+                    DIRECT_PB_CONNECT_TIMEOUT_MS,
+                    DIRECT_PB_READ_TIMEOUT_MS
+            );
+            return reply.statusCode >= 200 && reply.statusCode < 300;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    boolean tryDirectPhoneBoxPushOrb(
+            String phoneboxAgentUrl,
+            String state,
+            String subtitle,
+            boolean keepOrb
+    ) {
+        String base = SpeakerApiContract.extractOrigin(phoneboxAgentUrl);
+        if (base.isEmpty() || SpeakerApiContract.isLoopbackOrigin(base)) {
+            return false;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("orb_state", state != null ? state : "listening");
+        payload.put("subtitle", subtitle != null ? subtitle : "");
+        payload.put("caption_ai", "thinking".equals(state) ? "" : (subtitle != null ? subtitle : ""));
+        payload.put("caption_user", "");
+        payload.put("user_text", "");
+        payload.put("tts_active", "speaking".equals(state));
+        payload.put("keep_orb", keepOrb);
+        try {
+            HttpReply reply = postJson(
+                    base + "/api/push/laoai?ttl=300",
+                    MiniJson.stringify(payload),
+                    DIRECT_PB_CONNECT_TIMEOUT_MS,
+                    DIRECT_PB_READ_TIMEOUT_MS
+            );
+            return reply.statusCode >= 200 && reply.statusCode < 300;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    boolean assistHostPhoneBoxGoto(List<String> originCandidates, String pageId) {
+        if (originCandidates == null || originCandidates.isEmpty()) {
+            return false;
+        }
+        String page = (pageId == null || pageId.trim().isEmpty()) ? "home" : pageId.trim();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("page", page);
+        body.put("countdown", 0);
+        String json = MiniJson.stringify(body);
+        for (String origin : originCandidates) {
+            if (origin == null || origin.trim().isEmpty()) {
+                continue;
+            }
+            try {
+                HttpReply reply = postJson(
+                        origin.trim() + PHONEBOX_GOTO_HOST_PATH,
+                        json,
+                        ORB_CONNECT_TIMEOUT_MS,
+                        ORB_READ_TIMEOUT_MS
+                );
+                if (reply.statusCode >= 200 && reply.statusCode < 300) {
+                    return true;
+                }
+            } catch (IOException ignored) {
+                // Try next origin candidate.
+            }
+        }
+        return false;
     }
 
     protected HttpReply postJson(String fullUrl, String jsonBody, int connectTimeoutMs, int readTimeoutMs) throws IOException {

@@ -28,6 +28,14 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
 /**
  * Lightweight foreground keep-alive service for 老爱桌面 (io.github.gundamff.lx04onebot).
  *
@@ -88,6 +96,13 @@ public class KioskKeepAliveService extends Service {
     private ConversationOverlayHelper conversationOverlay;
     private ProactiveSpeakCoordinator speakCoordinator;
     private SpeakerHttpServer speakerHttpServer;
+    private HostAssistClient hostAssistClient;
+    private DeviceConfigStore deviceConfigStore;
+    private LocalWakeStateMachine localWakeStateMachine;
+    private LocalWakeWatcher localWakeWatcher;
+    private ExecutorService localVoiceExecutor;
+    private ExecutorService localUiExecutor;
+    private ScheduledExecutorService localWakeScheduler;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -129,12 +144,363 @@ public class KioskKeepAliveService extends Service {
         conversationOverlay = new ConversationOverlayHelper(this);
         conversationOverlay.setForegroundCallback(
                 () -> new AndroidDeviceBridge().bringPhoneBoxToFrontBestEffort());
+        hostAssistClient = new HostAssistClient();
+        deviceConfigStore = new DeviceConfigStore(this);
+        localVoiceExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "lx04-local-voice");
+            t.setDaemon(true);
+            return t;
+        });
+        localUiExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "lx04-local-ui");
+            t.setDaemon(true);
+            return t;
+        });
+        localWakeScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "lx04-local-wake-sched");
+            t.setDaemon(true);
+            return t;
+        });
+        initLocalWakeSubsystem();
         promoteToForeground();
         // Capture thread exists before the first wake. Arming it later does not
         // wait on this main looper (XiaoAI defers startForegroundService until ASR ends).
         WakeSpeechHelper.ensureRealtimeMicWorker();
         initAndStartSpeakerHttpServer(false);
+        if (localWakeWatcher != null) {
+            localWakeWatcher.start();
+        }
         handler.post(heartbeatTask);
+    }
+
+    private void initLocalWakeSubsystem() {
+        final AndroidDeviceBridge deviceBridge = new AndroidDeviceBridge();
+        final LocalWakeStateMachine.Scheduler sched = (delayMs, task) -> {
+            ScheduledExecutorService ses = localWakeScheduler;
+            if (ses == null || ses.isShutdown()) {
+                return () -> {};
+            }
+            final ScheduledFuture<?> fut = ses.schedule(task, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+            return () -> fut.cancel(false);
+        };
+        final LocalWakeStateMachine.Actions actions = new LocalWakeStateMachine.Actions() {
+            @Override
+            public boolean isDuplexActive() {
+                return DoubaoSeeduplexNativeSession.get().isActive();
+            }
+
+            @Override
+            public boolean isTurnSpeechActive() {
+                return WakeSpeechHelper.isActiveSession();
+            }
+
+            @Override
+            public void startRealtimeDuplexAsync(
+                    final SpeakerApiContract.SyncedDeviceConfig cfg,
+                    final int epoch,
+                    final Runnable onEnded
+            ) {
+                ExecutorService exec = localVoiceExecutor;
+                if (exec == null || exec.isShutdown()) {
+                    return;
+                }
+                exec.execute(() -> {
+                    try {
+                        long settleMs = deviceConfigStore != null
+                                ? deviceConfigStore.resolveEffectiveMinSettleMs(cfg)
+                                : DeviceConfigStore.DEFAULT_SETTLE_CONSERVATIVE_MS;
+                        String telemetryOrigin = SpeakerApiContract.firstNonEmpty(
+                                cfg.hostOrigin,
+                                SpeakerApiContract.extractOrigin(readPersistedUiUrl())
+                        );
+                        Map<String, Object> duplexBody = cfg.toDuplexStartBody(settleMs, telemetryOrigin);
+                        boolean started = WakeSpeechHelper.armRealtimeNativeDuplex(
+                                KioskKeepAliveService.this,
+                                duplexBody,
+                                epoch,
+                                conversationOverlay,
+                                onEnded
+                        );
+                        if (!started) {
+                            DuplexTimelineLogger.log(
+                                    KioskKeepAliveService.this,
+                                    epoch,
+                                    DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                                    "local_realtime_start_failed",
+                                    "reason=arm_returned_false"
+                            );
+                            if (localWakeStateMachine != null) {
+                                localWakeStateMachine.onLocalRealtimeStartFailed(epoch);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG_API, "local realtime duplex launch failed: " + t.getClass().getSimpleName());
+                        DuplexTimelineLogger.log(
+                                KioskKeepAliveService.this,
+                                epoch,
+                                DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                                "local_realtime_start_failed",
+                                "errClass=" + t.getClass().getSimpleName()
+                        );
+                        if (localWakeStateMachine != null) {
+                            localWakeStateMachine.onLocalRealtimeStartFailed(epoch);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void stopRealtimeDuplexAsync(final int epoch, final String reason) {
+                ExecutorService exec = localVoiceExecutor;
+                if (exec == null || exec.isShutdown()) {
+                    WakeSpeechHelper.stopRealtimeNativeDuplex(epoch);
+                    return;
+                }
+                exec.execute(() -> WakeSpeechHelper.stopRealtimeNativeDuplex(epoch));
+            }
+
+            @Override
+            public void prepareTurnVoiceAsync(
+                    final SpeakerApiContract.SyncedDeviceConfig cfg,
+                    final int epoch
+            ) {
+                ExecutorService exec = localVoiceExecutor;
+                if (exec == null || exec.isShutdown()) {
+                    return;
+                }
+                exec.execute(() -> {
+                    try {
+                        if ("official_intercept".equals(cfg.asrMode)) {
+                            if ("suppress".equals(cfg.wakeAckMode)) {
+                                LocalAudioGate.get().muteAsync("local_wake_suppress");
+                            } else if (LocalAudioGate.get().isMuted()) {
+                                LocalAudioGate.get().restoreAsync("local_wake_allow_short");
+                            }
+                        } else {
+                            // Path A (audiorecord): start local orb activity to open AudioRecord capture immediately.
+                            Intent launch = buildReturnToOrbIntent();
+                            launch.putExtra(MainActivity.EXTRA_ASR_MODE, MainActivity.ASR_MODE_AUDIORECORD);
+                            launch.putExtra(MainActivity.EXTRA_SKIP_WAKE_SPEECH, false);
+                            startActivity(launch);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG_API, "local turn voice prep failed: " + t.getClass().getSimpleName());
+                    }
+                });
+            }
+
+            @Override
+            public void triggerTurnWakeAckMute(final int epoch, final String reason) {
+                LocalAudioGate.get().muteAsync(reason != null ? reason : "local_post_wake_ack");
+            }
+
+            @Override
+            public void restoreAudioGateAsync(final String reason) {
+                LocalAudioGate.get().restoreAsync(reason != null ? reason : "local_wake_restore");
+            }
+
+            @Override
+            public void switchUiToWakePageAsync(
+                    final SpeakerApiContract.SyncedDeviceConfig cfg,
+                    final int epoch,
+                    final String mode,
+                    final String initialSubtitle
+            ) {
+                ExecutorService exec = localUiExecutor;
+                if (exec == null || exec.isShutdown()) {
+                    return;
+                }
+                exec.execute(() -> {
+                    long t0 = SystemClock.elapsedRealtime();
+                    String targetPage = SpeakerApiContract.firstNonEmpty(
+                            cfg.phoneboxOrbPage,
+                            SpeakerApiContract.DEFAULT_PHONEBOX_ORB_PAGE
+                    );
+                    DuplexTimelineLogger.log(
+                            KioskKeepAliveService.this,
+                            epoch,
+                            DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                            "local_ui_switch_start",
+                            "targetPage=" + DuplexTimelineLogger.sanitizeToken(targetPage)
+                                    + " uiMode=" + DuplexTimelineLogger.sanitizeToken(cfg.uiMode)
+                                    + " mode=" + DuplexTimelineLogger.sanitizeToken(mode)
+                    );
+                    deviceBridge.wakeScreenBestEffort();
+                    boolean preferPhoneBox = !"kiosk_activity".equals(cfg.uiMode)
+                            && deviceBridge.isPhoneBoxInstalled();
+                    boolean directPbOk = false;
+                    boolean hostAssistOk = false;
+                    boolean fallbackActivity = false;
+
+                    if (preferPhoneBox) {
+                        // Immediately raise PhoneBox on-device (0ms network wait, no opaque blue mask).
+                        deviceBridge.bringPhoneBoxToFrontBestEffort();
+                        if (hostAssistClient != null && !cfg.phoneboxAgentUrl.isEmpty()) {
+                            directPbOk = hostAssistClient.tryDirectPhoneBoxGoto(cfg.phoneboxAgentUrl, targetPage);
+                            if (directPbOk) {
+                                hostAssistClient.tryDirectPhoneBoxPushOrb(
+                                        cfg.phoneboxAgentUrl,
+                                        "listening",
+                                        initialSubtitle,
+                                        true
+                                );
+                            }
+                        }
+                        List<String> origins = SpeakerApiContract.resolveHostOriginCandidates(
+                                cfg.hostOrigin,
+                                readPersistedUiUrl(),
+                                ""
+                        );
+                        if (hostAssistClient != null && !origins.isEmpty()) {
+                            HostAssistClient.OrbAssistResult res = hostAssistClient.assistShowOrb(
+                                    origins,
+                                    new HostAssistClient.OrbAssistRequest(
+                                            "listening",
+                                            initialSubtitle,
+                                            "",
+                                            "local_wake",
+                                            true,
+                                            !directPbOk,
+                                            "",
+                                            0L,
+                                            0L,
+                                            "",
+                                            "",
+                                            0L
+                                    )
+                            );
+                            hostAssistOk = res.ok && (directPbOk || res.phoneboxGotoOk);
+                        }
+                        if (!directPbOk && !hostAssistOk && !"phonebox_page".equals(cfg.uiMode)) {
+                            deviceBridge.showLegacyOrbFallback("listening", initialSubtitle, "", null);
+                            fallbackActivity = true;
+                        }
+                    } else if (!"audiorecord".equals(cfg.asrMode) || !"onebot".equals(mode)) {
+                        deviceBridge.showLegacyOrbFallback("listening", initialSubtitle, "", null);
+                        fallbackActivity = true;
+                    }
+
+                    long costMs = Math.max(0L, SystemClock.elapsedRealtime() - t0);
+                    DuplexTimelineLogger.log(
+                            KioskKeepAliveService.this,
+                            epoch,
+                            DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                            "local_ui_switch_done",
+                            "targetPage=" + DuplexTimelineLogger.sanitizeToken(targetPage)
+                                    + " directPbOk=" + directPbOk
+                                    + " hostAssistOk=" + hostAssistOk
+                                    + " fallbackActivity=" + fallbackActivity
+                                    + " costMs=" + costMs
+                    );
+                });
+            }
+
+            @Override
+            public void returnUiToStandbyAsync(
+                    final SpeakerApiContract.SyncedDeviceConfig cfg,
+                    final int epoch,
+                    final String reason
+            ) {
+                ExecutorService exec = localUiExecutor;
+                if (exec == null || exec.isShutdown()) {
+                    return;
+                }
+                exec.execute(() -> {
+                    long t0 = SystemClock.elapsedRealtime();
+                    String homePage = SpeakerApiContract.firstNonEmpty(
+                            cfg.phoneboxHomePage,
+                            SpeakerApiContract.DEFAULT_PHONEBOX_HOME_PAGE
+                    );
+                    boolean directPbOk = false;
+                    boolean hostAssistOk = false;
+                    if (hostAssistClient != null && !cfg.phoneboxAgentUrl.isEmpty()) {
+                        directPbOk = hostAssistClient.tryDirectPhoneBoxGoto(cfg.phoneboxAgentUrl, homePage);
+                        hostAssistClient.tryDirectPhoneBoxPushOrb(cfg.phoneboxAgentUrl, "idle", "", false);
+                    }
+                    List<String> origins = SpeakerApiContract.resolveHostOriginCandidates(
+                            cfg.hostOrigin,
+                            readPersistedUiUrl(),
+                            ""
+                    );
+                    if (hostAssistClient != null && !origins.isEmpty()) {
+                        if (!directPbOk) {
+                            hostAssistOk = hostAssistClient.assistHostPhoneBoxGoto(origins, homePage);
+                        } else {
+                            hostAssistOk = true;
+                        }
+                        hostAssistClient.assistShowOrb(
+                                origins,
+                                new HostAssistClient.OrbAssistRequest(
+                                        "idle",
+                                        "",
+                                        "",
+                                        "local_wake_end",
+                                        false,
+                                        false,
+                                        "",
+                                        0L,
+                                        0L,
+                                        "",
+                                        "",
+                                        0L
+                                )
+                        );
+                    }
+                    if (deviceBridge.isPhoneBoxInstalled()) {
+                        deviceBridge.bringPhoneBoxToFrontBestEffort();
+                    }
+                    long costMs = Math.max(0L, SystemClock.elapsedRealtime() - t0);
+                    DuplexTimelineLogger.log(
+                            KioskKeepAliveService.this,
+                            epoch,
+                            DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                            "local_session_end_standby",
+                            "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
+                                    + " homePage=" + DuplexTimelineLogger.sanitizeToken(homePage)
+                                    + " directPbOk=" + directPbOk
+                                    + " hostAssistOk=" + hostAssistOk
+                                    + " costMs=" + costMs
+                    );
+                });
+            }
+
+            @Override
+            public void reassertPhoneBoxOnDemand() {
+                if (conversationOverlay != null) {
+                    conversationOverlay.reassertPhoneBoxOnDemand();
+                } else {
+                    deviceBridge.bringPhoneBoxToFrontBestEffort();
+                }
+            }
+
+            @Override
+            public void onEpochAllocated(int epoch) {
+                if (deviceConfigStore != null) {
+                    deviceConfigStore.persistEpochWatermark(epoch);
+                }
+            }
+
+            @Override
+            public void logTimeline(int epoch, String event, String details) {
+                DuplexTimelineLogger.log(
+                        KioskKeepAliveService.this,
+                        epoch,
+                        DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                        event,
+                        details
+                );
+            }
+        };
+
+        localWakeStateMachine = new LocalWakeStateMachine(
+                deviceConfigStore.getConfig(),
+                deviceConfigStore.getEpochWatermark(),
+                actions,
+                sched,
+                SystemClock::elapsedRealtime,
+                LocalWakeStateMachine.DEFAULT_TURN_WAKE_ACK_GRACE_MS
+        );
+        localWakeWatcher = new LocalWakeWatcher(this, localWakeStateMachine);
     }
 
     private int readConfiguredHttpPort() {
@@ -185,7 +551,10 @@ public class KioskKeepAliveService extends Service {
             speakerHttpServer = null;
         }
         if (speakCoordinator == null) {
-            speakCoordinator = new ProactiveSpeakCoordinator(new AndroidDeviceBridge(), new HostAssistClient());
+            speakCoordinator = new ProactiveSpeakCoordinator(
+                    new AndroidDeviceBridge(),
+                    hostAssistClient != null ? hostAssistClient : new HostAssistClient()
+            );
         }
         SpeakerHttpServer server = new SpeakerHttpServer(
                 "0.0.0.0",
@@ -214,6 +583,12 @@ public class KioskKeepAliveService extends Service {
 
                     @Override
                     public boolean startNativeDuplex(java.util.Map<String, Object> body, int epoch) {
+                        if (localWakeStateMachine != null && epoch > 0) {
+                            localWakeStateMachine.bumpEpochAtLeast(epoch);
+                        }
+                        if (deviceConfigStore != null && epoch > 0) {
+                            deviceConfigStore.persistEpochWatermark(epoch);
+                        }
                         return WakeSpeechHelper.armRealtimeNativeDuplex(
                                 KioskKeepAliveService.this,
                                 body,
@@ -225,6 +600,61 @@ public class KioskKeepAliveService extends Service {
                     @Override
                     public void stopNativeDuplex(int epoch) {
                         WakeSpeechHelper.stopRealtimeNativeDuplex(epoch);
+                    }
+                },
+                new SpeakerHttpServer.ConfigControl() {
+                    @Override
+                    public Map<String, Object> syncConfig(Map<String, Object> body, String clientIp) {
+                        SpeakerApiContract.SyncedDeviceConfig prev = deviceConfigStore != null
+                                ? deviceConfigStore.getConfig()
+                                : SpeakerApiContract.SyncedDeviceConfig.empty();
+                        SpeakerApiContract.SyncedDeviceConfig next =
+                                SpeakerApiContract.SyncedDeviceConfig.fromSyncJson(body, prev, clientIp);
+                        if (deviceConfigStore != null) {
+                            deviceConfigStore.saveSyncConfig(next);
+                        }
+                        if (localWakeStateMachine != null) {
+                            localWakeStateMachine.updateConfig(next);
+                        }
+                        if (!next.hostOrigin.isEmpty() && !SpeakerApiContract.isLoopbackOrigin(next.hostOrigin)) {
+                            maybeUpdatePersistedUiUrl(next.hostOrigin + "/orb", false);
+                        }
+                        boolean running = localWakeWatcher != null && localWakeWatcher.isRunning();
+                        boolean granted = localWakeWatcher != null && localWakeWatcher.isReadLogsGranted();
+                        int curEp = localWakeStateMachine != null
+                                ? localWakeStateMachine.getCurrentEpoch()
+                                : (deviceConfigStore != null ? deviceConfigStore.getEpochWatermark() : 0);
+                        DuplexTimelineLogger.log(
+                                KioskKeepAliveService.this,
+                                curEp,
+                                DoubaoSeeduplexNativeSession.get().getCurrentSessionId(),
+                                "config_synced",
+                                "ver=" + next.configVersion
+                                        + " mode=" + DuplexTimelineLogger.sanitizeToken(next.conversationMode)
+                                        + " provider=" + DuplexTimelineLogger.sanitizeToken(next.realtimeProvider)
+                                        + " localWake=" + next.localWakeEnabled
+                                        + " wakePolicy=" + DuplexTimelineLogger.sanitizeToken(next.wakeTriggerPolicy)
+                                        + " hasApiKey=" + (!next.realtimeApiKey.isEmpty())
+                                        + " promptLen=" + next.realtimeSystemPrompt.length()
+                                        + " orbPage=" + DuplexTimelineLogger.sanitizeToken(next.phoneboxOrbPage)
+                                        + " hasDirectPb=" + (!next.phoneboxAgentUrl.isEmpty())
+                                        + " watcherRunning=" + running
+                                        + " readLogsGranted=" + granted
+                        );
+                        return next.toPublicStatusMap(running, granted, curEp);
+                    }
+
+                    @Override
+                    public Map<String, Object> getConfigStatus(String clientIp) {
+                        SpeakerApiContract.SyncedDeviceConfig cur = deviceConfigStore != null
+                                ? deviceConfigStore.getConfig()
+                                : SpeakerApiContract.SyncedDeviceConfig.empty();
+                        boolean running = localWakeWatcher != null && localWakeWatcher.isRunning();
+                        boolean granted = localWakeWatcher != null && localWakeWatcher.isReadLogsGranted();
+                        int curEp = localWakeStateMachine != null
+                                ? localWakeStateMachine.getCurrentEpoch()
+                                : (deviceConfigStore != null ? deviceConfigStore.getEpochWatermark() : 0);
+                        return cur.toPublicStatusMap(running, granted, curEp);
                     }
                 }
         );
@@ -577,10 +1007,19 @@ public class KioskKeepAliveService extends Service {
         }
         initAndStartSpeakerHttpServer(false);
         if (ACTION_AUDIO_MUTE.equals(action)) {
+            if (localWakeStateMachine != null) {
+                localWakeStateMachine.cancelPendingWakeAckMute("keepalive_mute");
+            }
             LocalAudioGate.get().muteAsync("keepalive_mute");
         } else if (ACTION_AUDIO_RESTORE.equals(action)) {
+            if (localWakeStateMachine != null) {
+                localWakeStateMachine.cancelPendingWakeAckMute("keepalive_restore");
+            }
             LocalAudioGate.get().restoreAsync("keepalive_restore");
         } else if (ACTION_PLAY_TTS.equals(action)) {
+            if (localWakeStateMachine != null) {
+                localWakeStateMachine.cancelPendingWakeAckMute("service_play_tts");
+            }
             // PhoneBox Page mode: play TTS directly on STREAM_ALARM inside this foreground service
             // without launching an overlay Activity over PhoneBox.
             // Kick off unmute immediately; WakeSpeechHelper.onPrepared also awaits
@@ -597,6 +1036,9 @@ public class KioskKeepAliveService extends Service {
                 WakeSpeechHelper.playExternalTtsService(this, startUrl, audioUrl.trim());
             }
         } else if (ACTION_STOP_TTS.equals(action)) {
+            if (localWakeStateMachine != null) {
+                localWakeStateMachine.cancelPendingWakeAckMute("service_stop_tts");
+            }
             WakeSpeechHelper.stopPlaybackOnly(this);
         } else if (ACTION_SHOW_CONVERSATION_OVERLAY.equals(action)) {
             stopOverlayAssertLoop();
@@ -738,6 +1180,18 @@ public class KioskKeepAliveService extends Service {
                 "keepalive_destroy",
                 "duplexActive=" + DoubaoSeeduplexNativeSession.get().isActive()
         );
+        if (localWakeWatcher != null) {
+            localWakeWatcher.stop();
+        }
+        if (localWakeScheduler != null) {
+            localWakeScheduler.shutdownNow();
+        }
+        if (localVoiceExecutor != null) {
+            localVoiceExecutor.shutdownNow();
+        }
+        if (localUiExecutor != null) {
+            localUiExecutor.shutdownNow();
+        }
         WakeSpeechHelper.stopRealtimeNativeDuplex(0);
         WakeSpeechHelper.stopRealtimeMicUplink();
         stopSpeakerHttpServer();

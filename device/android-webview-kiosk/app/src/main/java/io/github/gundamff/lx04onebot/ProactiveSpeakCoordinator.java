@@ -88,7 +88,11 @@ final class ProactiveSpeakCoordinator {
                 "POST " + SpeakerApiContract.ROUTE_SPEAK,
                 "POST " + SpeakerApiContract.ROUTE_STOP,
                 "POST " + SpeakerApiContract.ROUTE_REALTIME_MIC_START,
-                "POST " + SpeakerApiContract.ROUTE_REALTIME_MIC_STOP
+                "POST " + SpeakerApiContract.ROUTE_REALTIME_MIC_STOP,
+                "POST " + SpeakerApiContract.ROUTE_REALTIME_DUPLEX_START,
+                "POST " + SpeakerApiContract.ROUTE_REALTIME_DUPLEX_STOP,
+                "POST " + SpeakerApiContract.ROUTE_CONFIG_SYNC,
+                "GET " + SpeakerApiContract.ROUTE_CONFIG_STATUS
         ));
         return new ApiResponse(200, resp);
     }

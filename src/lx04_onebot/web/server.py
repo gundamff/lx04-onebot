@@ -703,6 +703,42 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/device/sync-config":
+                origin = body.get("service_origin") if isinstance(body.get("service_origin"), str) else ""
+                pb_agent = body.get("phonebox_agent_url") if isinstance(body.get("phonebox_agent_url"), str) else ""
+                asr_mode = body.get("asr_mode") if isinstance(body.get("asr_mode"), str) else ""
+                ui_mode = body.get("ui_mode") if isinstance(body.get("ui_mode"), str) else ""
+                wake_ack = body.get("wake_ack_mode") if isinstance(body.get("wake_ack_mode"), str) else ""
+                min_settle = body.get("min_settle_ms")
+                epoch_floor = body.get("wake_epoch_floor")
+                local_wake = body.get("local_wake_enabled")
+                res = rt.build_device_sync_config(
+                    service_origin=origin,
+                    phonebox_agent_url=pb_agent,
+                    asr_mode=asr_mode,
+                    ui_mode=ui_mode,
+                    wake_ack_mode=wake_ack,
+                    min_settle_ms=(
+                        int(min_settle)
+                        if isinstance(min_settle, (int, float)) and not isinstance(min_settle, bool)
+                        else None
+                    ),
+                    wake_epoch_floor=(
+                        int(epoch_floor)
+                        if isinstance(epoch_floor, (int, float)) and not isinstance(epoch_floor, bool)
+                        else 0
+                    ),
+                    local_wake_enabled=local_wake if isinstance(local_wake, bool) else None,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/device/push-config":
+                reason = str(body.get("reason", "api_push") or "api_push")
+                res = rt.push_device_config_sync(reason=reason)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/realtime/device/duplex-bootstrap":
                 origin = body.get("service_origin") if isinstance(body.get("service_origin"), str) else ""
                 res = rt.build_device_duplex_bootstrap(service_origin=origin)
@@ -710,7 +746,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/realtime/device/telemetry":
-                res = rt.ingest_device_native_telemetry(body if isinstance(body, dict) else {})
+                client_ip = ""
+                try:
+                    if isinstance(self.client_address, tuple) and self.client_address:
+                        client_ip = str(self.client_address[0] or "")
+                except Exception:
+                    client_ip = ""
+                res = rt.ingest_device_native_telemetry(
+                    body if isinstance(body, dict) else {},
+                    client_ip=client_ip,
+                )
                 self._send_json(HTTPStatus.OK, res)
                 return
 

@@ -17,6 +17,7 @@ CONVERSATION_MODE_ALIASES: dict[str, str] = {
     "turn_based": "onebot",
 }
 SUPPORTED_WAKE_SOURCES = ("native_xiaoai", "custom_kws")
+SUPPORTED_WAKE_TRIGGER_POLICIES = ("arbitration_won", "local_vpm_single_device")
 SUPPORTED_DIALOGUE_PIPELINES = ("turn", "realtime")
 SUPPORTED_BACKEND_KINDS = ("stock", "onebot", "realtime_adapter")
 SUPPORTED_PROACTIVE_MODES = ("turn", "realtime")
@@ -279,6 +280,9 @@ class PipelineConfig:
     wake_source: str = "native_xiaoai"
     wake_word: str = "小爱同学"
     takeover_on_arbitration_won: bool = True
+    # Multi-device safe default: wait for MDSPPECH WAKEUP_NORMAL ("arbitration_won").
+    # Opt-in "local_vpm_single_device" only when confirmed single-device room.
+    wake_trigger_policy: str = "arbitration_won"
     asr_timeout_seconds: float = 10.0
     agent_reply_timeout_seconds: float = 90.0
     asr_dedup_window_seconds: float = 3.0
@@ -604,6 +608,12 @@ def validate_config(cfg: AppConfig) -> None:
     if not (0 <= cfg.tts.volume <= 100):
         raise ConfigError("tts.volume must be between 0 and 100.")
 
+    if cfg.pipeline.wake_trigger_policy not in SUPPORTED_WAKE_TRIGGER_POLICIES:
+        raise ConfigError(
+            f"Unsupported pipeline.wake_trigger_policy: {cfg.pipeline.wake_trigger_policy!r} "
+            f"(supported: {', '.join(SUPPORTED_WAKE_TRIGGER_POLICIES)})."
+        )
+
     if cfg.pipeline.asr_timeout_seconds <= 0 or cfg.pipeline.agent_reply_timeout_seconds <= 0:
         raise ConfigError("Pipeline timeout values must be positive.")
 
@@ -736,6 +746,10 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         takeover_on_arbitration_won=bool(
             pipe_raw.get("takeover_on_arbitration_won", PipelineConfig.takeover_on_arbitration_won)
         ),
+        wake_trigger_policy=str(
+            pipe_raw.get("wake_trigger_policy", PipelineConfig.wake_trigger_policy)
+        ).strip().lower()
+        or PipelineConfig.wake_trigger_policy,
         asr_timeout_seconds=float(
             pipe_raw.get("asr_timeout_seconds", PipelineConfig.asr_timeout_seconds)
         ),
@@ -1040,6 +1054,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"wake_source = {_toml_val(cfg.pipeline.wake_source)}",
         f"wake_word = {_toml_val(cfg.pipeline.wake_word)}",
         f"takeover_on_arbitration_won = {_toml_val(cfg.pipeline.takeover_on_arbitration_won)}",
+        f"wake_trigger_policy = {_toml_val(cfg.pipeline.wake_trigger_policy)}",
         f"asr_timeout_seconds = {_toml_val(cfg.pipeline.asr_timeout_seconds)}",
         f"agent_reply_timeout_seconds = {_toml_val(cfg.pipeline.agent_reply_timeout_seconds)}",
         f"asr_dedup_window_seconds = {_toml_val(cfg.pipeline.asr_dedup_window_seconds)}",
@@ -1241,6 +1256,7 @@ def config_to_basic_settings_dict(
             "wake_source": cfg.pipeline.wake_source,
             "wake_word": cfg.pipeline.wake_word,
             "takeover_on_arbitration_won": cfg.pipeline.takeover_on_arbitration_won,
+            "wake_trigger_policy": cfg.pipeline.wake_trigger_policy,
             "asr_timeout_seconds": cfg.pipeline.asr_timeout_seconds,
         },
         "playback": {

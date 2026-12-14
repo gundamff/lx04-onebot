@@ -78,6 +78,10 @@ wake_source = "native_xiaoai"
 wake_word = "小爱同学"
 # 本机赢得多设备就近仲裁（获选）后是否接手对话
 takeover_on_arbitration_won = true
+# 音箱本地唤醒触发策略（默认多设备安全）：
+# - "arbitration_won"         : 默认，等 MDSPPECH 多设备仲裁胜出后再启动，避免双机同时应答
+# - "local_vpm_single_device" : 仅限确认单机环境主动开启，看到本地 VPM 唤醒即提前启动（若随后收到 WAKEUP_CANCEL 会立刻中止）
+wake_trigger_policy = "arbitration_won"
 # 获选后等待原厂 ASR 最终识别文本的超时时间（秒）
 asr_timeout_seconds = 10.0
 # 等待 OneBot 后端回复的超时时间（秒；需覆盖多步工具调用耗时）

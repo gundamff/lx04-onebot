@@ -107,6 +107,7 @@ final class DoubaoSeeduplexNativeSession {
         final long minSettleMs;
         final long idleTimeoutMs;
         final long maxDurationMs;
+        final boolean localInitiated;
 
         Config(
                 String endpointUrl,
@@ -122,6 +123,38 @@ final class DoubaoSeeduplexNativeSession {
                 long idleTimeoutMs,
                 long maxDurationMs
         ) {
+            this(
+                    endpointUrl,
+                    model,
+                    voice,
+                    systemPrompt,
+                    apiKey,
+                    appId,
+                    accessKey,
+                    resourceId,
+                    telemetryOrigin,
+                    minSettleMs,
+                    idleTimeoutMs,
+                    maxDurationMs,
+                    false
+            );
+        }
+
+        Config(
+                String endpointUrl,
+                String model,
+                String voice,
+                String systemPrompt,
+                String apiKey,
+                String appId,
+                String accessKey,
+                String resourceId,
+                String telemetryOrigin,
+                long minSettleMs,
+                long idleTimeoutMs,
+                long maxDurationMs,
+                boolean localInitiated
+        ) {
             this.endpointUrl = endpointUrl;
             this.model = model;
             this.voice = voice;
@@ -134,6 +167,7 @@ final class DoubaoSeeduplexNativeSession {
             this.minSettleMs = clamp(minSettleMs, 0L, 5000L);
             this.idleTimeoutMs = clamp(idleTimeoutMs, 5_000L, 300_000L);
             this.maxDurationMs = clamp(maxDurationMs, 30_000L, 3_600_000L);
+            this.localInitiated = localInitiated;
         }
 
         private static long clamp(long val, long lo, long hi) {
@@ -158,6 +192,7 @@ final class DoubaoSeeduplexNativeSession {
             long settleMs = MiniJson.getLong(body, "min_settle_ms", DEFAULT_MIN_SETTLE_MS);
             long idleMs = MiniJson.getLong(body, "idle_timeout_ms", DEFAULT_IDLE_TIMEOUT_MS);
             long maxMs = MiniJson.getLong(body, "max_duration_ms", DEFAULT_MAX_DURATION_MS);
+            boolean localInit = MiniJson.getBoolean(body, "local_initiated", false);
             return new Config(
                     ep,
                     model,
@@ -170,7 +205,8 @@ final class DoubaoSeeduplexNativeSession {
                     telemetry,
                     settleMs,
                     idleMs,
-                    maxMs
+                    maxMs,
+                    localInit
             );
         }
     }
@@ -207,6 +243,7 @@ final class DoubaoSeeduplexNativeSession {
 
     private volatile int armedEpoch = 0;
     private volatile long currentSessionId = 0L;
+    private volatile boolean currentSessionLocalInitiated = false;
     private volatile long lastStartElapsedMs = 0L;
     private volatile long lastActivityElapsedMs = 0L;
     private volatile long speakingHoldUntilElapsedMs = 0L;
@@ -346,6 +383,7 @@ final class DoubaoSeeduplexNativeSession {
             timelineContext = appCtx;
             DuplexTimelineLogger.init(appCtx);
             armedEpoch = targetEpoch;
+            currentSessionLocalInitiated = config.localInitiated;
             active = true;
             stopRequested = false;
             wsReady = false;
@@ -421,6 +459,7 @@ final class DoubaoSeeduplexNativeSession {
                 "duplex_start",
                 "promptLen=" + config.systemPrompt.length()
                         + " hasSystemPrompt=" + (!config.systemPrompt.isEmpty())
+                        + " localInitiated=" + config.localInitiated
                         + " settleMs=" + config.minSettleMs
                         + " idleMs=" + config.idleTimeoutMs
                         + " maxMs=" + config.maxDurationMs
@@ -2430,6 +2469,7 @@ final class DoubaoSeeduplexNativeSession {
         try {
             JSONObject body = new JSONObject();
             body.put("mic_epoch", epoch);
+            body.put("local_initiated", currentSessionLocalInitiated);
             body.put("mic_bytes_sent", micBytesSent.get());
             body.put("mic_frames_sent", micFramesSent.get());
             body.put("audio_bytes_played", audioBytesPlayed.get());

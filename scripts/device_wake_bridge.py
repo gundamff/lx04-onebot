@@ -176,6 +176,9 @@ REALTIME_NATIVE_RESUPPRESS_DELAY_SECONDS = float(
 REALTIME_NATIVE_PLAYER_COOLDOWN_SECONDS = float(
     os.environ.get("LX04_REALTIME_NATIVE_PLAYER_COOLDOWN_SEC", "2.0")
 )
+DEVICE_LOCAL_WAKE_WAIT_SECONDS = float(
+    os.environ.get("LX04_DEVICE_LOCAL_WAKE_WAIT_SEC", "0.25")
+)
 
 
 def normalize_asr_mode(raw: str | None) -> str:
@@ -418,6 +421,21 @@ _realtime_native_duplex_epoch: int = 0
 _device_aivs_ip_cached: str | None = None
 _device_aivs_ip_managed_prev: str | None = None
 _arb_won_in_flight: bool = False
+_phonebox_orb_goto_in_flight: bool = False
+_device_local_wake_synced: bool = False
+_device_local_wake_active: bool = False
+_device_local_wake_mode: str = ""
+_device_local_wake_provider: str = ""
+_device_local_wake_doubao_ready: bool = False
+_device_local_wake_read_logs: bool = False
+_device_local_wake_policy: str = "arbitration_won"
+_device_local_duplex_owned: bool = False
+_last_device_local_wake_at: float = 0.0
+_last_device_local_wake_mode: str = ""
+_last_device_local_wake_epoch: int = 0
+_last_device_local_duplex_at: float = 0.0
+_last_device_local_duplex_epoch: int = 0
+_device_local_wake_event = threading.Event()
 _realtime_tl_first_pcm_logged: bool = False
 _realtime_tl_first_speech_seen_logged: bool = False
 _realtime_tl_first_user_text_logged: bool = False
@@ -594,6 +612,166 @@ def extract_duplex_timeline_log(line: str) -> str | None:
     if not m:
         return None
     return m.group("msg").strip()
+
+
+def _parse_duplex_tl_fields(msg: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in (msg or "").split():
+        if "=" not in token:
+            continue
+        k, v = token.split("=", 1)
+        k = k.strip()
+        if k:
+            fields[k] = v.strip()
+    return fields
+
+
+def _handle_device_duplex_tl_message(
+    msg: str,
+    *,
+    use_adb: bool = True,
+    api_base: str | None = None,
+    ui_mode: str | None = None,
+    asr_mode: str | None = None,
+) -> None:
+    """Track on-device local wake & local-initiated Doubao duplex lifecycle from DUPLEX_TL lines."""
+    global _wake_epoch, _in_call, _last_hangup_at
+    global _realtime_session_active, _realtime_session_epoch, _realtime_session_started_at
+    global _realtime_handoff_pending_epoch, _realtime_native_duplex_active, _realtime_native_duplex_epoch
+    global _realtime_mic_epoch, _device_local_duplex_owned
+    global _last_device_local_wake_at, _last_device_local_wake_mode, _last_device_local_wake_epoch
+    global _last_device_local_duplex_at, _last_device_local_duplex_epoch
+
+    fields = _parse_duplex_tl_fields(msg)
+    ev = fields.get("event", "").strip()
+    if not ev:
+        return
+    try:
+        ep = int(fields.get("epoch") or 0)
+    except ValueError:
+        ep = 0
+    now_mono = time.monotonic()
+
+    if ev in {"local_wake_detected", "local_realtime_launch", "local_turn_launch", "local_ui_switch_start"}:
+        mode = fields.get("mode", "").strip().lower()
+        if not mode:
+            if ev == "local_realtime_launch":
+                mode = REALTIME_CONVERSATION_MODE
+            elif ev == "local_turn_launch":
+                mode = "onebot"
+        with _lock:
+            if ep > _wake_epoch:
+                _wake_epoch = ep
+            _last_device_local_wake_at = now_mono
+            if mode:
+                _last_device_local_wake_mode = mode
+            if ep > 0:
+                _last_device_local_wake_epoch = ep
+        _device_local_wake_event.set()
+        if ep > 0:
+            _persist_wake_epoch(ep)
+        return
+
+    if ev == "duplex_start" and fields.get("localInitiated", "").lower() == "true":
+        with _lock:
+            if ep > _wake_epoch:
+                _wake_epoch = ep
+            eff_ep = ep if ep > 0 else _wake_epoch
+            _last_device_local_duplex_at = now_mono
+            _last_device_local_duplex_epoch = eff_ep
+            _last_device_local_wake_at = now_mono
+            _last_device_local_wake_mode = REALTIME_CONVERSATION_MODE
+            _last_device_local_wake_epoch = eff_ep
+            _realtime_native_duplex_active = True
+            _realtime_native_duplex_epoch = eff_ep
+            _realtime_session_active = True
+            _realtime_session_epoch = eff_ep
+            _realtime_mic_epoch = eff_ep
+            _realtime_session_started_at = now_mono
+            _realtime_handoff_pending_epoch = -1
+            _device_local_duplex_owned = True
+            _in_call = True
+        _device_local_wake_event.set()
+        if eff_ep > 0:
+            _persist_wake_epoch(eff_ep)
+        log_realtime_tl(
+            "device_local_duplex_observed",
+            epoch=eff_ep,
+            trigger=fields.get("trigger") or "local",
+        )
+        if use_adb and not is_official_alarm_active():
+            def _bg_suppress() -> None:
+                try:
+                    _suppress_competing_playback()
+                    _schedule_realtime_native_resuppress(
+                        epoch=eff_ep,
+                        use_adb=True,
+                        reason="device_local_duplex",
+                    )
+                except Exception as exc:
+                    log(f"device_local_duplex background suppress failed: {exc}")
+
+            threading.Thread(
+                target=_bg_suppress,
+                name=f"lx04-local-rt-suppress-{eff_ep}",
+                daemon=True,
+            ).start()
+        return
+
+    if ev in {
+        "local_session_end_standby",
+        "local_realtime_session_ended",
+        "local_realtime_start_failed",
+        "local_wake_cancelled_by_arbitration",
+        "session_end",
+    }:
+        cleared = False
+        cleared_ep = ep
+        with _lock:
+            should_clear = _device_local_duplex_owned and (
+                ev != "session_end"
+                or ep <= 0
+                or ep == _realtime_native_duplex_epoch
+                or ep == _realtime_session_epoch
+            )
+            if should_clear:
+                cleared = True
+                cleared_ep = ep or _realtime_native_duplex_epoch or _realtime_session_epoch
+                _device_local_duplex_owned = False
+                _realtime_native_duplex_active = False
+                _realtime_native_duplex_epoch = 0
+                _realtime_session_active = False
+                _realtime_session_epoch = -1
+                _realtime_handoff_pending_epoch = -1
+                _in_call = False
+                _last_hangup_at = time.time()
+                _reset_realtime_tl_state_locked()
+        if cleared:
+            _cancel_realtime_native_resuppress_timer()
+            if use_adb:
+                try:
+                    _restore_official_record_audio(f"device_local_{ev}")
+                except Exception:
+                    pass
+            log_realtime_tl(
+                "device_local_duplex_ended",
+                epoch=cleared_ep,
+                eventSrc=ev,
+                reason=fields.get("reason") or "-",
+            )
+        return
+
+    if ev in {"local_official_alarm_detected", "local_alarm_detected"}:
+        with _lock:
+            if _device_local_duplex_owned:
+                _device_local_duplex_owned = False
+                _realtime_native_duplex_active = False
+                _realtime_native_duplex_epoch = 0
+                _realtime_session_active = False
+                _realtime_session_epoch = -1
+                _realtime_handoff_pending_epoch = -1
+                _in_call = False
+        log_realtime_tl("device_local_alarm_observed", epoch=ep)
 
 
 def log_realtime_tl(
@@ -919,7 +1097,7 @@ def stop_active_turn_on_bridge(
     """Cancel active early filler, stop device TTS/duplex playback, and cleanly end the active bridge turn."""
     global _in_call, _device_speech_active, _filler_speech_active, _turn_complete, _query_in_flight_text
     global _realtime_session_active, _realtime_session_epoch, _realtime_handoff_pending_epoch
-    global _realtime_session_seen_non_idle
+    global _realtime_session_seen_non_idle, _device_local_duplex_owned
     global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
     global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
     global _realtime_tl_last_orb_state
@@ -933,7 +1111,7 @@ def stop_active_turn_on_bridge(
     with _lock:
         was_speaking = bool(_device_speech_active)
         was_in_call = bool(_in_call)
-        was_realtime = bool(_realtime_session_active or _realtime_native_duplex_active)
+        was_realtime = bool(_realtime_session_active or _realtime_native_duplex_active or _device_local_duplex_owned)
         duplex_epoch = _realtime_native_duplex_epoch or _realtime_mic_epoch
         _device_speech_active = False
         _filler_speech_active = False
@@ -944,6 +1122,7 @@ def stop_active_turn_on_bridge(
         _realtime_session_epoch = -1
         _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
+        _device_local_duplex_owned = False
         _reset_realtime_tl_state_locked()
     if was_realtime:
         _stop_realtime_session_monitor()
@@ -1253,8 +1432,14 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     global _device_mic_forward_ready, _realtime_mic_epoch, _realtime_downlink_unmuted
     global _realtime_native_duplex_active, _realtime_native_duplex_epoch
     global _device_aivs_ip_cached, _device_aivs_ip_managed_prev, _arb_won_in_flight
+    global _phonebox_orb_goto_in_flight
     global _last_native_player_suppress_at
     global _realtime_first_pcm_at
+    global _device_local_wake_synced, _device_local_wake_active, _device_local_wake_mode
+    global _device_local_wake_provider, _device_local_wake_doubao_ready, _device_local_wake_read_logs
+    global _device_local_wake_policy, _device_local_duplex_owned
+    global _last_device_local_wake_at, _last_device_local_wake_mode, _last_device_local_wake_epoch
+    global _last_device_local_duplex_at, _last_device_local_duplex_epoch
     global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
     global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
     global _realtime_tl_last_orb_state
@@ -1266,8 +1451,23 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
     _device_aivs_ip_cached = None
     _device_aivs_ip_managed_prev = None
     _arb_won_in_flight = False
+    _phonebox_orb_goto_in_flight = False
     _last_native_player_suppress_at = 0.0
     _realtime_first_pcm_at = 0.0
+    _device_local_wake_synced = False
+    _device_local_wake_active = False
+    _device_local_wake_mode = ""
+    _device_local_wake_provider = ""
+    _device_local_wake_doubao_ready = False
+    _device_local_wake_read_logs = False
+    _device_local_wake_policy = "arbitration_won"
+    _device_local_duplex_owned = False
+    _last_device_local_wake_at = 0.0
+    _last_device_local_wake_mode = ""
+    _last_device_local_wake_epoch = 0
+    _last_device_local_duplex_at = 0.0
+    _last_device_local_duplex_epoch = 0
+    _device_local_wake_event.clear()
     _reset_realtime_tl_state_locked()
     _cancel_realtime_call_route_timer()
     _cancel_realtime_native_resuppress_timer()
@@ -1285,6 +1485,7 @@ def reset_realtime_handoff_state(*, clear_cached_mode: bool = True) -> None:
         _realtime_session_started_at = 0.0
         _realtime_session_seen_non_idle = False
         _realtime_downlink_unmuted = False
+        _device_local_duplex_owned = False
         if clear_cached_mode:
             _runtime_conversation_mode = None
             _runtime_realtime_handoff = None
@@ -1630,7 +1831,8 @@ def _base_takeover_ops_cmd() -> str:
         f"cmd appops set {MICO_LAUNCHER_PKG} SYSTEM_ALERT_WINDOW ignore; "
         f"cmd appops set {PHONEBOX_PKG} PLAY_AUDIO ignore; "
         "cmd appops set io.github.gundamff.lx04onebot SYSTEM_ALERT_WINDOW allow; "
-        "pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO"
+        "pm grant io.github.gundamff.lx04onebot android.permission.RECORD_AUDIO; "
+        "pm grant io.github.gundamff.lx04onebot android.permission.READ_LOGS"
     )
 
 
@@ -2103,6 +2305,14 @@ def _dismiss_official_speech_ui(*, ui_mode: str | None = None) -> None:
     eff_ui = normalize_ui_mode(ui_mode) if ui_mode is not None else get_ui_mode()
     if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
         target_page = _get_phonebox_orb_page()
+        with _lock:
+            goto_in_flight = _phonebox_orb_goto_in_flight
+        if goto_in_flight:
+            try:
+                _bring_phonebox_to_front()
+            except Exception as exc:
+                log(f"dismiss speech ui PhoneBox front failed: {exc}")
+            return
         on_orb = _is_on_phonebox_orb_page() or _try_phonebox_goto(target_page, countdown=0)
         if on_orb:
             _set_phonebox_current_page(target_page)
@@ -2734,6 +2944,153 @@ def arm_device_realtime_native_duplex(
         return False
 
 
+def sync_config_to_device(
+    *,
+    api_base: str | None = None,
+    use_adb: bool = True,
+    reason: str = "startup",
+) -> bool:
+    """Push current host settings + Doubao credentials to speaker :8876/v1/config/sync.
+
+    Secrets stay strictly between host loopback -> adb forward -> speaker MODE_PRIVATE store;
+    diagnostic logs emit only booleans/lengths/metadata.
+    """
+    global _device_local_wake_synced, _device_local_wake_active, _device_local_wake_mode
+    global _device_local_wake_provider, _device_local_wake_doubao_ready
+    global _device_local_wake_read_logs, _device_local_wake_policy
+
+    t0 = time.monotonic()
+    origin = _device_reachable_service_origin(api_base) if use_adb else ""
+    req_body: dict[str, Any] = {
+        "service_origin": origin,
+        "phonebox_agent_url": PHONEBOX_API,
+        "asr_mode": get_asr_mode(),
+        "ui_mode": get_ui_mode(),
+        "wake_ack_mode": get_wake_ack_mode(),
+        "wake_epoch_floor": int(_wake_epoch),
+    }
+    if use_adb:
+        req_body["min_settle_ms"] = _compute_realtime_min_settle_ms(use_adb=True)
+
+    try:
+        cfg_payload = api_json("/api/device/sync-config", req_body, api_base=api_base, timeout=6.0)
+    except Exception as exc:
+        log(f"device config sync fetch failed ({reason}): {exc}")
+        log_realtime_tl(
+            "device_config_sync",
+            epoch=_wake_epoch,
+            ok=False,
+            stage="fetch_host",
+            reason=reason,
+            errClass=type(exc).__name__,
+        )
+        return False
+
+    if not isinstance(cfg_payload, dict):
+        return False
+
+    _sync_runtime_mode_from_snapshot(cfg_payload)
+
+    if not use_adb:
+        log_realtime_tl(
+            "device_config_sync",
+            epoch=_wake_epoch,
+            ok=False,
+            skipped=True,
+            reason=f"{reason}:no_adb",
+            mode=cfg_payload.get("conversation_mode"),
+        )
+        return False
+
+    try:
+        port = _ensure_device_mic_http_forward()
+    except Exception as exc:
+        log(f"device config sync forward failed ({reason}): {exc}")
+        log_realtime_tl(
+            "device_config_sync",
+            epoch=_wake_epoch,
+            ok=False,
+            stage="adb_forward",
+            reason=reason,
+            errClass=type(exc).__name__,
+        )
+        return False
+
+    body = json.dumps(cfg_payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/config/sync",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=4.0) as resp:
+            status_code = int(getattr(resp, "status", 0) or 0)
+            raw_resp = resp.read().decode("utf-8", errors="replace")
+        parsed = json.loads(raw_resp) if raw_resp.strip() else {}
+        ok = 200 <= status_code < 300 and isinstance(parsed, dict) and bool(parsed.get("ok", True))
+        cost_ms = int(max(0.0, (time.monotonic() - t0) * 1000.0))
+        if ok:
+            with _lock:
+                _device_local_wake_synced = bool(parsed.get("synced", True))
+                _device_local_wake_active = bool(parsed.get("local_wake_active", False))
+                _device_local_wake_mode = str(
+                    parsed.get("conversation_mode") or cfg_payload.get("conversation_mode") or ""
+                ).strip().lower()
+                _device_local_wake_provider = str(parsed.get("provider") or "").strip().lower()
+                _device_local_wake_doubao_ready = bool(parsed.get("realtime_doubao_ready", False))
+                _device_local_wake_read_logs = bool(parsed.get("read_logs_granted", False))
+                _device_local_wake_policy = str(
+                    parsed.get("wake_trigger_policy") or cfg_payload.get("wake_trigger_policy") or "arbitration_won"
+                ).strip().lower()
+            log_realtime_tl(
+                "device_config_sync",
+                epoch=_wake_epoch,
+                ok=True,
+                reason=reason,
+                costMs=cost_ms,
+                mode=_device_local_wake_mode,
+                localWakeActive=_device_local_wake_active,
+                readLogs=_device_local_wake_read_logs,
+                doubaoReady=_device_local_wake_doubao_ready,
+                wakePolicy=_device_local_wake_policy,
+                provider=_device_local_wake_provider or "-",
+                keyConfigured=bool(parsed.get("has_api_key", False)),
+                promptLen=int(parsed.get("prompt_len") or 0),
+                orbPage=str(parsed.get("phonebox_orb_page") or ""),
+            )
+            log(
+                f"device config synced ({reason}): mode={_device_local_wake_mode} "
+                f"local_wake_active={_device_local_wake_active} read_logs={_device_local_wake_read_logs} "
+                f"doubao_ready={_device_local_wake_doubao_ready} policy={_device_local_wake_policy}"
+            )
+            return True
+        log_realtime_tl(
+            "device_config_sync",
+            epoch=_wake_epoch,
+            ok=False,
+            stage="speaker_http",
+            status=status_code,
+            reason=reason,
+            costMs=cost_ms,
+        )
+        return False
+    except Exception as exc:
+        cost_ms = int(max(0.0, (time.monotonic() - t0) * 1000.0))
+        log(f"device config sync post failed ({reason}): {exc}")
+        log_realtime_tl(
+            "device_config_sync",
+            epoch=_wake_epoch,
+            ok=False,
+            stage="speaker_http",
+            reason=reason,
+            costMs=cost_ms,
+            errClass=type(exc).__name__,
+        )
+        return False
+
+
 def stop_device_realtime_native_duplex(
     *, epoch: int = 0, use_adb: bool = True, reason: str = ""
 ) -> bool:
@@ -3079,7 +3436,7 @@ def _finish_realtime_handoff_to_standby(
     """Cleanly end bridge-side Mode 3 realtime handoff and return speaker to standby."""
     global _realtime_session_active, _realtime_session_epoch
     global _realtime_session_seen_non_idle, _realtime_monitor_stop
-    global _realtime_downlink_unmuted
+    global _realtime_downlink_unmuted, _device_local_duplex_owned, _realtime_handoff_pending_epoch
     global _realtime_tl_first_pcm_logged, _realtime_tl_first_speech_seen_logged
     global _realtime_tl_first_user_text_logged, _realtime_tl_first_downlink_logged
     global _realtime_tl_last_orb_state
@@ -3105,6 +3462,7 @@ def _finish_realtime_handoff_to_standby(
         _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
         _realtime_downlink_unmuted = False
+        _device_local_duplex_owned = False
         _reset_realtime_tl_state_locked()
         stop_ev = _realtime_monitor_stop
         _realtime_monitor_stop = None
@@ -3772,6 +4130,7 @@ def _start_realtime_handoff_session_impl(
     start_monitor: bool = True,
     poll_interval_seconds: float | None = None,
     prefetched_bootstrap: tuple[threading.Event, list[dict[str, Any] | None]] | None = None,
+    competing_already_suppressed: bool = False,
 ) -> dict[str, Any] | None:
     """Start host RealtimeHostSession after XiaoAi wake and hand off speaker + orb.
 
@@ -3819,7 +4178,8 @@ def _start_realtime_handoff_session_impl(
     # Suppress native playback immediately via appops + media_session pause (never master_mute).
     if use_adb and not is_official_alarm_active():
         try:
-            _suppress_competing_playback()
+            if not competing_already_suppressed:
+                _suppress_competing_playback()
             _ensure_mute_guard_unmuted("realtime_handoff_start", settle_seconds=0)
             with _lock:
                 _realtime_downlink_unmuted = True
@@ -4265,6 +4625,7 @@ def hangup_to_standby(
     global _in_call, _device_speech_active, _turn_complete, _last_hangup_at
     global _last_turn_reply_started_epoch, _last_turn_reply_text
     global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
+    global _realtime_handoff_pending_epoch, _device_local_duplex_owned
     t_hangup = time.monotonic()
     with _lock:
         if not force and _device_speech_active:
@@ -4283,6 +4644,7 @@ def hangup_to_standby(
         _realtime_session_epoch = -1
         _realtime_handoff_pending_epoch = -1
         _realtime_session_seen_non_idle = False
+        _device_local_duplex_owned = False
     _cancel_hangup_timer()
     _cancel_reassert_timer()
     _cancel_wake_ack_mute_timer()
@@ -4413,7 +4775,9 @@ def on_arbitration_won(
     global _last_won, _last_hangup_at, _in_call, _device_speech_active, _turn_complete, _last_text, _last_at, _wake_epoch, _asr_received_epoch
     global _last_turn_reply_started_epoch, _last_turn_reply_text, _last_asr_source
     global _realtime_session_active, _realtime_session_epoch, _realtime_session_seen_non_idle
-    global _realtime_handoff_pending_epoch
+    global _realtime_handoff_pending_epoch, _realtime_native_duplex_active, _realtime_native_duplex_epoch
+    global _realtime_mic_epoch, _realtime_session_started_at, _device_local_duplex_owned
+    global _phonebox_orb_goto_in_flight
     now = time.time()
     with _lock:
         # Single-flight guard (Nabu lq0.java / pq0.java):
@@ -4513,11 +4877,89 @@ def on_arbitration_won(
     handoff_will_start = is_realtime_handoff_enabled(
         api_base=api_base, allow_http_probe=cached_mode_missing
     )
-    prefetched_bootstrap: tuple[threading.Event, list[dict[str, Any] | None]] | None = None
+
     if handoff_will_start:
+        with _lock:
+            mic_factory_set_now = callable(_realtime_mic_uplink_factory)
+            can_delegate_local_rt = (
+                bool(use_adb)
+                and not mic_factory_set_now
+                and _device_local_wake_synced
+                and _device_local_wake_active
+                and _device_local_wake_doubao_ready
+            )
+            local_rt_seen = (
+                (time.monotonic() - _last_device_local_duplex_at) <= 2.5
+                or (
+                    _last_device_local_wake_mode == REALTIME_CONVERSATION_MODE
+                    and (time.monotonic() - _last_device_local_wake_at) <= 2.5
+                )
+            )
+            if can_delegate_local_rt and not local_rt_seen:
+                _device_local_wake_event.clear()
+
+        if can_delegate_local_rt:
+            if not local_rt_seen and DEVICE_LOCAL_WAKE_WAIT_SECONDS > 0:
+                _device_local_wake_event.wait(timeout=DEVICE_LOCAL_WAKE_WAIT_SECONDS)
+                with _lock:
+                    local_rt_seen = (
+                        (time.monotonic() - _last_device_local_duplex_at) <= 2.5
+                        or (
+                            _last_device_local_wake_mode == REALTIME_CONVERSATION_MODE
+                            and (time.monotonic() - _last_device_local_wake_at) <= 2.5
+                        )
+                    )
+            if local_rt_seen:
+                with _lock:
+                    speaker_ep = _last_device_local_duplex_epoch or _last_device_local_wake_epoch
+                    local_ep = speaker_ep if speaker_ep > 0 else epoch
+                    if local_ep > _wake_epoch:
+                        _wake_epoch = local_ep
+                    _realtime_session_active = True
+                    _realtime_session_epoch = local_ep
+                    _realtime_native_duplex_active = True
+                    _realtime_native_duplex_epoch = local_ep
+                    _realtime_mic_epoch = local_ep
+                    _realtime_session_started_at = time.monotonic()
+                    _realtime_handoff_pending_epoch = -1
+                    _device_local_duplex_owned = True
+                    _in_call = True
+                    wake_policy = _device_local_wake_policy
+                _cancel_wake_ack_mute_timer()
+                log(
+                    f"arbitration WON delegated to speaker-local realtime startup "
+                    f"(epoch={local_ep} policy={wake_policy})"
+                )
+                log_realtime_tl(
+                    "handoff_delegated_local",
+                    epoch=local_ep,
+                    wakePolicy=wake_policy,
+                )
+                if use_adb and not is_official_alarm_active():
+                    def _bg_rt_delegated_suppress() -> None:
+                        try:
+                            _suppress_competing_playback()
+                            _schedule_realtime_native_resuppress(
+                                epoch=local_ep,
+                                use_adb=True,
+                                reason="realtime_local_delegated",
+                            )
+                            guard = get_mute_guard()
+                            if cancelled_cooldown or getattr(guard, "_active", False):
+                                _release_mute_guard("realtime_local_delegated_clean", force=True)
+                                _device_local_restore("realtime_local_delegated_clean")
+                        except Exception as exc:
+                            log(f"realtime_local_delegated suppress failed: {exc}")
+
+                    threading.Thread(
+                        target=_bg_rt_delegated_suppress,
+                        name=f"lx04-rt-delegated-suppress-{local_ep}",
+                        daemon=True,
+                    ).start()
+                return True
+
         _mark_realtime_handoff_pending(epoch)
-        # Prefetch host duplex-bootstrap in parallel with sync suppress + show_orb so arm_duplex
-        # does not wait on a serial host round-trip after show_orb.
+        prefetched_bootstrap: tuple[threading.Event, list[dict[str, Any] | None]] | None = None
         if use_adb:
             with _lock:
                 mic_factory_set_now = callable(_realtime_mic_uplink_factory)
@@ -4548,11 +4990,13 @@ def on_arbitration_won(
                     daemon=True,
                 ).start()
 
-    if handoff_will_start:
-        # Realtime mode: immediately ignore PLAY_AUDIO + pause competing media sessions
-        # synchronously before show_orb/bootstrap (never engage Path B master_mute).
+        # Fallback bridge-driven realtime path: suppress competing playback once, then launch
+        # UI page switch (show_orb) and voice handoff (start_realtime_handoff_session) IN PARALLEL
+        # with zero ordering dependency between UI and Doubao connection.
+        suppressed_here = False
         if use_adb and not is_official_alarm_active():
             _suppress_competing_playback()
+            suppressed_here = True
             _schedule_realtime_native_resuppress(
                 epoch=epoch,
                 use_adb=use_adb,
@@ -4565,7 +5009,77 @@ def on_arbitration_won(
                     _device_local_restore("realtime_arb_won_clean")
             except Exception as exc:
                 log(f"realtime_arb_won unmute clean failed: {exc}")
-    elif eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
+
+        _cancel_wake_ack_mute_timer()
+        t_parallel = time.monotonic()
+        ui_done = threading.Event()
+        ui_holder: list[dict[str, Any] | None] = []
+
+        def _parallel_show_orb() -> None:
+            global _phonebox_orb_goto_in_flight
+            try:
+                ui_holder.append(
+                    show_orb(
+                        use_adb=use_adb,
+                        api_base=api_base,
+                        asr_mode=eff_mode,
+                        force_front=True,
+                        ui_mode=eff_ui,
+                    )
+                )
+            except Exception as exc:
+                log(f"parallel show_orb failed (epoch={epoch}): {exc}")
+                ui_holder.append(None)
+            finally:
+                with _lock:
+                    _phonebox_orb_goto_in_flight = False
+                ui_done.set()
+
+        with _lock:
+            _phonebox_orb_goto_in_flight = True
+        ui_thread = threading.Thread(
+            target=_parallel_show_orb,
+            name=f"lx04-rt-ui-{epoch}",
+            daemon=True,
+        )
+        ui_thread.start()
+
+        log_realtime_tl(
+            "handoff_enter",
+            epoch=epoch,
+            prefetched=prefetched_bootstrap is not None,
+            parallelUi=True,
+            showOrbMs=0,
+        )
+        start_realtime_handoff_session(
+            epoch=epoch,
+            api_base=api_base,
+            use_adb=use_adb,
+            ui_mode=eff_ui,
+            asr_mode=eff_mode,
+            prefetched_bootstrap=prefetched_bootstrap,
+            competing_already_suppressed=suppressed_here,
+        )
+        ui_done.wait(timeout=5.0)
+        log_realtime_tl(
+            "handoff_parallel_joined",
+            epoch=epoch,
+            elapsedMs=int(max(0.0, (time.monotonic() - t_parallel) * 1000.0)),
+            uiDone=ui_done.is_set(),
+        )
+        if use_adb:
+            def _bg_wakeup_rt() -> None:
+                try:
+                    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+                    adb("shell", "wm", "dismiss-keyguard")
+                except Exception:
+                    pass
+
+            threading.Thread(target=_bg_wakeup_rt, name=f"lx04-wakeup-{epoch}", daemon=True).start()
+        return True
+
+    # Turn-based (onebot) or unresolved mode path
+    if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and use_adb:
         if eff_wake_ack == WAKE_ACK_MODE_SUPPRESS:
             _engage_official_mute("arb_won", use_adb=use_adb)
         else:
@@ -4583,9 +5097,60 @@ def on_arbitration_won(
                 log(f"wake_ack_allow_short unmute check failed: {exc}")
             _schedule_wake_ack_mute(WAKE_ACK_GRACE_SECONDS, epoch=epoch, use_adb=use_adb)
 
-    # Switch orb page FIRST (API ~tens of ms once minDwell=0). Wakeup/keyguard
-    # each cost ~1s+ over adb and used to delay goto enough that users saw the
-    # PhoneBox countdown banner and tapped 「立即切换」manually.
+    with _lock:
+        can_delegate_local_turn = (
+            bool(use_adb)
+            and _device_local_wake_synced
+            and _device_local_wake_active
+            and _device_local_wake_mode == "onebot"
+        )
+        local_turn_seen = (
+            _last_device_local_wake_mode == "onebot"
+            and (time.monotonic() - _last_device_local_wake_at) <= 2.5
+        )
+        if can_delegate_local_turn and not local_turn_seen:
+            _device_local_wake_event.clear()
+
+    if can_delegate_local_turn and not local_turn_seen and DEVICE_LOCAL_WAKE_WAIT_SECONDS > 0:
+        _device_local_wake_event.wait(timeout=min(0.20, DEVICE_LOCAL_WAKE_WAIT_SECONDS))
+        with _lock:
+            local_turn_seen = (
+                _last_device_local_wake_mode == "onebot"
+                and (time.monotonic() - _last_device_local_wake_at) <= 2.5
+            )
+
+    if can_delegate_local_turn and local_turn_seen:
+        log(f"turn wake UI/local-prep delegated to speaker (epoch={epoch} asr_mode={eff_mode})")
+        log_realtime_tl(
+            "turn_wake_delegated_local",
+            epoch=epoch,
+            asrMode=eff_mode,
+            wakePolicy=_device_local_wake_policy,
+        )
+        threading.Thread(
+            target=lambda: set_orb("listening", "我在", api_base=api_base, keep_orb=True),
+            name=f"lx04-turn-orb-{epoch}",
+            daemon=True,
+        ).start()
+        _clear_realtime_handoff_pending(epoch=epoch)
+        _cancel_realtime_native_resuppress_timer()
+        if _mivpm_paused_for_realtime and use_adb:
+            try:
+                _resume_mivpm_after_realtime_mic(reason="arb_won_local_turn")
+            except Exception as exc:
+                log(f"MiVpm resume failed (arb_won_local_turn): {exc}")
+        if eff_mode == ASR_MODE_OFFICIAL_INTERCEPT and WAKE_NO_ASR_TIMEOUT_SECONDS > 0:
+            _schedule_no_asr_hangup(
+                WAKE_NO_ASR_TIMEOUT_SECONDS,
+                epoch=epoch,
+                use_adb=use_adb,
+                api_base=api_base,
+                ui_mode=eff_ui,
+                asr_mode=eff_mode,
+            )
+        return True
+
+    # Fallback bridge-driven UI switch when speaker local wake is inactive/unsynced.
     t_show_orb = time.monotonic()
     orb_snap = show_orb(
         use_adb=use_adb,
@@ -4599,7 +5164,8 @@ def on_arbitration_won(
         log_realtime_tl(
             "handoff_enter",
             epoch=epoch,
-            prefetched=prefetched_bootstrap is not None,
+            prefetched=False,
+            parallelUi=False,
             showOrbMs=int(max(0.0, (time.monotonic() - t_show_orb) * 1000.0)),
         )
         _cancel_wake_ack_mute_timer()
@@ -4610,7 +5176,7 @@ def on_arbitration_won(
             use_adb=use_adb,
             ui_mode=eff_ui,
             asr_mode=eff_mode,
-            prefetched_bootstrap=prefetched_bootstrap,
+            prefetched_bootstrap=None,
         )
     else:
         _clear_realtime_handoff_pending(epoch=epoch)
@@ -4632,11 +5198,14 @@ def on_arbitration_won(
             )
 
     if use_adb:
-        try:
-            adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-            adb("shell", "wm", "dismiss-keyguard")
-        except Exception:
-            pass
+        def _bg_wakeup_turn() -> None:
+            try:
+                adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+                adb("shell", "wm", "dismiss-keyguard")
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_wakeup_turn, name=f"lx04-wakeup-{epoch}", daemon=True).start()
     return True
 
 
@@ -5817,6 +6386,8 @@ def process_logcat_line(
 ) -> str | None:
     """Process a single logcat line safely (never raises unhandled exceptions to crash the loop)."""
     global _last_scroll_suppress_at, _last_native_player_suppress_at, _arb_won_in_flight
+    global _device_local_duplex_owned, _realtime_native_duplex_active, _realtime_native_duplex_epoch
+    global _realtime_session_active, _realtime_session_epoch, _realtime_handoff_pending_epoch, _in_call
     try:
         if is_official_alarm_line(line):
             _on_official_alarm_detected(line, use_adb=use_adb, api_base=api_base)
@@ -5980,16 +6551,28 @@ def process_logcat_line(
 
         if FORCE_STOP_RE.search(line) or PROCESS_DIED_RE.search(line):
             log(f"LX04 process stop observed -> ensure_process_warm: {line.strip()[:160]}")
+            with _lock:
+                if _device_local_duplex_owned:
+                    _device_local_duplex_owned = False
+                    _realtime_native_duplex_active = False
+                    _realtime_native_duplex_epoch = 0
+                    _realtime_session_active = False
+                    _realtime_session_epoch = -1
+                    _realtime_handoff_pending_epoch = -1
+                    _in_call = False
             if use_adb:
+                def _warm_and_resync() -> None:
+                    ensure_process_warm(asr_mode=asr_mode, reason="force_stop_watch", ui_mode=ui_mode)
+                    sync_config_to_device(api_base=api_base, use_adb=True, reason="force_stop_recovery")
+
                 if dispatch_async:
                     threading.Thread(
-                        target=ensure_process_warm,
-                        kwargs={"asr_mode": asr_mode, "reason": "force_stop_watch", "ui_mode": ui_mode},
+                        target=_warm_and_resync,
                         name="lx04-warm-after-force-stop",
                         daemon=True,
                     ).start()
                 else:
-                    ensure_process_warm(asr_mode=asr_mode, reason="force_stop_watch", ui_mode=ui_mode)
+                    _warm_and_resync()
 
         ws_msg = extract_wake_speech_log(line)
         if ws_msg:
@@ -6001,6 +6584,13 @@ def process_logcat_line(
             now_dtl = datetime.now()
             _append_realtime_tl_file(
                 f"[{now_dtl:%H:%M:%S}.{now_dtl.microsecond // 1000:03d}] device_duplex_tl {duplex_tl_msg}"
+            )
+            _handle_device_duplex_tl_message(
+                duplex_tl_msg,
+                use_adb=use_adb,
+                api_base=api_base,
+                ui_mode=ui_mode,
+                asr_mode=asr_mode,
             )
             return "device_duplex_tl"
 
@@ -6090,7 +6680,8 @@ def _start_bridge_control_server(*, api_base: str) -> ThreadingHTTPServer | None
             self.wfile.write(raw)
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path.rstrip("/") != "/v1/stop-turn":
+            route = self.path.rstrip("/")
+            if route not in {"/v1/stop-turn", "/v1/sync-config"}:
                 self._send_json(404, {"ok": False, "error": "not_found"})
                 return
             length = int(self.headers.get("Content-Length") or 0)
@@ -6099,6 +6690,29 @@ def _start_bridge_control_server(*, api_base: str) -> ThreadingHTTPServer | None
                 payload = json.loads(raw.decode("utf-8") or "{}")
             except Exception:
                 payload = {}
+            if route == "/v1/sync-config":
+                reason = str(payload.get("reason") or "settings_updated").strip() or "settings_updated"
+                log(f"bridge control sync-config reason={reason}")
+                try:
+                    sync_realtime_handoff_config(api_base=api_base)
+                    if is_realtime_handoff_enabled():
+                        _configure_realtime_native_suppression(use_adb=True, reason=f"sync_config:{reason}")
+                    ok = sync_config_to_device(api_base=api_base, use_adb=True, reason=reason)
+                    with _lock:
+                        resp_body = {
+                            "ok": ok,
+                            "synced": ok,
+                            "local_wake_active": _device_local_wake_active,
+                            "conversation_mode": _device_local_wake_mode,
+                            "realtime_doubao_ready": _device_local_wake_doubao_ready,
+                            "read_logs_granted": _device_local_wake_read_logs,
+                            "wake_trigger_policy": _device_local_wake_policy,
+                        }
+                    self._send_json(200 if ok else 502, resp_body)
+                except Exception as exc:
+                    log(f"bridge control sync-config failed: {exc}")
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
             reason = str(payload.get("reason") or "user_stop").strip() or "user_stop"
             log(f"bridge control stop-turn reason={reason}")
             log_realtime_tl(
@@ -6294,6 +6908,7 @@ def main(argv: list[str] | None = None) -> int:
     sync_realtime_handoff_config(api_base=API)
     if is_realtime_handoff_enabled():
         _configure_realtime_native_suppression(use_adb=True, reason="bridge_startup_realtime")
+    sync_config_to_device(api_base=API, use_adb=not args.no_adb, reason="bridge_startup")
     try:
         adb("logcat", "-c")
         log("logcat cleared (avoid replaying buffered Speak/ScrollText/ASR)")
