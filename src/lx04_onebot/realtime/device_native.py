@@ -11,7 +11,7 @@ from lx04_onebot.realtime.base import RealtimeEvent, RealtimeSessionInfo, Realti
 
 
 class DeviceNativeDuplexRealtimeBackend(RealtimeVoiceBackend):
-    """Stub backend: cloud WS and PCM live on the LX04 APK; PC only tracks telemetry + orb."""
+    """Telemetry-driven backend: cloud WS and PCM live on the LX04 APK; PC consumes normalized events."""
 
     IMPLEMENTED: bool = True
 
@@ -21,10 +21,15 @@ class DeviceNativeDuplexRealtimeBackend(RealtimeVoiceBackend):
         self._queue: asyncio.Queue[RealtimeEvent | None] = asyncio.Queue()
         self._lock = threading.RLock()
         self._telemetry: dict[str, Any] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def provider_name(self) -> str:
         return "device_native_duplex"
+
+    def bind_event_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        with self._lock:
+            self._loop = loop
 
     async def describe(self) -> RealtimeSessionInfo:
         return RealtimeSessionInfo(
@@ -34,7 +39,7 @@ class DeviceNativeDuplexRealtimeBackend(RealtimeVoiceBackend):
             connected=self._connected,
             has_api_key=True,
             handoff_after_xiaoai_wake=self._config.handoff_after_xiaoai_wake,
-            detail="Doubao Seeduplex duplex session runs on the speaker; host consumes telemetry only.",
+            detail="Doubao Seeduplex duplex session runs on the speaker; host consumes telemetry events.",
         )
 
     def ingest_telemetry(self, payload: dict[str, Any]) -> None:
@@ -45,9 +50,32 @@ class DeviceNativeDuplexRealtimeBackend(RealtimeVoiceBackend):
         with self._lock:
             return dict(self._telemetry)
 
+    def enqueue_events(self, events: list[RealtimeEvent]) -> int:
+        if not events:
+            return 0
+        with self._lock:
+            loop = self._loop
+            queue = self._queue
+        if loop is None or queue is None:
+            return 0
+
+        def _put_all() -> None:
+            for ev in events:
+                queue.put_nowait(ev)
+
+        try:
+            loop.call_soon_threadsafe(_put_all)
+        except RuntimeError:
+            return 0
+        return len(events)
+
     async def open_session(self) -> None:
         self._connected = True
         self._queue = asyncio.Queue()
+        try:
+            self.bind_event_loop(asyncio.get_running_loop())
+        except RuntimeError:
+            pass
         await self._queue.put(
             RealtimeEvent(
                 kind="session_ready",
@@ -79,3 +107,4 @@ class DeviceNativeDuplexRealtimeBackend(RealtimeVoiceBackend):
         self._connected = False
         if self._queue is not None:
             await self._queue.put(None)
+        self.bind_event_loop(None)

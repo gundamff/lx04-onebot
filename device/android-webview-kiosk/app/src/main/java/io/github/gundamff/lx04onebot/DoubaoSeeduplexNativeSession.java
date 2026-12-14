@@ -17,6 +17,7 @@ import android.util.Log;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -108,6 +109,7 @@ final class DoubaoSeeduplexNativeSession {
         final long idleTimeoutMs;
         final long maxDurationMs;
         final boolean localInitiated;
+        final String localToolsJson;
 
         Config(
                 String endpointUrl,
@@ -136,7 +138,8 @@ final class DoubaoSeeduplexNativeSession {
                     minSettleMs,
                     idleTimeoutMs,
                     maxDurationMs,
-                    false
+                    false,
+                    ""
             );
         }
 
@@ -155,6 +158,40 @@ final class DoubaoSeeduplexNativeSession {
                 long maxDurationMs,
                 boolean localInitiated
         ) {
+            this(
+                    endpointUrl,
+                    model,
+                    voice,
+                    systemPrompt,
+                    apiKey,
+                    appId,
+                    accessKey,
+                    resourceId,
+                    telemetryOrigin,
+                    minSettleMs,
+                    idleTimeoutMs,
+                    maxDurationMs,
+                    localInitiated,
+                    ""
+            );
+        }
+
+        Config(
+                String endpointUrl,
+                String model,
+                String voice,
+                String systemPrompt,
+                String apiKey,
+                String appId,
+                String accessKey,
+                String resourceId,
+                String telemetryOrigin,
+                long minSettleMs,
+                long idleTimeoutMs,
+                long maxDurationMs,
+                boolean localInitiated,
+                String localToolsJson
+        ) {
             this.endpointUrl = endpointUrl;
             this.model = model;
             this.voice = voice;
@@ -168,6 +205,7 @@ final class DoubaoSeeduplexNativeSession {
             this.idleTimeoutMs = clamp(idleTimeoutMs, 5_000L, 300_000L);
             this.maxDurationMs = clamp(maxDurationMs, 30_000L, 3_600_000L);
             this.localInitiated = localInitiated;
+            this.localToolsJson = localToolsJson == null ? "" : localToolsJson.trim();
         }
 
         private static long clamp(long val, long lo, long hi) {
@@ -193,6 +231,8 @@ final class DoubaoSeeduplexNativeSession {
             long idleMs = MiniJson.getLong(body, "idle_timeout_ms", DEFAULT_IDLE_TIMEOUT_MS);
             long maxMs = MiniJson.getLong(body, "max_duration_ms", DEFAULT_MAX_DURATION_MS);
             boolean localInit = MiniJson.getBoolean(body, "local_initiated", false);
+            Object toolsRaw = body.get("local_tools");
+            String toolsJson = toolsRaw != null ? String.valueOf(toolsRaw) : "";
             return new Config(
                     ep,
                     model,
@@ -206,7 +246,8 @@ final class DoubaoSeeduplexNativeSession {
                     settleMs,
                     idleMs,
                     maxMs,
-                    localInit
+                    localInit,
+                    toolsJson
             );
         }
     }
@@ -290,6 +331,8 @@ final class DoubaoSeeduplexNativeSession {
     private volatile long lastDownlinkRxLogElapsedMs = 0L;
     private final AtomicInteger bargeInDroppedPackets = new AtomicInteger(0);
     private final AtomicInteger telemetryFailCount = new AtomicInteger(0);
+    private final Object telemetryEventsLock = new Object();
+    private final org.json.JSONArray pendingTelemetryEvents = new org.json.JSONArray();
 
     private DoubaoSeeduplexNativeSession() {
     }
@@ -1895,6 +1938,16 @@ final class DoubaoSeeduplexNativeSession {
         if (config.systemPrompt != null && !config.systemPrompt.isEmpty()) {
             session.put("instructions", config.systemPrompt);
         }
+        if (config.localToolsJson != null && !config.localToolsJson.isEmpty()) {
+            try {
+                org.json.JSONArray tools = new org.json.JSONArray(config.localToolsJson);
+                if (tools.length() > 0) {
+                    session.put("tools", tools);
+                }
+            } catch (Throwable ignored) {
+                // ignore malformed tools payload
+            }
+        }
         JSONObject root = new JSONObject();
         root.put("type", "session.create");
         root.put("session", session);
@@ -2102,6 +2155,12 @@ final class DoubaoSeeduplexNativeSession {
                                         + " textLen=" + curUserTextLen
                                         + " micFrames=" + micFramesSent.get());
                     }
+                    if (curUserTextLen > 0 && (type.endsWith(".completed") || type.endsWith(".final"))) {
+                        JSONObject meta = new JSONObject();
+                        meta.put("event_type", type);
+                        meta.put("final", true);
+                        queueTelemetryEvent("user_transcript", userTextSnap, meta);
+                    }
                 }
                 return;
             }
@@ -2125,6 +2184,27 @@ final class DoubaoSeeduplexNativeSession {
                                 + " respRxBytes=" + respDownlinkRxBytes.get()
                                 + " audioBytesPlayed=" + audioBytesPlayed.get());
                 requestDownlinkFlush();
+                queueTelemetryEvent(
+                        "interrupted",
+                        type,
+                        new JSONObject().put("event_type", type));
+                return;
+            }
+
+            if ("response.function_call_arguments.done".equals(type)) {
+                String fnName = msg.optString("name", "").trim();
+                String callId = msg.optString("call_id", msg.optString("item_id", "")).trim();
+                String args = msg.optString("arguments", "");
+                JSONObject meta = new JSONObject();
+                meta.put("event_type", type);
+                meta.put("call_id", callId);
+                meta.put("name", fnName);
+                meta.put("raw_arguments", args);
+                meta.put("arguments", args);
+                queueTelemetryEvent("tool_call", fnName, meta);
+                logTl(sessionEpoch, sessionId, "tool_call",
+                        "name=" + DuplexTimelineLogger.sanitizeToken(fnName)
+                                + " callId=" + DuplexTimelineLogger.sanitizeToken(callId));
                 return;
             }
 
@@ -2314,6 +2394,9 @@ final class DoubaoSeeduplexNativeSession {
             // so speaking state clears cleanly after drain + 100ms hold without truncating audio.
             if ("response.output_audio.done".equals(type) || "response.audio.done".equals(type)
                     || "response.done".equals(type) || "response.completed".equals(type)) {
+                if ("response.done".equals(type) || "response.completed".equals(type)) {
+                    queueTelemetryEvent("turn_complete", "", new JSONObject().put("event_type", type));
+                }
                 modelResponsePending = false;
                 lastActivityElapsedMs = now;
                 lastDownlinkRxRespId = null;
@@ -2464,6 +2547,94 @@ final class DoubaoSeeduplexNativeSession {
         }
     }
 
+    private void queueTelemetryEvent(String kind, String text, JSONObject meta) {
+        if (kind == null || kind.isEmpty()) {
+            return;
+        }
+        JSONObject ev = new JSONObject();
+        try {
+            ev.put("kind", kind);
+            ev.put("text", text == null ? "" : text);
+            JSONObject md = meta != null ? meta : new JSONObject();
+            if (!md.has("provider")) {
+                md.put("provider", "doubao_seeduplex");
+            }
+            ev.put("metadata", md);
+            synchronized (telemetryEventsLock) {
+                pendingTelemetryEvents.put(ev);
+            }
+        } catch (Throwable ignored) {
+            // ignore telemetry event build failures
+        }
+    }
+
+    private org.json.JSONArray drainTelemetryEvents() {
+        synchronized (telemetryEventsLock) {
+            if (pendingTelemetryEvents.length() <= 0) {
+                return new org.json.JSONArray();
+            }
+            org.json.JSONArray copy = new org.json.JSONArray();
+            for (int i = 0; i < pendingTelemetryEvents.length(); i++) {
+                copy.put(pendingTelemetryEvents.opt(i));
+            }
+            while (pendingTelemetryEvents.length() > 0) {
+                pendingTelemetryEvents.remove(0);
+            }
+            return copy;
+        }
+    }
+
+    private void applyHostTelemetryCommands(org.json.JSONArray commands, int epoch, long sessionId) {
+        if (commands == null) {
+            return;
+        }
+        for (int i = 0; i < commands.length(); i++) {
+            Object raw = commands.opt(i);
+            if (!(raw instanceof JSONObject)) {
+                continue;
+            }
+            JSONObject cmd = (JSONObject) raw;
+            String type = cmd.optString("type", "");
+            if (!"submit_tool_result".equals(type)) {
+                continue;
+            }
+            String callId = cmd.optString("call_id", "").trim();
+            String output = cmd.optString("output", "");
+            String name = cmd.optString("name", "").trim();
+            if (callId.isEmpty()) {
+                continue;
+            }
+            submitToolResultOnWs(callId, output, name, epoch, sessionId);
+        }
+    }
+
+    private void submitToolResultOnWs(String callId, String output, String name, int epoch, long sessionId) {
+        WebSocket ws = webSocket;
+        if (ws == null) {
+            return;
+        }
+        try {
+            JSONObject item = new JSONObject();
+            item.put("type", "function_call_output");
+            item.put("call_id", callId);
+            item.put("output", output == null ? "" : output);
+            if (name != null && !name.isEmpty()) {
+                item.put("name", name);
+            }
+            JSONObject create = new JSONObject();
+            create.put("type", "conversation.item.create");
+            create.put("item", item);
+            ws.send(create.toString());
+            ws.send("{\"type\":\"response.create\"}");
+            logTl(epoch, sessionId, "tool_result_submitted",
+                    "callId=" + DuplexTimelineLogger.sanitizeToken(callId)
+                            + " outLen=" + (output == null ? 0 : output.length()));
+        } catch (Throwable t) {
+            logTl(epoch, sessionId, "tool_result_submit_failed",
+                    "errClass=" + t.getClass().getSimpleName());
+        }
+    }
+
     private void postTelemetry(String origin, int epoch, boolean ended) {
         HttpURLConnection conn = null;
         try {
@@ -2489,6 +2660,10 @@ final class DoubaoSeeduplexNativeSession {
             if (!lastError.isEmpty()) {
                 body.put("last_error", lastError);
             }
+            org.json.JSONArray events = drainTelemetryEvents();
+            if (events.length() > 0) {
+                body.put("events", events);
+            }
             byte[] raw = body.toString().getBytes(StandardCharsets.UTF_8);
             URL url = new URL(origin.replaceAll("/+$", "") + "/api/realtime/device/telemetry");
             conn = (HttpURLConnection) url.openConnection();
@@ -2503,12 +2678,24 @@ final class DoubaoSeeduplexNativeSession {
             }
             int code = conn.getResponseCode();
             InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            String respBody = "";
             if (is != null) {
-                byte[] drain = new byte[128];
-                while (is.read(drain) != -1) {
-                    // drain
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] drain = new byte[256];
+                int n;
+                while ((n = is.read(drain)) != -1) {
+                    buf.write(drain, 0, n);
                 }
                 is.close();
+                respBody = buf.toString(StandardCharsets.UTF_8.name());
+            }
+            if (code >= 200 && code < 300 && respBody != null && !respBody.isEmpty()) {
+                try {
+                    JSONObject parsed = new JSONObject(respBody);
+                    applyHostTelemetryCommands(parsed.optJSONArray("commands"), epoch, currentSessionId);
+                } catch (Throwable ignored) {
+                    // ignore malformed host telemetry ack
+                }
             }
             if (code < 200 || code >= 300) {
                 conn.disconnect();

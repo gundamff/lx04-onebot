@@ -4717,8 +4717,10 @@ def hangup_to_standby(
                 _allow_mico_play_audio("hangup_to_standby")
 
     # PhoneBox page return: jump back to PhoneBox home page (aligned with PhoneBox idle return).
+    # On-device local duplex already returns UI to standby/home — avoid double goto.
     phonebox_returned = False
-    if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO):
+    skip_pb_home: bool = bool(was_native_duplex)
+    if eff_ui in (UI_MODE_PHONEBOX_PAGE, UI_MODE_AUTO) and not skip_pb_home:
         home_page = _get_phonebox_home_page()
         phonebox_returned = _try_phonebox_goto(home_page, countdown=0)
         if phonebox_returned:
@@ -4757,6 +4759,7 @@ def hangup_to_standby(
         "hangup_done",
         epoch=hangup_epoch,
         phoneboxReturned=phonebox_returned,
+        skipPhoneboxHome=skip_pb_home,
         holdMute=hold_mute,
         costMs=int(max(0.0, (time.monotonic() - t_hangup) * 1000.0)),
     )

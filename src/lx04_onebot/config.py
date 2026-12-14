@@ -276,6 +276,18 @@ class RealtimeVoiceConfig:
 
 
 @dataclass(frozen=True)
+class RealtimeLocalAgentSettings:
+    """Host-side productivity agent invoked from Mode 3 tool calls (default disabled)."""
+
+    enabled: bool = False
+    mode: str = "stub"
+    timeout_seconds: float = 90.0
+    subprocess_argv: tuple[str, ...] = ()
+    max_output_chars: int = 4000
+    declare_tools: bool = True
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     wake_source: str = "native_xiaoai"
     wake_word: str = "小爱同学"
@@ -283,6 +295,9 @@ class PipelineConfig:
     # Multi-device safe default: wait for MDSPPECH WAKEUP_NORMAL ("arbitration_won").
     # Opt-in "local_vpm_single_device" only when confirmed single-device room.
     wake_trigger_policy: str = "arbitration_won"
+    # When true and realtime Doubao is configured, device sync may promote VPM fast wake
+    # (still aborted on WAKEUP_CANCEL / msg=5009). Keep false in multi-XiaoAI homes.
+    single_device_fast_wake: bool = False
     asr_timeout_seconds: float = 10.0
     agent_reply_timeout_seconds: float = 90.0
     asr_dedup_window_seconds: float = 3.0
@@ -525,6 +540,7 @@ class AppConfig:
     web: WebConfig = field(default_factory=WebConfig)
     phonebox: PhoneBoxConfig = field(default_factory=PhoneBoxConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
+    realtime_local_agent: RealtimeLocalAgentSettings = field(default_factory=RealtimeLocalAgentSettings)
     daily_management_bridge: DailyManagementBridgeConfig = field(
         default_factory=DailyManagementBridgeConfig
     )
@@ -750,6 +766,9 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
             pipe_raw.get("wake_trigger_policy", PipelineConfig.wake_trigger_policy)
         ).strip().lower()
         or PipelineConfig.wake_trigger_policy,
+        single_device_fast_wake=bool(
+            pipe_raw.get("single_device_fast_wake", PipelineConfig.single_device_fast_wake)
+        ),
         asr_timeout_seconds=float(
             pipe_raw.get("asr_timeout_seconds", PipelineConfig.asr_timeout_seconds)
         ),
@@ -973,6 +992,24 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         ),
     )
 
+    rla_raw = _as_dict(raw, "realtime_local_agent") if "realtime_local_agent" in raw else {}
+    raw_sub_argv = rla_raw.get("subprocess_argv", [])
+    if not isinstance(raw_sub_argv, list) or not all(isinstance(x, str) for x in raw_sub_argv):
+        raise ConfigError("realtime_local_agent.subprocess_argv must be a list of strings.")
+    realtime_local_agent = RealtimeLocalAgentSettings(
+        enabled=bool(rla_raw.get("enabled", RealtimeLocalAgentSettings.enabled)),
+        mode=str(rla_raw.get("mode", RealtimeLocalAgentSettings.mode)).strip().lower()
+        or RealtimeLocalAgentSettings.mode,
+        timeout_seconds=float(
+            rla_raw.get("timeout_seconds", RealtimeLocalAgentSettings.timeout_seconds)
+        ),
+        subprocess_argv=tuple(raw_sub_argv),
+        max_output_chars=int(
+            rla_raw.get("max_output_chars", RealtimeLocalAgentSettings.max_output_chars)
+        ),
+        declare_tools=bool(rla_raw.get("declare_tools", RealtimeLocalAgentSettings.declare_tools)),
+    )
+
     cfg = AppConfig(
         device=device,
         conversation=conversation,
@@ -987,6 +1024,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         web=web,
         phonebox=phonebox,
         proactive=proactive,
+        realtime_local_agent=realtime_local_agent,
         daily_management_bridge=bridge,
     )
     validate_config(cfg)
@@ -1050,11 +1088,20 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"handoff_after_xiaoai_wake = {_toml_val(cfg.realtime.handoff_after_xiaoai_wake)}",
         f"auto_reconnect = {_toml_val(cfg.realtime.auto_reconnect)}",
         "",
+        "[realtime_local_agent]",
+        f"enabled = {_toml_val(cfg.realtime_local_agent.enabled)}",
+        f"mode = {_toml_val(cfg.realtime_local_agent.mode)}",
+        f"timeout_seconds = {_toml_val(cfg.realtime_local_agent.timeout_seconds)}",
+        f"subprocess_argv = {_toml_val(list(cfg.realtime_local_agent.subprocess_argv))}",
+        f"max_output_chars = {_toml_val(cfg.realtime_local_agent.max_output_chars)}",
+        f"declare_tools = {_toml_val(cfg.realtime_local_agent.declare_tools)}",
+        "",
         "[pipeline]",
         f"wake_source = {_toml_val(cfg.pipeline.wake_source)}",
         f"wake_word = {_toml_val(cfg.pipeline.wake_word)}",
         f"takeover_on_arbitration_won = {_toml_val(cfg.pipeline.takeover_on_arbitration_won)}",
         f"wake_trigger_policy = {_toml_val(cfg.pipeline.wake_trigger_policy)}",
+        f"single_device_fast_wake = {_toml_val(cfg.pipeline.single_device_fast_wake)}",
         f"asr_timeout_seconds = {_toml_val(cfg.pipeline.asr_timeout_seconds)}",
         f"agent_reply_timeout_seconds = {_toml_val(cfg.pipeline.agent_reply_timeout_seconds)}",
         f"asr_dedup_window_seconds = {_toml_val(cfg.pipeline.asr_dedup_window_seconds)}",

@@ -108,6 +108,12 @@ from lx04_onebot.realtime.doubao_seeduplex import (
     DEFAULT_DOUBAO_SEEDUPLEX_VOICE,
     DoubaoSeeduplexRealtimeBackend,
 )
+from lx04_onebot.realtime.local_agent import (
+    RealtimeLocalAgentConfig,
+    RealtimeLocalAgentExecutor,
+    default_local_agent_tool_schema,
+)
+from lx04_onebot.realtime.telemetry_events import parse_telemetry_events
 from lx04_onebot.speaker_client import SpeakerApkClient
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.web.expressions import derive_expression, normalize_expression
@@ -431,9 +437,13 @@ class PreviewRuntime:
         self._last_speaker_client_ip: str = ""
         self._phonebox_instant_switch_cache: dict[tuple[str, str], int] = {}
         self._allow_background_device_sync_in_tests: bool = False
+        self._realtime_local_agent_executor: RealtimeLocalAgentExecutor | None = None
+        self._device_pending_commands: deque[dict[str, Any]] = deque(maxlen=24)
+        self._realtime_tool_handler_lock = threading.Lock()
 
         self.config: AppConfig = self._load_initial_config()
         self._reply_router = JevReplyRouter(self.config.reply_router, secrets_file=self.secrets_path)
+        self._refresh_realtime_local_agent_executor()
         self._log("INFO", f"已加载配置（对话模式={self.config.conversation.mode}, OneBot={self.config.onebot.mode}, TTS={self.config.tts.provider}）")
 
     def _ensure_ws_loop(self) -> asyncio.AbstractEventLoop:
@@ -2942,6 +2952,140 @@ class PreviewRuntime:
         self._log("INFO", f"PhoneBox 切页：POST /api/goto/{target}?countdown={countdown}")
         return {"ok": True, "agent_url": eff_agent, "page": target, "countdown": countdown, "response": resp}
 
+    def phonebox_device_proxy_goto(self, page: str, *, countdown: int = 0) -> dict[str, Any]:
+        """PhoneBox-compatible goto on :8875, forwarding to local PhoneBox Agent (:8765)."""
+        if not self.config.phonebox.enabled:
+            return {"ok": False, "error": "phonebox_disabled"}
+        return self.phonebox_goto(page, countdown=countdown)
+
+    def phonebox_device_proxy_push(self, key: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self.config.phonebox.enabled:
+            return {"ok": False, "error": "phonebox_disabled"}
+        pb = self.config.phonebox
+        eff_agent = (pb.agent_url or "").strip().rstrip("/")
+        if not eff_agent:
+            return {"ok": False, "error": "phonebox_agent_url_missing"}
+        client = PhoneBoxClient(eff_agent, timeout=3.0)
+        resp = client.push_value(key, payload)
+        return {"ok": True, "response": resp}
+
+    def _local_agent_tool_declarations(self) -> list[dict[str, Any]]:
+        la = self.config.realtime_local_agent
+        if not la.enabled or not la.declare_tools:
+            return []
+        return [default_local_agent_tool_schema()]
+
+    def _refresh_realtime_local_agent_executor(self) -> None:
+        la = self.config.realtime_local_agent
+        cfg = RealtimeLocalAgentConfig(
+            enabled=bool(la.enabled),
+            mode=(la.mode or "stub").strip().lower(),
+            timeout_seconds=float(la.timeout_seconds),
+            subprocess_argv=tuple(la.subprocess_argv),
+            max_output_chars=int(la.max_output_chars),
+        )
+        gateway: AgentGateway | None = None
+        if cfg.enabled and cfg.normalized_mode() == "onebot":
+            try:
+                gateway = create_onebot_gateway(self.config.onebot)
+            except Exception:
+                gateway = None
+        with self._realtime_tool_handler_lock:
+            self._realtime_local_agent_executor = RealtimeLocalAgentExecutor(cfg, onebot_gateway=gateway)
+            if cfg.enabled:
+                self._realtime_tool_call_handler = self._handle_realtime_tool_call
+            elif self._realtime_tool_call_handler is self._handle_realtime_tool_call:
+                self._realtime_tool_call_handler = None
+            session = self._realtime_session
+        if session is not None and cfg.enabled:
+            session.set_tool_call_handler(self._handle_realtime_tool_call)
+
+    def _pop_device_pending_commands(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out = list(self._device_pending_commands)
+            self._device_pending_commands.clear()
+        return out
+
+    def _queue_device_tool_result_command(self, tool_call: RealtimeToolCall, output: str) -> None:
+        cmd = {
+            "type": "submit_tool_result",
+            "call_id": (tool_call.call_id or "").strip(),
+            "name": (tool_call.name or "").strip(),
+            "output": (output or "").strip(),
+            "provider": (tool_call.provider or "").strip(),
+        }
+        with self._lock:
+            self._device_pending_commands.append(cmd)
+        self._log_host_realtime_tl(
+            "tool_result_queued_for_device",
+            epoch=self._device_telemetry_epoch,
+            tool=cmd["name"] or "-",
+            callId=cmd["call_id"] or "-",
+            outLen=len(cmd["output"]),
+        )
+
+    async def _submit_host_tool_result(self, tool_call: RealtimeToolCall, output: str) -> None:
+        with self._lock:
+            session = self._realtime_session
+        if session is None:
+            return
+        backend = session._backend  # noqa: SLF001
+        if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
+            self._queue_device_tool_result_command(tool_call, output)
+            return
+        submit = getattr(backend, "submit_tool_result", None)
+        if callable(submit):
+            await submit(
+                call_id=(tool_call.call_id or "").strip(),
+                output=output,
+                name=(tool_call.name or "").strip(),
+            )
+            self._log_host_realtime_tl(
+                "tool_result_submitted",
+                epoch=self._device_telemetry_epoch,
+                tool=tool_call.name or "-",
+                callId=tool_call.call_id or "-",
+                outLen=len((output or "").strip()),
+            )
+
+    async def _handle_realtime_tool_call(self, tool_call: RealtimeToolCall) -> None:
+        executor = self._realtime_local_agent_executor
+        if executor is None or not executor.enabled:
+            self._log_host_realtime_tl(
+                "tool_call_ignored",
+                epoch=self._device_telemetry_epoch,
+                tool=tool_call.name or "-",
+                reason="local_agent_disabled",
+            )
+            return
+        self._log_host_realtime_tl(
+            "tool_call_start",
+            epoch=self._device_telemetry_epoch,
+            tool=tool_call.name or "-",
+            callId=tool_call.call_id or "-",
+            mode=executor._config.normalized_mode(),  # noqa: SLF001
+        )
+        try:
+            output = await executor.execute_async(tool_call)
+        except Exception as exc:
+            output = f"本地 agent 执行失败（{type(exc).__name__}）。"
+            self._log_host_realtime_tl(
+                "tool_call_failed",
+                epoch=self._device_telemetry_epoch,
+                tool=tool_call.name or "-",
+                errClass=type(exc).__name__,
+            )
+        detail = (output or "").strip()
+        if detail:
+            self.set_preview_orb_state(
+                "thinking",
+                subtitle="",
+                thinking_stage="tool_result",
+                thinking_detail=self._quote_truncate(detail, 120),
+                keep_orb=True,
+            )
+        await self._submit_host_tool_result(tool_call, output)
+
     # ==================== Internal Host-Assist Callbacks for Speaker APK ====================
     # NOTE: These methods back /api/internal/apk/* endpoints called by the Speaker APK
     # (io.github.gundamff.lx04onebot) when fulfilling its public :8876/v1/* contract.
@@ -3231,6 +3375,9 @@ class PreviewRuntime:
             payload["access_key"] = access_key
         if resource_id:
             payload["resource_id"] = resource_id
+        tools = self._local_agent_tool_declarations()
+        if tools:
+            payload["local_tools"] = tools
         self._log_host_realtime_tl(
             "duplex_bootstrap_built",
             epoch=0,
@@ -3297,7 +3444,13 @@ class PreviewRuntime:
         raw_pb = (phonebox_agent_url or "").strip() or (
             cfg.phonebox.agent_url if cfg.phonebox.enabled else ""
         )
-        device_pb_url = self._rewrite_loopback_url_for_device(raw_pb, origin) if raw_pb else ""
+        # Prefer lx04 host :8875 PhoneBox-compatible proxy so the speaker need not reach :8765 directly.
+        if cfg.phonebox.enabled and origin:
+            device_pb_url = origin.rstrip("/")
+        elif raw_pb:
+            device_pb_url = self._rewrite_loopback_url_for_device(raw_pb, origin)
+        else:
+            device_pb_url = ""
 
         if local_wake_enabled is None:
             env_flag = os.environ.get("LX04_DEVICE_LOCAL_WAKE", "1").strip().lower()
@@ -3363,12 +3516,31 @@ class PreviewRuntime:
         else:
             rt_payload["clear_api_key"] = True
 
+        tool_decls = self._local_agent_tool_declarations()
+        if tool_decls:
+            rt_payload["local_tools"] = tool_decls
+
+        eff_wake_policy = (cfg.pipeline.wake_trigger_policy or "arbitration_won").strip().lower()
+        realtime_ready = (
+            cfg.conversation.mode == ConversationMode.REALTIME_VOICE.value
+            and provider == "doubao_seeduplex"
+            and bool(cfg.realtime.handoff_after_xiaoai_wake)
+            and has_api_key
+        )
+        if (
+            eff_wake_policy == "arbitration_won"
+            and cfg.pipeline.single_device_fast_wake
+            and realtime_ready
+        ):
+            eff_wake_policy = "local_vpm_single_device"
+
         payload: dict[str, Any] = {
             "updated_at_ms": int(time.time() * 1000),
             "conversation_mode": cfg.conversation.mode,
             "handoff_after_xiaoai_wake": bool(cfg.realtime.handoff_after_xiaoai_wake),
             "local_wake_enabled": eff_local_wake,
-            "wake_trigger_policy": cfg.pipeline.wake_trigger_policy,
+            "wake_trigger_policy": eff_wake_policy,
+            "single_device_fast_wake": bool(cfg.pipeline.single_device_fast_wake),
             "asr_mode": eff_asr_mode,
             "ui_mode": eff_ui_mode,
             "wake_ack_mode": eff_wake_ack_mode,
@@ -3385,7 +3557,7 @@ class PreviewRuntime:
             mode=cfg.conversation.mode,
             handoff=bool(cfg.realtime.handoff_after_xiaoai_wake),
             localWake=eff_local_wake,
-            wakePolicy=cfg.pipeline.wake_trigger_policy,
+            wakePolicy=eff_wake_policy,
             provider=provider or "-",
             keyConfigured=has_api_key,
             promptLen=len(session_options.system_prompt),
@@ -3635,6 +3807,19 @@ class PreviewRuntime:
         if isinstance(backend, DeviceNativeDuplexRealtimeBackend):
             backend.ingest_telemetry(payload)
         session.apply_device_native_telemetry(payload)
+
+        telemetry_events = parse_telemetry_events(payload, default_provider=backend.provider_name)
+        fed_events = 0
+        if telemetry_events:
+            fed_events = session.ingest_external_events(telemetry_events)
+        if fed_events > 0:
+            self._log_host_realtime_tl(
+                "telemetry_events_fed",
+                epoch=mic_epoch,
+                count=fed_events,
+                kinds=",".join(ev.kind for ev in telemetry_events[:6]),
+            )
+
         valid_orb = orb in {"listening", "thinking", "speaking", "idle", "error"}
         with self._lock:
             if mic_epoch > 0 and self._device_telemetry_epoch > 0 and mic_epoch != self._device_telemetry_epoch:
@@ -3822,8 +4007,9 @@ class PreviewRuntime:
                 lastError=last_error or None,
             )
             self._stop_realtime_host_session_quiet(preserve_mic_arming=False)
+        pending_commands = self._pop_device_pending_commands()
         if not valid_orb:
-            return {"ok": True, "ended": ended}
+            return {"ok": True, "ended": ended, "commands": pending_commands}
         if orb != prev_orb:
             self._log_host_realtime_tl(
                 "telemetry_orb_changed",
@@ -3867,8 +4053,11 @@ class PreviewRuntime:
             orb_kwargs["thinking_stage"] = "waiting_realtime"
             if assistant_txt:
                 orb_kwargs["thinking_detail"] = assistant_txt
+        if fed_events > 0:
+            # APK explicit event batches drive captions/tools; orb_state may still mirror telemetry.
+            pass
         self.set_preview_orb_state(orb, subtitle=subtitle, **orb_kwargs)
-        return {"ok": True, "ended": ended}
+        return {"ok": True, "ended": ended, "commands": pending_commands}
 
     def realtime_host_status(self) -> dict[str, Any]:
         """Return current Mode 3 host-side realtime session status (secret-free)."""
@@ -4006,6 +4195,10 @@ class PreviewRuntime:
         else:
             eff_backend = create_realtime_backend(cfg.realtime)
         eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
+        if eff_tool_handler is None:
+            executor = self._realtime_local_agent_executor
+            if executor is not None and executor.enabled:
+                eff_tool_handler = self._handle_realtime_tool_call
 
         def _on_wav_audio_ready(audio_url: str, duration_ms: int) -> None:
             with self._lock:

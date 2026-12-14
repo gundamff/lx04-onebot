@@ -292,6 +292,19 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, rt.realtime_host_status())
             return
 
+        if path.startswith("/api/goto/"):
+            page = unquote(path[len("/api/goto/") :]).strip("/")
+            query = parse_qs(parsed.query or "")
+            countdown_raw = (query.get("countdown") or ["0"])[0]
+            try:
+                countdown = int(countdown_raw)
+            except ValueError:
+                countdown = 0
+            res = rt.phonebox_device_proxy_goto(page, countdown=countdown)
+            status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+            self._send_json(status, res)
+            return
+
         if path == "/api/realtime/speaker":
             try:
                 rate = int((query.get("rate") or ["24000"])[0] or "24000")
@@ -341,6 +354,31 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._handle_dsh_pet_proxy("POST", path, parsed.query, body=raw_body)
+            return
+
+        if path.startswith("/api/goto/"):
+            page = unquote(path[len("/api/goto/") :]).strip("/")
+            query = parse_qs(parsed.query or "")
+            countdown_raw = (query.get("countdown") or ["0"])[0]
+            try:
+                countdown = int(countdown_raw)
+            except ValueError:
+                countdown = 0
+            res = rt.phonebox_device_proxy_goto(page, countdown=countdown)
+            status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+            self._send_json(status, res)
+            return
+
+        if path.startswith("/api/push/"):
+            key = unquote(path[len("/api/push/") :]).strip("/")
+            try:
+                body = self._read_json_body()
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            res = rt.phonebox_device_proxy_push(key, body)
+            status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+            self._send_json(status, res)
             return
 
         if path == "/api/asr/chat":

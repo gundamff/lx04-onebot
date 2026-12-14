@@ -69,6 +69,16 @@ system_prompt = "你是连接 agent 的小爱语音助手，运行在小米小�
 handoff_after_xiaoai_wake = true
 auto_reconnect = true
 
+[realtime_local_agent]
+# 实时会话 tool call → 电脑 agent（默认关闭；生产环境请显式开启并选择 mode）
+enabled = false
+# stub | onebot | subprocess
+mode = "stub"
+timeout_seconds = 90.0
+max_output_chars = 4000
+declare_tools = true
+subprocess_argv = []
+
 [pipeline]
 # 唤醒轴：
 # - "native_xiaoai" : 原生「小爱同学」（当前已交付）
@@ -82,6 +92,8 @@ takeover_on_arbitration_won = true
 # - "arbitration_won"         : 默认，等 MDSPPECH 多设备仲裁胜出后再启动，避免双机同时应答
 # - "local_vpm_single_device" : 仅限确认单机环境主动开启，看到本地 VPM 唤醒即提前启动（若随后收到 WAKEUP_CANCEL 会立刻中止）
 wake_trigger_policy = "arbitration_won"
+# 确认仅单台小爱时可设为 true：同步到音箱时自动启用 VPM 快唤醒（仍会在 WAKEUP_CANCEL 时立即中止）
+single_device_fast_wake = false
 # 获选后等待原厂 ASR 最终识别文本的超时时间（秒）
 asr_timeout_seconds = 10.0
 # 等待 OneBot 后端回复的超时时间（秒；需覆盖多步工具调用耗时）

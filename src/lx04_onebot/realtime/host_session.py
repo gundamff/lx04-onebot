@@ -396,6 +396,14 @@ class RealtimeHostSession:
                 last_error=self._last_error,
             )
 
+    def ingest_external_events(self, events: list[RealtimeEvent]) -> int:
+        """Thread-safe feed for device telemetry normalized events (device_native_duplex)."""
+        backend = self._backend
+        enqueue = getattr(backend, "enqueue_events", None)
+        if callable(enqueue):
+            return int(enqueue(events))
+        return 0
+
     def apply_device_native_telemetry(self, payload: dict[str, Any]) -> None:
         """Merge speaker-reported duplex stats (no PCM on the host)."""
         with self._state_lock:

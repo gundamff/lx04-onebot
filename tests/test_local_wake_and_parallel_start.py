@@ -826,8 +826,8 @@ def test_runtime_build_device_sync_config_and_http_endpoint_secret_safety(
         assert body["local_wake_enabled"] is True
         assert body["wake_trigger_policy"] == "arbitration_won"
         assert body["host_origin"] == "http://192.168.10.20:8875"
-        # Loopback PhoneBox URL is rewritten to host LAN IP so speaker can hit PhoneBox directly!
-        assert body["phonebox_agent_url"] == "http://192.168.10.20:8765"
+        # PhoneBox-compatible routes are proxied via lx04 host :8875 (forwards to local :8765).
+        assert body["phonebox_agent_url"] == "http://192.168.10.20:8875"
         assert body["phonebox_orb_page"] == "laoai-dsh-pet"
         assert body["wake_epoch_floor"] == 18
         assert body["realtime"]["provider"] == "doubao_seeduplex"

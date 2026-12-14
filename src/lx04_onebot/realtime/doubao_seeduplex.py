@@ -413,6 +413,26 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
             return
         await self._ws.send(json.dumps({"type": "response.cancel"}, ensure_ascii=False))
 
+    async def submit_tool_result(self, *, call_id: str, output: str, name: str = "") -> None:
+        """Send function output back to Doubao Seeduplex and request model continuation."""
+        if not self._connected or self._ws is None:
+            raise RuntimeError("Doubao Seeduplex session is not connected")
+        eff_call_id = (call_id or "").strip()
+        if not eff_call_id:
+            raise ValueError("call_id is required for tool result")
+        out_text = (output or "").strip()
+        item: dict[str, Any] = {
+            "type": "function_call_output",
+            "call_id": eff_call_id,
+            "output": out_text,
+        }
+        if name:
+            item["name"] = name.strip()
+        await self._ws.send(
+            json.dumps({"type": "conversation.item.create", "item": item}, ensure_ascii=False)
+        )
+        await self._ws.send(json.dumps({"type": "response.create"}, ensure_ascii=False))
+
     def _extract_error_text(self, payload: dict[str, Any]) -> str:
         err = payload.get("error")
         if isinstance(err, dict):

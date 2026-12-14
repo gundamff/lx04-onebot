@@ -344,8 +344,9 @@ def test_android_native_duplex_maps_neutral_system_prompt_to_doubao_instructions
     assert "if (config.systemPrompt != null && !config.systemPrompt.isEmpty())" in create_block
     assert "ws.send(buildSessionCreatePayload(config).toString())" in create_block
 
-    # 3. Scope guardrail: no tool declarations / auto-hangup added in session.create.
-    assert '"tools"' not in create_block
+    # 3. Optional local tool declarations from sync/bootstrap payload (no auto-hangup).
+    assert "config.localToolsJson" in create_block
+    assert 'session.put("tools", tools)' in create_block
     assert "hangup" not in create_block.lower()
 
     # 4. Downlink attenuation fix from X1 Path B remains intact.
