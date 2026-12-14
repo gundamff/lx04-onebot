@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.InputStream;
@@ -22,6 +23,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -74,11 +76,21 @@ final class DoubaoSeeduplexNativeSession {
     private static final long SPEAKING_HOLD_MS = 100L;
     private static final long TELEMETRY_INTERVAL_MS = 400L;
     private static final int SPEECH_ACTIVITY_PEAK_THRESHOLD = 600;
+    // LX04 MT8167 AudioPolicyManagerCustomImpl drives STREAM_VOICE_CALL at digital volume 1.000000 (0 dB)
+    // whenever volume index >= 6, whereas STREAM_MUSIC/STREAM_ALARM at index 15/20 run at 0.398108 (-8 dB).
+    // Driving the Class-D speaker amp at unattenuated 0 dB (+8 dB / 6.3x power) on USB 5V power causes
+    // instantaneous PMIC UVLO hard reboots (boot_reason=usb). Compensate in PCM16 downlink so loudness
+    // tracks user STREAM_MUSIC volume while capping peak amp power safely below the brownout cliff.
+    private static final float MAX_SAFE_DOWNLINK_GAIN = 0.38f;
+    private static final float MIN_AUDIBLE_DOWNLINK_GAIN = 0.06f;
+    private static final float DEFAULT_FALLBACK_DOWNLINK_GAIN = 0.28f;
+    private static final long GAIN_REFRESH_INTERVAL_MS = 500L;
 
     static final class Config {
         final String endpointUrl;
         final String model;
         final String voice;
+        final String systemPrompt;
         final String apiKey;
         final String appId;
         final String accessKey;
@@ -92,6 +104,7 @@ final class DoubaoSeeduplexNativeSession {
                 String endpointUrl,
                 String model,
                 String voice,
+                String systemPrompt,
                 String apiKey,
                 String appId,
                 String accessKey,
@@ -104,6 +117,7 @@ final class DoubaoSeeduplexNativeSession {
             this.endpointUrl = endpointUrl;
             this.model = model;
             this.voice = voice;
+            this.systemPrompt = systemPrompt == null ? "" : systemPrompt.trim();
             this.apiKey = apiKey;
             this.appId = appId;
             this.accessKey = accessKey;
@@ -127,6 +141,7 @@ final class DoubaoSeeduplexNativeSession {
             }
             String model = MiniJson.getString(body, "model", "1.2.6.1").trim();
             String voice = MiniJson.getString(body, "voice", "zh_female_vv_jupiter_bigtts").trim();
+            String systemPrompt = MiniJson.getString(body, "system_prompt", "").trim();
             String key = MiniJson.getString(body, "api_key", "").trim();
             if (key.isEmpty()) {
                 throw new IllegalArgumentException("api_key is required");
@@ -139,6 +154,7 @@ final class DoubaoSeeduplexNativeSession {
                     ep,
                     model,
                     voice,
+                    systemPrompt,
                     key,
                     MiniJson.getString(body, "app_id", "").trim(),
                     MiniJson.getString(body, "access_key", "").trim(),
@@ -297,6 +313,7 @@ final class DoubaoSeeduplexNativeSession {
         Log.i(TAG, "duplex start epoch=" + targetEpoch
                 + " sid=" + sessionId
                 + " settleMs=" + config.minSettleMs
+                + " promptLen=" + config.systemPrompt.length()
                 + " endpoint=" + sanitizeEndpoint(config.endpointUrl));
         return true;
     }
@@ -618,15 +635,18 @@ final class DoubaoSeeduplexNativeSession {
                 Log.e(TAG, "duplex AudioRecord startRecording failed state=" + recorder.getRecordingState());
                 return;
             }
-            Log.i(TAG, "duplex hardware active (rec+aec+24k_track) epoch=" + epoch);
+            final float initialDownlinkGain = computeSafeDownlinkGain(audioManager);
+            Log.i(TAG, "duplex hardware active (rec+aec+24k_track) epoch=" + epoch
+                    + " downlinkGain=" + String.format(Locale.US, "%.2f", initialDownlinkGain));
 
             // Step 5: Launch dedicated downlink & uplink workers (zero cross-thread track access).
             final long sessionReadyElapsed = SystemClock.elapsedRealtime();
             lastActivityElapsedMs = sessionReadyElapsed;
 
             final AudioTrack trackRef = playerTrack;
+            final AudioManager amRef = audioManager;
             downlinkThread = new Thread(
-                    () -> runDownlinkLoop(trackRef, sessionId),
+                    () -> runDownlinkLoop(trackRef, amRef, sessionId),
                     "lx04-duplex-downlink-" + sessionId
             );
             downlinkThread.setDaemon(true);
@@ -870,7 +890,13 @@ final class DoubaoSeeduplexNativeSession {
         }
     }
 
-    private void runDownlinkLoop(final AudioTrack playerTrack, final long sessionId) {
+    private void runDownlinkLoop(
+            final AudioTrack playerTrack,
+            final AudioManager audioManager,
+            final long sessionId
+    ) {
+        float downlinkGain = computeSafeDownlinkGain(audioManager);
+        long lastGainCheckMs = SystemClock.elapsedRealtime();
         while (!stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
             byte[] chunk = null;
             boolean doFlush = false;
@@ -913,6 +939,13 @@ final class DoubaoSeeduplexNativeSession {
             if (chunk == null || chunk.length == 0) {
                 continue;
             }
+
+            long gainNow = SystemClock.elapsedRealtime();
+            if ((gainNow - lastGainCheckMs) >= GAIN_REFRESH_INTERVAL_MS) {
+                downlinkGain = computeSafeDownlinkGain(audioManager);
+                lastGainCheckMs = gainNow;
+            }
+            scalePcm16InPlace(chunk, chunk.length, downlinkGain);
 
             int off = 0;
             while (off < chunk.length && !stopRequested && !wsClosedOrFailed && sessionId == currentSessionId) {
@@ -980,11 +1013,16 @@ final class DoubaoSeeduplexNativeSession {
     }
 
     private void requestDownlinkFlush() {
+        final long now = SystemClock.elapsedRealtime();
+        final boolean wasSpeaking = now < speakingHoldUntilElapsedMs;
         speakingHoldUntilElapsedMs = 0L;
         synchronized (downlinkQueueLock) {
+            final boolean hadQueued = !downlinkQueue.isEmpty() || downlinkQueuedBytes > 0;
             downlinkQueue.clear();
             downlinkQueuedBytes = 0;
-            flushRequested = true;
+            if (hadQueued || wasSpeaking) {
+                flushRequested = true;
+            }
             downlinkQueueLock.notifyAll();
         }
     }
@@ -1080,29 +1118,36 @@ final class DoubaoSeeduplexNativeSession {
         });
     }
 
+    static JSONObject buildSessionCreatePayload(Config config) throws JSONException {
+        JSONObject audioInFmt = new JSONObject();
+        audioInFmt.put("type", "pcm");
+        audioInFmt.put("rate", INPUT_RATE);
+        JSONObject audioIn = new JSONObject();
+        audioIn.put("format", audioInFmt);
+        JSONObject audioOutFmt = new JSONObject();
+        audioOutFmt.put("type", "pcm_s16le");
+        audioOutFmt.put("rate", OUTPUT_RATE);
+        JSONObject audioOut = new JSONObject();
+        audioOut.put("format", audioOutFmt);
+        audioOut.put("voice", config.voice);
+        JSONObject audio = new JSONObject();
+        audio.put("input", audioIn);
+        audio.put("output", audioOut);
+        JSONObject session = new JSONObject();
+        session.put("model", config.model);
+        session.put("audio", audio);
+        if (config.systemPrompt != null && !config.systemPrompt.isEmpty()) {
+            session.put("instructions", config.systemPrompt);
+        }
+        JSONObject root = new JSONObject();
+        root.put("type", "session.create");
+        root.put("session", session);
+        return root;
+    }
+
     private void sendSessionCreate(WebSocket ws, Config config) {
         try {
-            JSONObject audioInFmt = new JSONObject();
-            audioInFmt.put("type", "pcm");
-            audioInFmt.put("rate", INPUT_RATE);
-            JSONObject audioIn = new JSONObject();
-            audioIn.put("format", audioInFmt);
-            JSONObject audioOutFmt = new JSONObject();
-            audioOutFmt.put("type", "pcm_s16le");
-            audioOutFmt.put("rate", OUTPUT_RATE);
-            JSONObject audioOut = new JSONObject();
-            audioOut.put("format", audioOutFmt);
-            audioOut.put("voice", config.voice);
-            JSONObject audio = new JSONObject();
-            audio.put("input", audioIn);
-            audio.put("output", audioOut);
-            JSONObject session = new JSONObject();
-            session.put("model", config.model);
-            session.put("audio", audio);
-            JSONObject root = new JSONObject();
-            root.put("type", "session.create");
-            root.put("session", session);
-            ws.send(root.toString());
+            ws.send(buildSessionCreatePayload(config).toString());
         } catch (Throwable t) {
             lastError = "session_create_failed";
             Log.w(TAG, "duplex session.create failed", t);
@@ -1353,8 +1398,10 @@ final class DoubaoSeeduplexNativeSession {
                 }
                 is.close();
             }
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+            }
         } catch (Throwable ignored) {
-        } finally {
             if (conn != null) {
                 conn.disconnect();
             }
@@ -1389,6 +1436,65 @@ final class DoubaoSeeduplexNativeSession {
             return "thinking";
         }
         return "listening";
+    }
+
+    static float computeSafeDownlinkGain(AudioManager am) {
+        if (am == null) {
+            return DEFAULT_FALLBACK_DOWNLINK_GAIN;
+        }
+        try {
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) {
+                max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+                cur = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+            }
+            if (max <= 0) {
+                return DEFAULT_FALLBACK_DOWNLINK_GAIN;
+            }
+            if (cur <= 0) {
+                return 0.0f;
+            }
+            float ratio = Math.max(0.0f, Math.min(1.0f, (float) cur / (float) max));
+            double db = -24.0 + 15.6 * ratio;
+            float linear = (float) Math.pow(10.0, db / 20.0);
+            if (linear < MIN_AUDIBLE_DOWNLINK_GAIN) {
+                return MIN_AUDIBLE_DOWNLINK_GAIN;
+            }
+            if (linear > MAX_SAFE_DOWNLINK_GAIN) {
+                return MAX_SAFE_DOWNLINK_GAIN;
+            }
+            return linear;
+        } catch (Throwable ignored) {
+            return DEFAULT_FALLBACK_DOWNLINK_GAIN;
+        }
+    }
+
+    static void scalePcm16InPlace(byte[] pcm, int len, float gain) {
+        if (pcm == null || len <= 1) {
+            return;
+        }
+        int limit = Math.min(len, pcm.length) - (Math.min(len, pcm.length) % 2);
+        if (gain <= 0.0f) {
+            for (int i = 0; i < limit; i++) {
+                pcm[i] = 0;
+            }
+            return;
+        }
+        if (gain >= 0.999f) {
+            return;
+        }
+        for (int i = 0; i < limit; i += 2) {
+            int sample = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int scaled = Math.round(sample * gain);
+            if (scaled > 32767) {
+                scaled = 32767;
+            } else if (scaled < -32768) {
+                scaled = -32768;
+            }
+            pcm[i] = (byte) (scaled & 0xFF);
+            pcm[i + 1] = (byte) ((scaled >> 8) & 0xFF);
+        }
     }
 
     private static int pcm16Peak(byte[] pcm, int len) {

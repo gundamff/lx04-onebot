@@ -104,7 +104,8 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
       ``X-Api-Access-Key``, ``X-Api-Resource-Id``) are only attached when explicitly configured
       in environment variables or ``config/secrets.local.json`` and are never fabricated.
     - Sends ``session.create`` on open (model ``1.2.6.1``, input PCM 16 kHz, output
-      ``pcm_s16le`` 24 kHz, default public voice ``zh_female_vv_jupiter_bigtts``).
+      ``pcm_s16le`` 24 kHz, default public voice ``zh_female_vv_jupiter_bigtts``,
+      and ``session.instructions`` mapped from provider-agnostic ``system_prompt`` when set).
     - Streams microphone frames with ``input_audio_buffer.append`` (base64 PCM16).
     - ``interrupt()`` sends ``response.cancel`` (no-op if closed).
     - ``close_session()`` sends ``session.close``, waits briefly for ack, and closes cleanly.
@@ -204,28 +205,37 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
             headers["X-Api-Resource-Id"] = DEFAULT_DOUBAO_LEGACY_RESOURCE_ID
         return headers
 
+    def build_system_prompt_payload(self) -> dict[str, Any]:
+        """Map provider-agnostic ``system_prompt`` to Doubao Seeduplex ``session.instructions``."""
+        prompt = self.session_options.system_prompt
+        if not prompt:
+            return {}
+        return {"instructions": prompt}
+
     def build_session_create_payload(self) -> dict[str, Any]:
         """Build the initial ``session.create`` JSON event for Doubao Seeduplex v3."""
-        return {
-            "type": "session.create",
-            "session": {
-                "model": self._active_model,
-                "audio": {
-                    "input": {
-                        "format": {
-                            "type": "pcm",
-                            "rate": DEFAULT_DOUBAO_INPUT_SAMPLE_RATE_HZ,
-                        }
+        session: dict[str, Any] = {
+            "model": self._active_model,
+            "audio": {
+                "input": {
+                    "format": {
+                        "type": "pcm",
+                        "rate": DEFAULT_DOUBAO_INPUT_SAMPLE_RATE_HZ,
+                    }
+                },
+                "output": {
+                    "format": {
+                        "type": self._output_format,
+                        "rate": self._output_sample_rate_hz,
                     },
-                    "output": {
-                        "format": {
-                            "type": self._output_format,
-                            "rate": self._output_sample_rate_hz,
-                        },
-                        "voice": self._active_voice,
-                    },
+                    "voice": self._active_voice,
                 },
             },
+        }
+        session.update(self.build_system_prompt_payload())
+        return {
+            "type": "session.create",
+            "session": session,
         }
 
     async def describe(self) -> RealtimeSessionInfo:

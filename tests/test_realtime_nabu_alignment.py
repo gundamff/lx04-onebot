@@ -90,6 +90,13 @@ def test_android_native_duplex_follows_nabu_lifecycle_order() -> None:
     assert "requestDownlinkFlush" not in done_section
     assert "flushTrack" not in src
 
+    # 6. LX04 STREAM_VOICE_CALL brownout protection: power-safe downlink gain compensation + idle-flush guard
+    assert "MAX_SAFE_DOWNLINK_GAIN = 0.38f" in src
+    assert "computeSafeDownlinkGain(audioManager)" in src
+    assert "scalePcm16InPlace(chunk, chunk.length, downlinkGain)" in src
+    flush_fn = src.split("private void requestDownlinkFlush()", 1)[1].split("private WebSocket connectWebSocket(", 1)[0]
+    assert "if (hadQueued || wasSpeaking)" in flush_fn
+
 
 def test_android_ui_and_soft_gain_cleanups() -> None:
     overlay_src = (APK_JAVA_DIR / "ConversationOverlayHelper.java").read_text(encoding="utf-8")
@@ -105,6 +112,8 @@ def test_android_ui_and_soft_gain_cleanups() -> None:
     assert "Math.min(24.0" not in helper_src
     assert "9000.0 / (double)" not in helper_src
     assert "public static void stopRealtimeNativeDuplex" in helper_src
+    # Legacy speaker stream downlink attenuation retained
+    assert "track.setVolume(0.30f)" in helper_src
 
     keepalive_src = (APK_JAVA_DIR / "KioskKeepAliveService.java").read_text(encoding="utf-8")
     assert "WakeSpeechHelper.stopRealtimeNativeDuplex(epoch)" in keepalive_src

@@ -189,6 +189,21 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             ),
         )
 
+    def build_system_prompt_payload(self) -> dict[str, Any]:
+        """Map provider-agnostic ``system_prompt`` to Gemini Live ``setup.systemInstruction``."""
+        prompt = self.session_options.system_prompt
+        if not prompt:
+            return {}
+        return {
+            "systemInstruction": {
+                "parts": [
+                    {
+                        "text": prompt,
+                    }
+                ]
+            }
+        }
+
     def build_setup_payload(self, model: str | None = None) -> dict[str, Any]:
         """Build the first client setup message required by Gemini Live."""
         target_model = _normalize_model_name(model if model is not None else self._active_model)
@@ -204,13 +219,15 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                     }
                 }
             }
+        setup_obj: dict[str, Any] = {
+            "model": target_model,
+            "generationConfig": gen_config,
+            "inputAudioTranscription": {},
+            "outputAudioTranscription": {},
+        }
+        setup_obj.update(self.build_system_prompt_payload())
         return {
-            "setup": {
-                "model": target_model,
-                "generationConfig": gen_config,
-                "inputAudioTranscription": {},
-                "outputAudioTranscription": {},
-            }
+            "setup": setup_obj,
         }
 
     def _build_ws_url_with_key(self, endpoint_url: str, api_key: str) -> str:

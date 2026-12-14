@@ -518,13 +518,20 @@ public final class WakeSpeechHelper {
             minBuf = 4800;
         }
         final int bufSize = Math.max(4800, minBuf);
-        return new AudioTrack(
+        AudioTrack track = new AudioTrack(
                 streamType,
                 REALTIME_SPEAKER_SAMPLE_RATE,
                 channelConfig,
                 audioFormat,
                 bufSize,
                 AudioTrack.MODE_STREAM);
+        if (isRealtimeSpeakerTrackInitialized(track) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                // Compensate LX04 STREAM_VOICE_CALL full-scale (0 dB) jump to avoid USB VBUS brownout.
+                track.setVolume(0.30f);
+            } catch (Throwable ignored) {}
+        }
+        return track;
     }
 
     private static boolean isRealtimeSpeakerTrackInitialized(AudioTrack track) {

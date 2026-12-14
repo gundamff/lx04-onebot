@@ -62,6 +62,9 @@ api_key_env = "LX04_REALTIME_API_KEY"
 # 可选模型 ID（留空 "" 时使用对应适配器默认模型）
 model = ""
 voice = "default"
+# 供应商无关的实时会话系统提示词（对话开始前注入；各适配器自行映射到对应协议字段：
+# 豆包 Seeduplex -> session.instructions；Gemini Live 预留 -> setup.systemInstruction；留空 "" 可关闭注入）
+system_prompt = "你是连接 agent 的小爱语音助手，运行在小米小爱触屏音箱 LX04 上，正在与用户进行实时语音对话。请用自然、简洁、口语化的中文回复，适合语音播报，避免输出 Markdown 或冗长列表；如遇到需要核实或超出当前对话能力范围的请求，请如实说明。"
 # 是否仍由小爱完成唤醒后再把麦克风与喇叭移交给实时语音会话（实机项；PC loopback 仅作配置保留）
 handoff_after_xiaoai_wake = true
 auto_reconnect = true

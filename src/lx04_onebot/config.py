@@ -118,6 +118,11 @@ SUPPORTED_TTS_PROVIDERS = (
 SUPPORTED_IDLE_MODES = ("orb", "clock", "screen_off")
 SUPPORTED_AORA_STYLES = ("vector", "pixel", "kaomoji", "ascii")
 DEFAULT_EARLY_FEEDBACK_PHRASES: tuple[str, ...] = ("嗯…", "好的，稍等。", "我想想。")
+DEFAULT_REALTIME_SYSTEM_PROMPT = (
+    "你是连接 agent 的小爱语音助手，运行在小米小爱触屏音箱 LX04 上，正在与用户进行实时语音对话。"
+    "请用自然、简洁、口语化的中文回复，适合语音播报，避免输出 Markdown 或冗长列表；"
+    "如遇到需要核实或超出当前对话能力范围的请求，请如实说明。"
+)
 
 
 class ConfigError(ValueError):
@@ -253,6 +258,7 @@ class RealtimeVoiceConfig:
     api_key_env: str = "LX04_REALTIME_API_KEY"
     model: str = ""
     voice: str = "default"
+    system_prompt: str = DEFAULT_REALTIME_SYSTEM_PROMPT
     handoff_after_xiaoai_wake: bool = True
     auto_reconnect: bool = True
 
@@ -262,6 +268,10 @@ class RealtimeVoiceConfig:
             api_key_env=self.api_key_env,
             secrets_file=secrets_file,
         )
+
+    def resolve_system_prompt(self) -> str:
+        """Return normalized provider-agnostic session system prompt (empty string disables injection)."""
+        return (self.system_prompt or "").strip()
 
 
 @dataclass(frozen=True)
@@ -702,12 +712,16 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
     )
 
     rt_raw = _as_dict(raw, "realtime")
+    raw_rt_prompt = rt_raw.get("system_prompt", RealtimeVoiceConfig.system_prompt)
+    if not isinstance(raw_rt_prompt, str):
+        raise ConfigError("realtime.system_prompt must be a string.")
     realtime = RealtimeVoiceConfig(
         provider=str(rt_raw.get("provider", RealtimeVoiceConfig.provider)),
         endpoint_url=str(rt_raw.get("endpoint_url", RealtimeVoiceConfig.endpoint_url)),
         api_key_env=str(rt_raw.get("api_key_env", RealtimeVoiceConfig.api_key_env)),
         model=str(rt_raw.get("model", RealtimeVoiceConfig.model)),
         voice=str(rt_raw.get("voice", RealtimeVoiceConfig.voice)),
+        system_prompt=raw_rt_prompt,
         handoff_after_xiaoai_wake=bool(
             rt_raw.get("handoff_after_xiaoai_wake", RealtimeVoiceConfig.handoff_after_xiaoai_wake)
         ),
@@ -1018,6 +1032,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"api_key_env = {_toml_val(cfg.realtime.api_key_env)}",
         f"model = {_toml_val(cfg.realtime.model)}",
         f"voice = {_toml_val(cfg.realtime.voice)}",
+        f"system_prompt = {_toml_val(cfg.realtime.system_prompt)}",
         f"handoff_after_xiaoai_wake = {_toml_val(cfg.realtime.handoff_after_xiaoai_wake)}",
         f"auto_reconnect = {_toml_val(cfg.realtime.auto_reconnect)}",
         "",
@@ -1200,6 +1215,7 @@ def config_to_basic_settings_dict(
             "has_api_key": bool(cfg.realtime.resolve_api_key(secrets_file=secrets_file)),
             "model": cfg.realtime.model,
             "voice": cfg.realtime.voice,
+            "system_prompt": cfg.realtime.system_prompt,
             "handoff_after_xiaoai_wake": cfg.realtime.handoff_after_xiaoai_wake,
             "auto_reconnect": cfg.realtime.auto_reconnect,
         },

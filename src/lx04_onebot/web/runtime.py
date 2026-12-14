@@ -91,6 +91,7 @@ from lx04_onebot.realtime import (
     RealtimeHostSession,
     RealtimeMicSource,
     RealtimePlaybackSink,
+    RealtimeSessionOptions,
     RealtimeToolCall,
     RealtimeVoiceBackend,
     SpeakerAlarmRealtimePlaybackSink,
@@ -808,6 +809,11 @@ class PreviewRuntime:
                     endpoint_url=str(rt.get("endpoint_url", cfg.realtime.endpoint_url)).strip(),
                     model=str(rt.get("model", cfg.realtime.model)).strip(),
                     voice=str(rt.get("voice", cfg.realtime.voice)).strip() or "default",
+                    system_prompt=(
+                        str(rt["system_prompt"]).strip()
+                        if "system_prompt" in rt and rt["system_prompt"] is not None
+                        else cfg.realtime.system_prompt
+                    ),
                     handoff_after_xiaoai_wake=bool(
                         rt.get("handoff_after_xiaoai_wake", cfg.realtime.handoff_after_xiaoai_wake)
                     ),
@@ -3124,24 +3130,30 @@ class PreviewRuntime:
         cfg = self.config
         if (cfg.realtime.provider or "").strip().lower() != "doubao_seeduplex":
             raise ConfigError("device duplex requires realtime.provider=doubao_seeduplex")
-        api_key = cfg.realtime.resolve_api_key()
+        api_key = cfg.realtime.resolve_api_key(secrets_file=self.secrets_path)
         if not api_key:
             raise ConfigError("Missing Doubao Seeduplex API key for device duplex.")
         endpoint = (cfg.realtime.endpoint_url or "").strip()
-        if not endpoint or "<REALTIME_BACKEND_HOST>" in endpoint.upper():
+        if (
+            not endpoint
+            or "<REALTIME_BACKEND_HOST>" in endpoint.upper()
+            or endpoint.lower().startswith("loopback://")
+        ):
             endpoint = DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT
         model = (cfg.realtime.model or "").strip() or DEFAULT_DOUBAO_SEEDUPLEX_MODEL
         voice = (cfg.realtime.voice or "").strip()
         if not voice or voice.lower() == "default":
             voice = DEFAULT_DOUBAO_SEEDUPLEX_VOICE
         origin = (service_origin or "").strip().rstrip("/") or self.resolve_public_base_url()
-        tmp = DoubaoSeeduplexRealtimeBackend(cfg.realtime)
+        tmp = DoubaoSeeduplexRealtimeBackend(cfg.realtime, secrets_file=self.secrets_path)
         app_id, access_key, resource_id = tmp._resolve_optional_legacy_fields()  # noqa: SLF001
+        session_options = RealtimeSessionOptions.from_config(cfg.realtime)
         payload: dict[str, Any] = {
             "provider": "doubao_seeduplex",
             "endpoint_url": endpoint,
             "model": model,
             "voice": voice,
+            "system_prompt": session_options.system_prompt,
             "api_key": api_key,
             "telemetry_origin": origin,
         }

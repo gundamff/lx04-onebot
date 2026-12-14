@@ -43,6 +43,30 @@ class RealtimeToolCall:
 
 
 @dataclass(frozen=True)
+class RealtimeSessionOptions:
+    """Provider-agnostic session initialization options derived from RealtimeVoiceConfig.
+
+    Each realtime provider adapter projects these neutral fields into its own wire
+    protocol without hardcoding vendor field names in shared config:
+    - Doubao Seeduplex -> ``session.create`` / ``session.instructions``
+    - Gemini Live      -> ``setup.systemInstruction`` (reserved mapping)
+    - OpenAI Realtime  -> ``session.update`` / ``session.instructions`` (future)
+    """
+
+    system_prompt: str = ""
+    model: str = ""
+    voice: str = ""
+
+    @classmethod
+    def from_config(cls, config: RealtimeVoiceConfig) -> RealtimeSessionOptions:
+        return cls(
+            system_prompt=config.resolve_system_prompt(),
+            model=(config.model or "").strip(),
+            voice=(config.voice or "").strip(),
+        )
+
+
+@dataclass(frozen=True)
 class RealtimeSessionInfo:
     """Diagnostic metadata describing a realtime backend adapter."""
 
@@ -67,6 +91,24 @@ class RealtimeVoiceBackend(ABC):
     @abstractmethod
     def provider_name(self) -> str:
         raise NotImplementedError
+
+    @property
+    def session_options(self) -> RealtimeSessionOptions:
+        """Provider-agnostic session options (including system_prompt) for this backend."""
+        cfg = getattr(self, "_config", None)
+        if isinstance(cfg, RealtimeVoiceConfig):
+            return RealtimeSessionOptions.from_config(cfg)
+        return RealtimeSessionOptions()
+
+    def build_system_prompt_payload(self) -> dict[str, Any]:
+        """Map neutral ``session_options.system_prompt`` into a provider-specific wire fragment.
+
+        Concrete adapters override this hook to emit their own protocol field (for example,
+        Doubao Seeduplex emits ``{"instructions": ...}`` and Gemini Live emits
+        ``{"systemInstruction": {"parts": [{"text": ...}]}}``). Returns ``{}`` when no
+        prompt is configured or when a provider has not implemented wire mapping yet.
+        """
+        return {}
 
     @abstractmethod
     async def describe(self) -> RealtimeSessionInfo:

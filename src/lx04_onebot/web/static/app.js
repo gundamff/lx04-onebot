@@ -1889,6 +1889,9 @@
     $("rtProvider").value = s.realtime.provider;
     $("rtEndpoint").value = s.realtime.endpoint_url;
     $("rtVoice").value = s.realtime.voice;
+    if ($("rtSystemPrompt")) {
+      $("rtSystemPrompt").value = typeof s.realtime.system_prompt === "string" ? s.realtime.system_prompt : "";
+    }
     $("rtHandoff").checked = !!s.realtime.handoff_after_xiaoai_wake;
     $("rtReconnect").checked = !!s.realtime.auto_reconnect;
     $("rtApiKey").value = "";
@@ -2049,6 +2052,7 @@
         provider: $("rtProvider").value,
         endpoint_url: $("rtEndpoint").value,
         voice: $("rtVoice").value,
+        system_prompt: $("rtSystemPrompt") ? $("rtSystemPrompt").value : undefined,
         handoff_after_xiaoai_wake: $("rtHandoff").checked,
         auto_reconnect: $("rtReconnect").checked,
         api_key: $("rtApiKey").value,
