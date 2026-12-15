@@ -2236,6 +2236,14 @@ final class DoubaoSeeduplexNativeSession {
                         meta.put("event_type", type);
                         meta.put("final", true);
                         queueTelemetryEvent("user_transcript", userTextSnap, meta);
+                        if (RealtimeTerminationPhraseDetector.isTerminationPhrase(userTextSnap)) {
+                            logTl(sessionEpoch, sessionId, "termination_phrase_detected",
+                                    "textLen=" + curUserTextLen
+                                            + " text=" + DuplexTimelineLogger.quoteTruncate(
+                                                    userTextSnap, MAX_LOG_TEXT_CHARS));
+                            requestStopFromSession(sessionId, "user_termination_phrase");
+                            return;
+                        }
                     }
                 }
                 return;

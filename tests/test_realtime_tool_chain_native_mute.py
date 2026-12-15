@@ -225,3 +225,100 @@ def test_realtime_session_prewarms_endpoint_and_shares_http_client() -> None:
     assert ".pingInterval(20, TimeUnit.SECONDS)" in session_src
     service_src = (APK_JAVA_DIR / "KioskKeepAliveService.java").read_text(encoding="utf-8")
     assert "prewarmEndpoint(next.realtimeEndpointUrl)" in service_src
+
+
+_TERMINATION_HARNESS = r"""
+package io.github.gundamff.lx04onebot;
+
+import java.nio.charset.StandardCharsets;
+
+public final class TerminationHarness {
+    public static void main(String[] args) throws Exception {
+        StringBuilder out = new StringBuilder();
+        String raw = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
+        for (String line : raw.split("\n", -1)) {
+            if (line.isEmpty()) {
+                continue;
+            }
+            out.append(RealtimeTerminationPhraseDetector.isTerminationPhrase(line) ? "1" : "0");
+            out.append('\n');
+        }
+        System.out.write(out.toString().getBytes(StandardCharsets.UTF_8));
+        System.out.flush();
+    }
+}
+"""
+
+
+def test_termination_phrase_detector_positive_and_negative_cases(tmp_path: Path) -> None:
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK not available")
+    out_dir = tmp_path / "termination_classes"
+    src_dir = tmp_path / "src" / "io" / "github" / "gundamff" / "lx04onebot"
+    out_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+    (src_dir / "TerminationHarness.java").write_text(
+        _TERMINATION_HARNESS.strip() + "\n", encoding="utf-8"
+    )
+    sources = [
+        str(APK_JAVA_DIR / "RealtimeTerminationPhraseDetector.java"),
+        str(src_dir / "TerminationHarness.java"),
+    ]
+    cp = subprocess.run(
+        [javac, "-encoding", "UTF-8", "-d", str(out_dir), *sources],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cp.returncode == 0, cp.stderr
+    positives = [
+        "没事了",
+        "结束吧",
+        "停止吧",
+        "没事了，结束吧，停止吧。",
+        "小爱同学，没事了",
+        "不用了，谢谢",
+        "再见",
+        "拜拜",
+        "先这样吧",
+        "好了，就这样吧",
+        "停止对话",
+    ]
+    negatives = [
+        "帮我查一下D盘剩余空间",
+        "帮我查一下怎么停止蓝牙",
+        "结束了吗",
+        "不要停止音乐",
+        "好了吗",
+    ]
+    lines = positives + negatives
+    run = subprocess.run(
+        [
+            java,
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+            str(out_dir),
+            "io.github.gundamff.lx04onebot.TerminationHarness",
+        ],
+        input="\n".join(lines),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    results = run.stdout.splitlines()
+    assert len(results) == len(lines)
+    assert results[: len(positives)] == ["1"] * len(positives), list(zip(positives, results))
+    assert results[len(positives) :] == ["0"] * len(negatives), list(
+        zip(negatives, results[len(positives) :])
+    )
+
+
+def test_native_session_stops_on_termination_phrase() -> None:
+    src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    assert "RealtimeTerminationPhraseDetector.isTerminationPhrase(userTextSnap)" in src
+    assert 'requestStopFromSession(sessionId, "user_termination_phrase")' in src
+    assert '"termination_phrase_detected"' in src
