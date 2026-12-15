@@ -204,6 +204,10 @@ aora_face = ""
 expression_pack_dir = "config/expression_packs"
 show_subtitles = true
 subtitle_font_size = 20
+# 字幕文字颜色：留空 = 按桌面背景自动选深色/浅色；也可填 #RRGGBB 强制指定
+subtitle_text_color = ""
+# 字幕字体栈（CSS font-family），留空 = 默认中文字体栈
+subtitle_font_family = ""
 # 空闲显示模式："orb"（Aora 角色）| "clock"（时钟）| "screen_off"（息屏）
 idle_mode = "orb"
 brightness = 80

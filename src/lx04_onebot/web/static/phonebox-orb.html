@@ -36,8 +36,10 @@
       -webkit-box-pack: center;
       -webkit-justify-content: center;
       justify-content: center;
-      padding: 0;
-      background: #000000;
+    padding: 0;
+    background: #000000;
+    --subtitle-text-color: #f8fafc;
+    --subtitle-font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
       transition: background 0.25s ease;
     }
 
@@ -389,6 +391,7 @@
       margin-top: 0;
       padding: 2px 6px 0;
       border-radius: 8px 8px 0 0;
+      font-family: var(--subtitle-font-family);
       background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.65) 45%, rgba(0, 0, 0, 0.88) 100%);
       pointer-events: auto;
     }
@@ -401,7 +404,7 @@
       max-width: 100%;
       font-size: 12.5px;
       line-height: 1.4;
-      color: #6ee7b7;
+      color: var(--subtitle-text-color);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -441,7 +444,7 @@
       justify-content: center;
       font-size: 12.5px;
       line-height: 1.2;
-      color: #c4b5fd;
+      color: var(--subtitle-text-color);
       margin-bottom: 4px;
     }
     .pb-think-dot {
@@ -453,8 +456,8 @@
       margin-right: 6px;
       animation: pbDotPulse 1.1s ease-in-out infinite;
     }
-    .pb-think-label { color: #e2e8f0; font-weight: 500; }
-    .pb-think-elapsed { margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .pb-think-label { color: var(--subtitle-text-color); font-weight: 500; }
+    .pb-think-elapsed { margin-left: 8px; font-size: 11px; color: var(--subtitle-text-color); opacity: 0.72; font-variant-numeric: tabular-nums; }
 
     .pb-think-bar {
       flex: 0 0 auto;
@@ -499,11 +502,11 @@
     .pb-think-text {
       font-size: 12px;
       line-height: 1.36;
-      color: #94a3b8;
+      color: var(--subtitle-text-color);
       word-break: break-word;
       white-space: pre-wrap;
     }
-    .pb-think-scroll.has-stream .pb-think-text { color: #cbd5e1; }
+    .pb-think-scroll.has-stream .pb-think-text { color: var(--subtitle-text-color); }
 
     .pb-ai-scroll {
       flex: 1 1 auto;
@@ -528,7 +531,7 @@
     .pb-ai-line {
       font-size: 15px;
       line-height: 1.4;
-      color: #f8fafc;
+      color: var(--subtitle-text-color);
       word-break: break-word;
       white-space: pre-wrap;
     }
@@ -884,6 +887,63 @@
         }
       }
 
+      function parseSubtitleHexColor(raw) {
+        var s = String(raw == null ? "" : raw).trim();
+        if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+          s = "#" + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3);
+        }
+        if (!/^#[0-9a-fA-F]{6}$/.test(s)) return "";
+        return s.toLowerCase();
+      }
+
+      function subtitleHexLuminance(hex) {
+        var r = parseInt(hex.substr(1, 2), 16);
+        var g = parseInt(hex.substr(3, 2), 16);
+        var b = parseInt(hex.substr(5, 2), 16);
+        return 0.299 * r + 0.587 * g + 0.114 * b;
+      }
+
+      function subtitleBackgroundIsLight(pb) {
+        if (!pb || typeof pb !== "object") return false;
+        var t = String(pb.desktop_bg_type || "solid").toLowerCase();
+        if (t === "gradient") {
+          var grad = String(pb.desktop_bg_gradient || "");
+          var re = /#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g;
+          var m, sum = 0, count = 0;
+          while ((m = re.exec(grad))) {
+            var gh = parseSubtitleHexColor("#" + m[1]);
+            if (gh) { sum += subtitleHexLuminance(gh); count += 1; }
+          }
+          if (count > 0) return (sum / count) >= 150;
+          return false;
+        }
+        if (t === "image") {
+          var ic = parseSubtitleHexColor(pb.desktop_bg_color);
+          return ic ? subtitleHexLuminance(ic) >= 150 : false;
+        }
+        var solid = parseSubtitleHexColor(pb.desktop_bg_color);
+        return solid ? subtitleHexLuminance(solid) >= 150 : false;
+      }
+
+      function resolveSubtitleTextColor(display, pb) {
+        var explicit = parseSubtitleHexColor(display && display.subtitle_text_color);
+        if (explicit) return explicit;
+        // Self-hosted page keeps the dark caption dock, so auto stays light.
+        return "#f8fafc";
+      }
+
+      function applySubtitleStyle(root, display, pb) {
+        if (!root || !root.style) return;
+        var d = (display && typeof display === "object") ? display : {};
+        var font = typeof d.subtitle_font_family === "string" ? d.subtitle_font_family.trim() : "";
+        var color = resolveSubtitleTextColor(d, pb);
+        try {
+          root.style.setProperty("--subtitle-text-color", color);
+          if (font) root.style.setProperty("--subtitle-font-family", font);
+          else root.style.removeProperty("--subtitle-font-family");
+        } catch (_) {}
+      }
+
       function applyBackground(pbCfg) {
         if (!stageEl || !pbCfg) return;
         if (Shell && Shell.applyDesktopBackground) {
@@ -1127,6 +1187,7 @@
           if (snap.phonebox.home_page) HOME_PAGE = String(snap.phonebox.home_page);
           applyBackground(snap.phonebox);
         }
+        applySubtitleStyle(stageEl, snap.display, snap.phonebox);
         if (snap.display && typeof snap.display === "object") {
           var d = snap.display;
           if (d.aora_character) state.aoraConfig.character = String(d.aora_character);

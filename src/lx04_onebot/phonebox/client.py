@@ -57,6 +57,65 @@ _MD_TO_PLAIN_JS = r"""  function mdToPlain(raw) {
   }"""
 
 
+_SUBTITLE_STYLE_JS = r"""
+  function parseSubtitleHexColor(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      s = "#" + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3);
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test(s)) return "";
+    return s.toLowerCase();
+  }
+
+  function subtitleHexLuminance(hex) {
+    var r = parseInt(hex.substr(1, 2), 16);
+    var g = parseInt(hex.substr(3, 2), 16);
+    var b = parseInt(hex.substr(5, 2), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  function subtitleBackgroundIsLight(pb) {
+    if (!pb || typeof pb !== "object") return false;
+    var t = String(pb.desktop_bg_type || "solid").toLowerCase();
+    if (t === "gradient") {
+      var grad = String(pb.desktop_bg_gradient || "");
+      var re = /#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g;
+      var m, sum = 0, count = 0;
+      while ((m = re.exec(grad))) {
+        var gh = parseSubtitleHexColor("#" + m[1]);
+        if (gh) { sum += subtitleHexLuminance(gh); count += 1; }
+      }
+      if (count > 0) return (sum / count) >= 150;
+      return false;
+    }
+    if (t === "image") {
+      var ic = parseSubtitleHexColor(pb.desktop_bg_color);
+      return ic ? subtitleHexLuminance(ic) >= 150 : false;
+    }
+    var solid = parseSubtitleHexColor(pb.desktop_bg_color);
+    return solid ? subtitleHexLuminance(solid) >= 150 : false;
+  }
+
+  function resolveSubtitleTextColor(display, pb) {
+    var explicit = parseSubtitleHexColor(display && display.subtitle_text_color);
+    if (explicit) return explicit;
+    return subtitleBackgroundIsLight(pb) ? "#0f172a" : "#f8fafc";
+  }
+
+  function applySubtitleStyle(root, display, pb) {
+    if (!root || !root.style) return;
+    var d = (display && typeof display === "object") ? display : {};
+    var font = typeof d.subtitle_font_family === "string" ? d.subtitle_font_family.trim() : "";
+    var color = resolveSubtitleTextColor(d, pb);
+    try {
+      root.style.setProperty("--subtitle-text-color", color);
+      if (font) root.style.setProperty("--subtitle-font-family", font);
+      else root.style.removeProperty("--subtitle-font-family");
+    } catch (_) {}
+  }
+"""
+
+
 @dataclass(frozen=True)
 class PhoneBoxInstallResult:
     ok: bool
@@ -152,7 +211,7 @@ def build_custom_html_orb_snippet(
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; background: #000; transition: background .25s ease; }}
+  .wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0; background: #000; --subtitle-text-color: #f8fafc; --subtitle-font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; transition: background .25s ease; }}
   .badge {{ position: absolute; left: 12px; top: 8px; z-index: 20; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.3; background: rgba(15,23,42,.72); border: 1px solid rgba(148,163,184,.24); color: #cbd5e1; pointer-events: none; }}
   .bdot {{ width: 6.5px; height: 6.5px; border-radius: 50%; background: #94a3b8; }}
   .wrap.st-listening .bdot {{ background: #34d399; }}
@@ -203,27 +262,27 @@ def build_custom_html_orb_snippet(
   .wrap.has-aora .orb {{ background: transparent; box-shadow: none; animation: none; display: flex; align-items: center; justify-content: center; }}
   .wrap.has-aora .orb .face {{ display: none; }}
   .wrap.has-aora .aora-bot-el {{ display: flex; align-items: center; justify-content: center; }}
-  .dock {{ position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; max-width: none; flex: 0 0 auto; height: auto; max-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 0; padding: 2px 6px 0; border-radius: 8px 8px 0 0; background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.65) 45%, rgba(0,0,0,.88) 100%); pointer-events: auto; }}
+  .dock {{ position: absolute; left: 22px; right: 22px; bottom: 6px; z-index: 6; width: auto; max-width: none; flex: 0 0 auto; height: auto; max-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; overflow: hidden; margin-top: 0; padding: 2px 6px 0; border-radius: 8px 8px 0 0; font-family: var(--subtitle-font-family); background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.65) 45%, rgba(0,0,0,.88) 100%); pointer-events: auto; }}
   .wrap.has-custom-bg .dock {{ background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(7,11,20,.78) 38%, rgba(7,11,20,.92) 100%); }}
-  .q {{ flex: 0 0 auto; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; margin-bottom: 4px; }}
+  .q {{ flex: 0 0 auto; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: var(--subtitle-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 22px; margin-bottom: 4px; }}
   .q.collapsed {{ opacity: 0; max-height: 0; margin: 0; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
   .think-ui {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
   .wrap.st-thinking .think-ui {{ display: flex; }}
   .wrap.st-thinking .a-box {{ display: none; }}
-  .think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12.5px; line-height: 1.35; color: #c4b5fd; margin-bottom: 5px; }}
+  .think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12.5px; line-height: 1.35; color: var(--subtitle-text-color); margin-bottom: 5px; }}
   .tdot {{ display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; margin-right: 6px; animation: dotPulse 1.1s ease-in-out infinite; }}
-  .tlabel {{ color: #e2e8f0; font-weight: 500; }}
-  .telapsed {{ margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }}
+  .tlabel {{ color: var(--subtitle-text-color); font-weight: 500; }}
+  .telapsed {{ margin-left: 8px; font-size: 11px; color: var(--subtitle-text-color); opacity: .72; font-variant-numeric: tabular-nums; }}
   .tbar {{ flex: 0 0 auto; position: relative; width: 72%; max-width: 280px; height: 2.5px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; margin-bottom: 5px; }}
   .tfill {{ position: absolute; top: 0; left: 0; height: 100%; width: 36%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399); animation: tbarSlide 1.5s ease-in-out infinite; transition: width .35s ease; }}
   .tbar.stage-synth .tfill {{ animation: none; width: 84%; left: 0; background: linear-gradient(90deg, #38bdf8, #34d399); }}
   .tscroll {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 8px 3px; text-align: center; }}
   .tscroll.has-stream {{ text-align: left; }}
-  .ttext {{ font-size: 12px; line-height: 1.38; color: #94a3b8; word-break: break-word; white-space: pre-wrap; }}
-  .tscroll.has-stream .ttext {{ color: #cbd5e1; }}
+  .ttext {{ font-size: 12px; line-height: 1.38; color: var(--subtitle-text-color); word-break: break-word; white-space: pre-wrap; }}
+  .tscroll.has-stream .ttext {{ color: var(--subtitle-text-color); }}
   .a-box {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 10px 4px; text-align: center; }}
   .a-box.is-scrollable {{ text-align: left; }}
-  .a {{ font-size: 15px; line-height: 1.42; color: #f8fafc; word-break: break-word; white-space: pre-wrap; }}
+  .a {{ font-size: 15px; line-height: 1.42; color: var(--subtitle-text-color); word-break: break-word; white-space: pre-wrap; }}
   .a-box::-webkit-scrollbar, .tscroll::-webkit-scrollbar {{ width: 3px; }}
   .a-box::-webkit-scrollbar-thumb, .tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
   .home-btn {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.66); color: rgba(226,232,240,.86); border-radius: 999px; padding: 2px 10px; font-size: 10.5px; line-height: 1.35; cursor: pointer; }}
@@ -367,6 +426,7 @@ def build_custom_html_orb_snippet(
   var LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
   var aoraCfg = {aora_init_js};
   var bgCfg = {bg_init_js};
+{_SUBTITLE_STYLE_JS}
   var aoraEl = document.getElementById("aoraEl");
   var aoraReady = false;
   var hasCustomBg = false;
@@ -719,6 +779,7 @@ def build_custom_html_orb_snippet(
       if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
       applyBackground(s.phonebox);
     }}
+    applySubtitleStyle(w, s.display, s.phonebox || bgCfg);
     if (s.display && typeof s.display === "object") {{
       var d = s.display;
       if (d.aora_character) aoraCfg.character = String(d.aora_character);
@@ -831,6 +892,7 @@ def build_custom_html_orb_snippet(
     }}
   }};
   applyBackground(bgCfg);
+  applySubtitleStyle(w, {{}}, bgCfg);
   bootAora();
   syncAoraVisual(lastState, thinkStage);
   if (window.phonebox && typeof window.phonebox.on === "function") {{

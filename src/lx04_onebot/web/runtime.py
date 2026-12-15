@@ -952,6 +952,12 @@ class PreviewRuntime:
                     aora_face=str(disp.get("aora_face", cfg.display.aora_face)).strip(),
                     show_subtitles=bool(disp.get("show_subtitles", cfg.display.show_subtitles)),
                     subtitle_font_size=int(disp.get("subtitle_font_size", cfg.display.subtitle_font_size)),
+                    subtitle_text_color=str(
+                        disp.get("subtitle_text_color", cfg.display.subtitle_text_color)
+                    ).strip(),
+                    subtitle_font_family=str(
+                        disp.get("subtitle_font_family", cfg.display.subtitle_font_family)
+                    ).strip(),
                     idle_mode=str(disp.get("idle_mode", cfg.display.idle_mode)),
                     brightness=int(disp.get("brightness", cfg.display.brightness)),
                     auto_screen_off_seconds=int(

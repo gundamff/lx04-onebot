@@ -970,6 +970,35 @@
                 </label>
                 <p class="hint" style="margin-top:0;">建议选用 800×480 左右的轻量深色图片，保证 4 寸屏流畅显示与字幕清晰可读。</p>
               </div>
+              <div class="nested" id="pbSubtitlePanel" style="margin-top:12px;">
+                <h3>字幕字体与颜色（aora-bot 与 dsh-pet 共用）</h3>
+                <div class="grid-2">
+                  <label class="field">
+                    <span>字幕字体</span>
+                    <select id="pbSubtitleFont">
+                      <option value="">系统默认（黑体 / 苹方）</option>
+                      <option value='"Microsoft YaHei", "PingFang SC", sans-serif'>微软雅黑</option>
+                      <option value='"PingFang SC", "Noto Sans CJK SC", sans-serif'>苹方 / 思源黑体</option>
+                      <option value='"SimHei", "Heiti SC", sans-serif'>黑体</option>
+                      <option value='"KaiTi", "STKaiti", serif'>楷体</option>
+                      <option value='"SimSun", "Songti SC", serif'>宋体</option>
+                      <option value='"Consolas", "SFMono-Regular", monospace'>等宽字体</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>字幕颜色</span>
+                    <div class="color-input-row">
+                      <input id="pbSubtitleColorPicker" type="color" value="#f8fafc" aria-label="选择字幕颜色" />
+                      <input id="pbSubtitleColor" type="text" placeholder="留空自动对比" />
+                    </div>
+                  </label>
+                </div>
+                <label class="field" style="display:flex;align-items:center;gap:8px;margin-bottom:0;">
+                  <input id="pbSubtitleColorAuto" type="checkbox" checked style="width:auto;" />
+                  <span style="margin:0;">自动对比（浅色背景用深色字，深色背景用浅色字）</span>
+                </label>
+                <p class="hint" style="margin-top:6px;">取消自动对比或手动输入颜色时使用指定颜色；白色/浅色桌面建议深色字，深色桌面建议浅色字。</p>
+              </div>
             </div>
 
             <div class="btn-row">
@@ -1420,6 +1449,31 @@
       syncAoraPreview();
     }
 
+    function populateSubtitleControls(disp) {
+      disp = disp || {};
+      var font = typeof disp.subtitle_font_family === "string" ? disp.subtitle_font_family.trim() : "";
+      var fontSel = $("pbSubtitleFont");
+      if (fontSel) {
+        var found = false;
+        for (var i = 0; i < fontSel.options.length; i++) {
+          if (fontSel.options[i].value === font) { found = true; break; }
+        }
+        if (font && !found) {
+          var opt = document.createElement("option");
+          opt.value = font;
+          opt.textContent = font + "（自定义）";
+          fontSel.appendChild(opt);
+        }
+        fontSel.value = font;
+      }
+      var color = typeof disp.subtitle_text_color === "string" ? disp.subtitle_text_color.trim() : "";
+      var validHex = /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(color);
+      var auto = !validHex;
+      if ($("pbSubtitleColorAuto")) $("pbSubtitleColorAuto").checked = auto;
+      if ($("pbSubtitleColor")) $("pbSubtitleColor").value = validHex ? color : "";
+      if ($("pbSubtitleColorPicker")) $("pbSubtitleColorPicker").value = validHex && color.length === 7 ? color : "#f8fafc";
+    }
+
     function getCharacterZhName(charId) {
       var chars = (aoraCatalog && aoraCatalog.characters) || DEFAULT_AORA_CATALOG.characters;
       for (var i = 0; i < chars.length; i++) {
@@ -1843,6 +1897,26 @@
         syncBackgroundPanels();
       });
     }
+    if ($("pbSubtitleColorPicker")) {
+      $("pbSubtitleColorPicker").addEventListener("input", function () {
+        if ($("pbSubtitleColorAuto")) $("pbSubtitleColorAuto").checked = false;
+        if ($("pbSubtitleColor")) $("pbSubtitleColor").value = $("pbSubtitleColorPicker").value;
+      });
+    }
+    if ($("pbSubtitleColor")) {
+      $("pbSubtitleColor").addEventListener("input", function () {
+        var v = $("pbSubtitleColor").value.trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(v)) {
+          if ($("pbSubtitleColorPicker")) $("pbSubtitleColorPicker").value = v;
+          if ($("pbSubtitleColorAuto")) $("pbSubtitleColorAuto").checked = false;
+        }
+      });
+    }
+    if ($("pbSubtitleColorAuto")) {
+      $("pbSubtitleColorAuto").addEventListener("change", function () {
+        if ($("pbSubtitleColorAuto").checked && $("pbSubtitleColor")) $("pbSubtitleColor").value = "";
+      });
+    }
     var bgSwatchBtns = document.querySelectorAll("#pbBgSolidSwatches .bg-swatch");
     for (var bsi = 0; bsi < bgSwatchBtns.length; bsi++) {
       bgSwatchBtns[bsi].addEventListener("click", function (e) {
@@ -2134,6 +2208,7 @@
         }
 
         populateAoraControls(s.display || {});
+        populateSubtitleControls(s.display || {});
 
         var web = payload.web || {};
         var port = web.port || 8875;
@@ -2343,7 +2418,11 @@
           aora_style: $("pbAoraStyle").value || "vector",
           aora_variant: $("pbAoraVariant").value || "solid",
           aora_color: $("pbAoraColor").value || "",
-          aora_face: $("pbAoraFace").value || ""
+          aora_face: $("pbAoraFace").value || "",
+          subtitle_font_family: ($("pbSubtitleFont") && $("pbSubtitleFont").value) || "",
+          subtitle_text_color: (
+            $("pbSubtitleColorAuto") && $("pbSubtitleColorAuto").checked
+          ) ? "" : (($("pbSubtitleColor") && $("pbSubtitleColor").value.trim()) || "")
         },
         realtime: {
           provider: $("rtProvider").value,

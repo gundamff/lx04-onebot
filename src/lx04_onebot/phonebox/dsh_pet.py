@@ -27,6 +27,7 @@ from typing import Any
 from lx04_onebot.phonebox.client import (
     DEFAULT_ORB_IDLE_RETURN_SECONDS,
     _MD_TO_PLAIN_JS,
+    _SUBTITLE_STYLE_JS,
     _clean_base_url,
     _normalize_desktop_background,
 )
@@ -1511,7 +1512,7 @@ def build_custom_html_caption_widget_snippet(
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }}
-  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 2px 16px 4px; background: #000; border: none; border-radius: 0; overflow: hidden; }}
+  .cap-wrap {{ position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 2px 16px 4px; background: #000; --subtitle-text-color: #f8fafc; --subtitle-font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; font-family: var(--subtitle-font-family); border: none; border-radius: 0; overflow: hidden; }}
   .cap-top {{ position: absolute; top: 2px; right: 10px; z-index: 6; display: flex; align-items: center; justify-content: flex-end; gap: 6px; pointer-events: none; }}
   .cap-pill {{ display: none; }}
   .cap-dot {{ width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }}
@@ -1526,23 +1527,23 @@ def build_custom_html_caption_widget_snippet(
   .cap-stop {{ display: none; border: 1px solid rgba(251,113,133,.56); background: rgba(136,19,55,.72); color: #ffe4e6; border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
   .cap-stop.is-visible {{ display: inline-flex; align-items: center; }}
   .cap-home {{ border: 1px solid rgba(148,163,184,.24); background: rgba(15,23,42,.66); color: rgba(226,232,240,.86); border-radius: 999px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; pointer-events: auto; }}
-  .cap-q {{ flex: 0 0 auto; max-width: 100%; font-size: 12px; line-height: 1.35; text-align: center; color: #6ee7b7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 56px; margin-bottom: 3px; max-height: 20px; opacity: 1; }}
+  .cap-q {{ flex: 0 0 auto; max-width: 100%; font-size: 12px; line-height: 1.35; text-align: center; color: var(--subtitle-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 56px; margin-bottom: 3px; max-height: 20px; opacity: 1; }}
   .cap-q.collapsed, .cap-q.is-collapsed, .cap-q[hidden] {{ opacity: 0; max-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: hidden; transition: opacity .28s ease, max-height .28s ease, margin .28s ease; }}
   .cap-think {{ display: none; width: 100%; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; }}
   .cap-wrap.st-thinking .cap-think {{ display: flex; }}
   .cap-wrap.st-thinking .cap-a-box {{ display: none; }}
-  .cap-think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1.2; color: #c4b5fd; margin-bottom: 3px; }}
+  .cap-think-head {{ flex: 0 0 auto; width: 100%; display: flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1.2; color: var(--subtitle-text-color); margin-bottom: 3px; }}
   .cap-tdot {{ display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #38bdf8; margin-right: 6px; animation: capDotPulse 1.1s ease-in-out infinite; }}
-  .cap-tlabel {{ color: #e2e8f0; font-weight: 500; }}
-  .cap-telapsed {{ margin-left: 8px; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }}
+  .cap-tlabel {{ color: var(--subtitle-text-color); font-weight: 500; }}
+  .cap-telapsed {{ margin-left: 8px; font-size: 11px; color: var(--subtitle-text-color); opacity: .72; font-variant-numeric: tabular-nums; }}
   .cap-tbar {{ flex: 0 0 auto; position: relative; width: 72%; max-width: 280px; height: 2.5px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; margin-bottom: 3px; }}
   .cap-tfill {{ position: absolute; top: 0; left: 0; height: 100%; width: 36%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #38bdf8, #34d399); animation: ctbar 1.5s ease-in-out infinite; transition: width .35s ease; }}
   .cap-tbar.stage-synth .cap-tfill {{ animation: none; width: 84%; left: 0; background: linear-gradient(90deg, #38bdf8, #34d399); }}
-  .cap-tscroll {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 0 8px 2px; font-size: 11.5px; line-height: 1.35; text-align: center; color: #94a3b8; white-space: pre-wrap; word-break: break-word; }}
-  .cap-tscroll.has-stream {{ text-align: left; color: #cbd5e1; }}
+  .cap-tscroll {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 0 8px 2px; font-size: 11.5px; line-height: 1.35; text-align: center; color: var(--subtitle-text-color); white-space: pre-wrap; word-break: break-word; }}
+  .cap-tscroll.has-stream {{ text-align: left; color: var(--subtitle-text-color); }}
   .cap-a-box {{ flex: 1 1 auto; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; padding: 1px 10px 4px; text-align: center; scrollbar-width: thin; scrollbar-color: rgba(148,163,184,.28) transparent; }}
   .cap-a-box.is-scrollable {{ text-align: left; }}
-  .cap-a {{ font-size: 14.5px; line-height: 1.38; color: #f8fafc; white-space: pre-wrap; word-break: break-word; }}
+  .cap-a {{ font-size: 14.5px; line-height: 1.38; color: var(--subtitle-text-color); white-space: pre-wrap; word-break: break-word; }}
   .cap-a-box::-webkit-scrollbar, .cap-tscroll::-webkit-scrollbar {{ width: 3px; }}
   .cap-a-box::-webkit-scrollbar-thumb, .cap-tscroll::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,.28); border-radius: 999px; }}
   @media (max-height: 180px) {{
@@ -1579,6 +1580,7 @@ def build_custom_html_caption_widget_snippet(
   var IDLE_MS = {idle_ms};
   var LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
   var bgCfg = {bg_init_js};
+{_SUBTITLE_STYLE_JS}
 
   var cw = document.getElementById("cw"), cstate = document.getElementById("cstate"), celapsed = document.getElementById("celapsed");
   var cstop = document.getElementById("cstop");
@@ -1775,6 +1777,7 @@ def build_custom_html_caption_widget_snippet(
       if (s.phonebox.home_page) HOME = String(s.phonebox.home_page);
       applyCapBackground(s.phonebox);
     }}
+    applySubtitleStyle(cw, s.display, s.phonebox || bgCfg);
     cw.className = "cap-wrap st-" + st;
     cw.setAttribute("data-orb-state", st);
     if (cstop) {{
@@ -1869,6 +1872,7 @@ def build_custom_html_caption_widget_snippet(
 
   window.Lx04CaptionWidget = {{ applySnap: applySnap, goHome: goHome, stopTurn: stopTurn, mdToPlain: mdToPlain }};
   applyCapBackground(bgCfg);
+  applySubtitleStyle(cw, {{}}, bgCfg);
   if (window.phonebox && typeof window.phonebox.on === "function") {{
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applySnap(p.laoai); }});
   }}

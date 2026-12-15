@@ -402,6 +402,10 @@ class DisplayConfig:
     expression_pack_dir: str = "config/expression_packs"
     show_subtitles: bool = True
     subtitle_font_size: int = 20
+    # Empty color = auto contrast against the desktop background.
+    subtitle_text_color: str = ""
+    # Empty font = page default CJK stack. Safe CSS font-family stack string.
+    subtitle_font_family: str = ""
     idle_mode: str = "orb"
     brightness: int = 80
     auto_screen_off_seconds: int = 300
@@ -645,6 +649,14 @@ def validate_config(cfg: AppConfig) -> None:
     if not (12 <= cfg.display.subtitle_font_size <= 48):
         raise ConfigError("display.subtitle_font_size must be between 12 and 48.")
 
+    subtitle_color = (cfg.display.subtitle_text_color or "").strip()
+    if subtitle_color and not _HEX_COLOR_RE.match(subtitle_color):
+        raise ConfigError("display.subtitle_text_color must be empty or a #RGB/#RRGGBB color.")
+
+    subtitle_font = (cfg.display.subtitle_font_family or "").strip()
+    if len(subtitle_font) > 160 or any(ch in subtitle_font for ch in "\\;{}<>\r\n"):
+        raise ConfigError("display.subtitle_font_family contains unsafe characters.")
+
     if cfg.display.auto_screen_off_seconds < 0:
         raise ConfigError("display.auto_screen_off_seconds cannot be negative.")
 
@@ -855,6 +867,12 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         ),
         show_subtitles=bool(disp_raw.get("show_subtitles", DisplayConfig.show_subtitles)),
         subtitle_font_size=int(disp_raw.get("subtitle_font_size", DisplayConfig.subtitle_font_size)),
+        subtitle_text_color=str(
+            disp_raw.get("subtitle_text_color", DisplayConfig.subtitle_text_color)
+        ).strip(),
+        subtitle_font_family=str(
+            disp_raw.get("subtitle_font_family", DisplayConfig.subtitle_font_family)
+        ).strip(),
         idle_mode=str(disp_raw.get("idle_mode", DisplayConfig.idle_mode)),
         brightness=int(disp_raw.get("brightness", DisplayConfig.brightness)),
         auto_screen_off_seconds=int(
@@ -1159,6 +1177,8 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"expression_pack_dir = {_toml_val(cfg.display.expression_pack_dir)}",
         f"show_subtitles = {_toml_val(cfg.display.show_subtitles)}",
         f"subtitle_font_size = {_toml_val(cfg.display.subtitle_font_size)}",
+        f"subtitle_text_color = {_toml_val(cfg.display.subtitle_text_color)}",
+        f"subtitle_font_family = {_toml_val(cfg.display.subtitle_font_family)}",
         f"idle_mode = {_toml_val(cfg.display.idle_mode)}",
         f"brightness = {_toml_val(cfg.display.brightness)}",
         f"auto_screen_off_seconds = {_toml_val(cfg.display.auto_screen_off_seconds)}",
@@ -1327,6 +1347,8 @@ def config_to_basic_settings_dict(
             "aora_face": cfg.display.aora_face,
             "show_subtitles": cfg.display.show_subtitles,
             "subtitle_font_size": cfg.display.subtitle_font_size,
+            "subtitle_text_color": cfg.display.subtitle_text_color,
+            "subtitle_font_family": cfg.display.subtitle_font_family,
             "idle_mode": cfg.display.idle_mode,
             "brightness": cfg.display.brightness,
             "auto_screen_off_seconds": cfg.display.auto_screen_off_seconds,
