@@ -26,6 +26,10 @@
   - 维护 `toolCallPending`，工具调用响应期间的 `response.done` 不再误发
     `turn_complete`，等待工具结果期间不触发空闲超时；
   - 回灌工具结果后刷新活动时间并保持等待状态，直到模型的新文本/音频到达。
+  - 实机日志确认 Seeduplex v3 不支持 OpenAI 的 `response.create`（会返回
+    `unknown event name:response.create` 并关闭 WS）；工具结果改为官方协议的
+    `conversation.item.create` + `event_id` + `items: [{call_id, role:"tool",
+    content:[{type:"input_text", text}]}]`，不再发送 `response.create`。
 - `LocalAudioGate`：实时会话期间只把 `STREAM_MUSIC` 的扬声器音量索引临时置 0
   （原厂 `PromptSoundPlayer`/MediaPlayer 走该流），通过反射读取
   `AudioSystem.getStreamVolumeIndex(stream, DEVICE_OUT_SPEAKER)` 保存精确的扬声器索引，
@@ -70,6 +74,10 @@
 - 通过注入 VpmService 日志模拟本地唤醒做了设备侧验证：会话启动后
   `STREAM_MUSIC` 被静音（speaker 索引置 0）且 `STREAM_VOICE_CALL`/`STREAM_ALARM`
   不变；停止会话后扬声器音量索引精确还原为 15。
+- 18:47 真人实测日志确认：工具调用已正确解析出 `run_local_agent_task` 与
+  `callId`，主机 8 秒内经 DSH 返回结果；失败点只是设备回灌发送了不被支持的
+  `response.create`，导致豆包返回 Bad_Request 并断开 WS 回到 PhoneBox 首页。
+  已按上述协议修正并重新安装 APK，等待复测。
 
 ## 待真机确认
 

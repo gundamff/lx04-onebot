@@ -155,6 +155,14 @@ def test_native_session_uses_flexible_tool_parser_and_tool_pending_guard() -> No
     assert "toolCallPending = false" in src
     assert "response.function_call_arguments.delta" in src
     assert "tool_result_submit_skipped" in src
+    submit_block = src.split("private void submitToolResultOnWs", 1)[1].split(
+        "private void postTelemetry", 1
+    )[0]
+    assert 'create.put("items", items)' in submit_block
+    assert 'item.put("role", "tool")' in submit_block
+    assert '"input_text"' in submit_block
+    assert '{"type":"response.create"}' not in submit_block
+    assert 'ws.send("{\\"type\\":\\"response.create\\"}")' not in submit_block
 
 
 def test_local_audio_gate_suppresses_only_non_voice_non_alarm_streams() -> None:

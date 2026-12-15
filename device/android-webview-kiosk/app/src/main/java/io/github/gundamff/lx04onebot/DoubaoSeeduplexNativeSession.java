@@ -2686,23 +2686,31 @@ final class DoubaoSeeduplexNativeSession {
             return;
         }
         try {
+            // Doubao Seeduplex v3 expects role=tool content items inside `items`
+            // and does NOT support the OpenAI Realtime `response.create` event
+            // (sending it closes the WS with "unknown event name:response.create").
+            JSONObject contentItem = new JSONObject();
+            contentItem.put("type", "input_text");
+            contentItem.put("text", output == null ? "" : output);
+            org.json.JSONArray content = new org.json.JSONArray();
+            content.put(contentItem);
             JSONObject item = new JSONObject();
-            item.put("type", "function_call_output");
             item.put("call_id", callId);
-            item.put("output", output == null ? "" : output);
-            if (name != null && !name.isEmpty()) {
-                item.put("name", name);
-            }
+            item.put("role", "tool");
+            item.put("content", content);
+            org.json.JSONArray items = new org.json.JSONArray();
+            items.put(item);
             JSONObject create = new JSONObject();
             create.put("type", "conversation.item.create");
-            create.put("item", item);
-            ws.send(create.toString());
-            ws.send("{\"type\":\"response.create\"}");
+            create.put("event_id", "event_tool_" + UUID.randomUUID());
+            create.put("items", items);
+            boolean sent = ws.send(create.toString());
             lastActivityElapsedMs = SystemClock.elapsedRealtime();
             modelResponsePending = true;
             toolCallPending = true;
             logTl(epoch, sessionId, "tool_result_submitted",
-                    "callId=" + DuplexTimelineLogger.sanitizeToken(callId)
+                    "sent=" + sent
+                            + " callId=" + DuplexTimelineLogger.sanitizeToken(callId)
                             + " outLen=" + (output == null ? 0 : output.length()));
         } catch (Throwable t) {
             logTl(epoch, sessionId, "tool_result_submit_failed",
