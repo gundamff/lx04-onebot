@@ -24,6 +24,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -280,6 +281,7 @@ final class DoubaoSeeduplexNativeSession {
     private volatile boolean inputMuted = false;
     private volatile boolean bargeInMuted = false;
     private volatile boolean modelResponsePending = false;
+    private volatile boolean toolCallPending = false;
     private volatile boolean userSpeechSeen = false;
 
     private volatile int armedEpoch = 0;
@@ -303,6 +305,10 @@ final class DoubaoSeeduplexNativeSession {
     private volatile String assistantText = "";
     private final StringBuilder userTextBuf = new StringBuilder();
     private final StringBuilder assistantTextBuf = new StringBuilder();
+    private final StringBuilder toolArgsDeltaBuf = new StringBuilder();
+    private volatile String pendingToolName = "";
+    private volatile String pendingToolCallId = "";
+    private volatile String currentLocalToolsJson = "";
     private String currentResponseId = "";
     private String bargeInResponseId = "";
     private volatile String lastError = "";
@@ -427,6 +433,7 @@ final class DoubaoSeeduplexNativeSession {
             DuplexTimelineLogger.init(appCtx);
             armedEpoch = targetEpoch;
             currentSessionLocalInitiated = config.localInitiated;
+            currentLocalToolsJson = config.localToolsJson;
             active = true;
             stopRequested = false;
             wsReady = false;
@@ -434,6 +441,9 @@ final class DoubaoSeeduplexNativeSession {
             inputMuted = false;
             bargeInMuted = false;
             modelResponsePending = false;
+            toolCallPending = false;
+            pendingToolName = "";
+            pendingToolCallId = "";
             userSpeechSeen = false;
             sessionStartElapsedMs = now;
             wsConnectStartElapsedMs = 0L;
@@ -467,6 +477,7 @@ final class DoubaoSeeduplexNativeSession {
             synchronized (textLock) {
                 userTextBuf.setLength(0);
                 assistantTextBuf.setLength(0);
+                toolArgsDeltaBuf.setLength(0);
                 currentResponseId = "";
                 bargeInResponseId = "";
             }
@@ -984,6 +995,7 @@ final class DoubaoSeeduplexNativeSession {
                     }
                     if (!isSpeakingNow()
                             && !modelResponsePending
+                            && !toolCallPending
                             && (now - lastActivityElapsedMs) >= config.idleTimeoutMs) {
                         endReason = "idle_timeout";
                         Log.i(TAG, "duplex idle timeout reached epoch=" + epoch);
@@ -2191,10 +2203,50 @@ final class DoubaoSeeduplexNativeSession {
                 return;
             }
 
+            if ("response.function_call_arguments.delta".equals(type)) {
+                String delta = msg.optString("delta", "");
+                synchronized (textLock) {
+                    if (!delta.isEmpty()) {
+                        toolArgsDeltaBuf.append(delta);
+                    }
+                }
+                lastActivityElapsedMs = now;
+                return;
+            }
+
+            if ("response.output_item.added".equals(type) || "response.output_item.done".equals(type)) {
+                boolean looksFunctionCall = text.contains("function_call") || text.contains("functionCall");
+                if (looksFunctionCall) {
+                    RealtimeToolCallParser.Parsed itemFc = RealtimeToolCallParser.parse(text);
+                    if (itemFc.hasIdentity()) {
+                        synchronized (textLock) {
+                            if (!itemFc.name.isEmpty()) pendingToolName = itemFc.name;
+                            if (!itemFc.callId.isEmpty()) pendingToolCallId = itemFc.callId;
+                        }
+                        logTl(sessionEpoch, sessionId, "tool_call_item_seen",
+                                "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                        + " name=" + DuplexTimelineLogger.sanitizeToken(itemFc.name)
+                                        + " callId=" + DuplexTimelineLogger.sanitizeToken(itemFc.callId)
+                                        + " argsLen=" + itemFc.arguments.length());
+                    }
+                }
+            }
+
             if ("response.function_call_arguments.done".equals(type)) {
-                String fnName = msg.optString("name", "").trim();
-                String callId = msg.optString("call_id", msg.optString("item_id", "")).trim();
-                String args = msg.optString("arguments", "");
+                RealtimeToolCallParser.Parsed fc = RealtimeToolCallParser.parse(text);
+                String fnName = firstNonEmpty(fc.name, pendingToolName, firstDeclaredToolName());
+                String callId = firstNonEmpty(fc.callId, pendingToolCallId);
+                String args = fc.arguments;
+                if (args.isEmpty()) {
+                    synchronized (textLock) {
+                        args = toolArgsDeltaBuf.toString().trim();
+                    }
+                }
+                if (!fc.name.isEmpty()) pendingToolName = fc.name;
+                if (!fc.callId.isEmpty()) pendingToolCallId = fc.callId;
+                toolCallPending = true;
+                modelResponsePending = true;
+                lastActivityElapsedMs = now;
                 JSONObject meta = new JSONObject();
                 meta.put("event_type", type);
                 meta.put("call_id", callId);
@@ -2204,7 +2256,13 @@ final class DoubaoSeeduplexNativeSession {
                 queueTelemetryEvent("tool_call", fnName, meta);
                 logTl(sessionEpoch, sessionId, "tool_call",
                         "name=" + DuplexTimelineLogger.sanitizeToken(fnName)
-                                + " callId=" + DuplexTimelineLogger.sanitizeToken(callId));
+                                + " callId=" + DuplexTimelineLogger.sanitizeToken(callId)
+                                + " argsLen=" + args.length()
+                                + " keys=" + DuplexTimelineLogger.sanitizeToken(
+                                        RealtimeToolCallParser.describeKeys(text)));
+                synchronized (textLock) {
+                    toolArgsDeltaBuf.setLength(0);
+                }
                 return;
             }
 
@@ -2242,6 +2300,7 @@ final class DoubaoSeeduplexNativeSession {
                     effRespId = respId.isEmpty() ? currentResponseId : respId;
                 }
                 bargeInMuted = false;
+                toolCallPending = false;
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
                 logTl(sessionEpoch, sessionId, "response_audio_started",
@@ -2278,6 +2337,7 @@ final class DoubaoSeeduplexNativeSession {
                     assistantSnap = assistantText;
                     curAssistantLen = assistantSnap.length();
                 }
+                toolCallPending = false;
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
                 if (type.endsWith(".delta")) {
@@ -2330,6 +2390,7 @@ final class DoubaoSeeduplexNativeSession {
                     logTl(sessionEpoch, sessionId, "barge_in_cleared",
                             "respId=" + DuplexTimelineLogger.sanitizeToken(respId));
                 }
+                toolCallPending = false;
                 modelResponsePending = true;
                 lastActivityElapsedMs = now;
                 String b64 = msg.optString("delta", msg.optString("audio", ""));
@@ -2392,6 +2453,16 @@ final class DoubaoSeeduplexNativeSession {
 
             // Do NOT flush AudioTrack on response.output_audio.done: let queued tail drain naturally
             // so speaking state clears cleanly after drain + 100ms hold without truncating audio.
+            if (("response.done".equals(type) || "response.completed".equals(type)) && toolCallPending) {
+                modelResponsePending = true;
+                lastActivityElapsedMs = now;
+                logTl(sessionEpoch, sessionId, "response_done_tool_pending",
+                        "type=" + DuplexTimelineLogger.sanitizeToken(type)
+                                + " name=" + DuplexTimelineLogger.sanitizeToken(pendingToolName)
+                                + " callId=" + DuplexTimelineLogger.sanitizeToken(pendingToolCallId));
+                return;
+            }
+
             if ("response.output_audio.done".equals(type) || "response.audio.done".equals(type)
                     || "response.done".equals(type) || "response.completed".equals(type)) {
                 if ("response.done".equals(type) || "response.completed".equals(type)) {
@@ -2602,6 +2673,7 @@ final class DoubaoSeeduplexNativeSession {
             String output = cmd.optString("output", "");
             String name = cmd.optString("name", "").trim();
             if (callId.isEmpty()) {
+                logTl(epoch, sessionId, "tool_result_submit_skipped", "reason=missing_call_id");
                 continue;
             }
             submitToolResultOnWs(callId, output, name, epoch, sessionId);
@@ -2626,6 +2698,9 @@ final class DoubaoSeeduplexNativeSession {
             create.put("item", item);
             ws.send(create.toString());
             ws.send("{\"type\":\"response.create\"}");
+            lastActivityElapsedMs = SystemClock.elapsedRealtime();
+            modelResponsePending = true;
+            toolCallPending = true;
             logTl(epoch, sessionId, "tool_result_submitted",
                     "callId=" + DuplexTimelineLogger.sanitizeToken(callId)
                             + " outLen=" + (output == null ? 0 : output.length()));
@@ -2861,5 +2936,46 @@ final class DoubaoSeeduplexNativeSession {
             }
         }
         return trimmed;
+    }
+
+    private static String firstNonEmpty(String... values) {
+        if (values == null) {
+            return "";
+        }
+        for (String value : values) {
+            if (value != null) {
+                String trimmed = value.trim();
+                if (!trimmed.isEmpty()) {
+                    return trimmed;
+                }
+            }
+        }
+        return "";
+    }
+
+    private String firstDeclaredToolName() {
+        String raw = currentLocalToolsJson;
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            Object parsed = MiniJson.parseValue(raw);
+            if (!(parsed instanceof List)) {
+                return "";
+            }
+            for (Object item : (List<?>) parsed) {
+                if (item instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> tool = (Map<String, Object>) item;
+                    String name = MiniJson.getString(tool, "name", "").trim();
+                    if (!name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // ignore malformed declared tools
+        }
+        return "";
     }
 }

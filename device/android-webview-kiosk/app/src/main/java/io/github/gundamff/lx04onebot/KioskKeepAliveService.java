@@ -140,6 +140,7 @@ public class KioskKeepAliveService extends Service {
     public void onCreate() {
         super.onCreate();
         DuplexTimelineLogger.init(this);
+        LocalAudioGate.get().init(this);
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         conversationOverlay = new ConversationOverlayHelper(this);
         conversationOverlay.setForegroundCallback(

@@ -148,7 +148,12 @@ class RealtimeLocalAgentExecutor:
         if self._gateway is None:
             return "OneBot 网关未就绪，无法执行本地 agent。"
         prompt = build_tool_user_prompt(tool_call)
-        transcript = AsrTranscript(text=prompt, is_final=True, confidence=1.0, source="realtime_tool")
+        transcript = AsrTranscript(
+            text=prompt,
+            device_id="realtime-tool",
+            is_final=True,
+            metadata={"source": "realtime_tool"},
+        )
         try:
             reply = asyncio.run(self._gateway.ask(transcript, float(self._config.timeout_seconds)))
         except RuntimeError:

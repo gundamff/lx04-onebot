@@ -319,6 +319,8 @@ public final class WakeSpeechHelper {
         }
         stopLevelMeterOnly();
         stopRealtimeSpeakerDownlink(0);
+        LocalAudioGate.get().init(effCtx);
+        LocalAudioGate.get().suppressRealtimeStreamsAsync("duplex_arm");
         boolean started = DoubaoSeeduplexNativeSession.get().start(
                 effCtx,
                 cfg,
@@ -335,6 +337,7 @@ public final class WakeSpeechHelper {
                 }
         );
         if (!started) {
+            LocalAudioGate.get().restoreRealtimeStreamsAsync("duplex_arm_failed");
             synchronized (WakeSpeechHelper.class) {
                 if (!DoubaoSeeduplexNativeSession.get().isActive()) {
                     realtimeDuplexNative = false;
@@ -372,6 +375,7 @@ public final class WakeSpeechHelper {
 
     private static void onRealtimeNativeDuplexEnded(int epoch) {
         int armedSnap;
+        LocalAudioGate.get().restoreRealtimeStreamsAsync("duplex_ended");
         synchronized (WakeSpeechHelper.class) {
             armedSnap = realtimeMicArmedEpoch;
             if (realtimeDuplexNative && (epoch <= 0 || epoch == realtimeMicArmedEpoch)) {

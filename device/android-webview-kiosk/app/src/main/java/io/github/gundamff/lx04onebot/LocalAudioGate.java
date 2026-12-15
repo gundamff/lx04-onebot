@@ -1,11 +1,15 @@
 package io.github.gundamff.lx04onebot;
 
+import android.content.Context;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -16,7 +20,10 @@ import java.util.regex.Pattern;
 
 /**
  * Goldloli-style on-device master playback mute (IAudioService tx 6/7).
- * Never touches microphone mute or stream volume indices.
+ * Never touches microphone mute. Realtime calls temporarily zero only the
+ * non-voice, non-alarm media/system/ring/notification stream indices and
+ * restore them when the session ends, so stock XiaoAI prompts stay silent
+ * without muting our own STREAM_VOICE_CALL downlink or official alarms.
  * Path B: mute locally on orb/wake so host ADB dumpsys latency cannot let stock Speak win.
  */
 public final class LocalAudioGate {
@@ -41,11 +48,22 @@ public final class LocalAudioGate {
     private final AtomicBoolean active = new AtomicBoolean(false);
     private boolean originalMuted = false;
     private Runnable watchdog;
+    private volatile Context appContext;
+    private boolean realtimeStreamsSuppressed = false;
+    private final Map<Integer, Integer> realtimeSavedVolumes = new LinkedHashMap<>();
 
     private LocalAudioGate() {}
 
     public static LocalAudioGate get() {
         return INSTANCE;
+    }
+
+    public void init(Context context) {
+        if (context == null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        appContext = app != null ? app : context;
     }
 
     public boolean isMuted() {
@@ -58,6 +76,90 @@ public final class LocalAudioGate {
 
     public void restoreAsync(final String reason) {
         io.execute(() -> restore(reason));
+    }
+
+    public void suppressRealtimeStreamsAsync(final String reason) {
+        io.execute(() -> suppressRealtimeStreams(reason));
+    }
+
+    public void restoreRealtimeStreamsAsync(final String reason) {
+        io.execute(() -> restoreRealtimeStreams(reason));
+    }
+
+    /**
+     * Realtime voice mode plays our own downlink on STREAM_VOICE_CALL. Stock
+     * XiaoAI speaks its local/offline prompt (e.g. network-timeout notice) on
+     * STREAM_MUSIC/STREAM_SYSTEM, which master_mute would also silence on our
+     * own call stream. Suppress only non-voice, non-alarm streams while the
+     * realtime session owns the speaker, then restore their original indices.
+     */
+    public boolean suppressRealtimeStreams(String reason) {
+        synchronized (lock) {
+            if (realtimeStreamsSuppressed) {
+                return true;
+            }
+            Context ctx = appContext;
+            if (ctx == null) {
+                Log.w(TAG, "realtime stream suppress skipped: context missing reason=" + reason);
+                return false;
+            }
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                Log.w(TAG, "realtime stream suppress skipped: AudioManager missing reason=" + reason);
+                return false;
+            }
+            final int[] streams = {
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.STREAM_SYSTEM,
+                    AudioManager.STREAM_RING,
+                    AudioManager.STREAM_NOTIFICATION
+            };
+            realtimeSavedVolumes.clear();
+            for (int stream : streams) {
+                try {
+                    int current = am.getStreamVolume(stream);
+                    realtimeSavedVolumes.put(stream, current);
+                    if (current > 0) {
+                        am.setStreamVolume(stream, 0, 0);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "realtime stream suppress failed stream=" + stream
+                            + " reason=" + reason + " " + t);
+                }
+            }
+            realtimeStreamsSuppressed = true;
+            Log.i(TAG, "realtime non-voice streams suppressed reason=" + reason
+                    + " streams=" + realtimeSavedVolumes.size());
+            return true;
+        }
+    }
+
+    public boolean restoreRealtimeStreams(String reason) {
+        synchronized (lock) {
+            return restoreRealtimeStreamsLocked(reason);
+        }
+    }
+
+    private boolean restoreRealtimeStreamsLocked(String reason) {
+        if (!realtimeStreamsSuppressed) {
+            return false;
+        }
+        Context ctx = appContext;
+        AudioManager am = ctx != null ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
+        if (am != null) {
+            for (Map.Entry<Integer, Integer> entry : realtimeSavedVolumes.entrySet()) {
+                try {
+                    am.setStreamVolume(entry.getKey(), entry.getValue(), 0);
+                } catch (Throwable t) {
+                    Log.w(TAG, "realtime stream restore failed stream=" + entry.getKey()
+                            + " reason=" + reason + " " + t);
+                }
+            }
+        }
+        realtimeSavedVolumes.clear();
+        realtimeStreamsSuppressed = false;
+        Log.i(TAG, "realtime non-voice streams restored reason=" + reason);
+        return true;
     }
 
     /**
@@ -135,6 +237,7 @@ public final class LocalAudioGate {
     public boolean restore(String reason) {
         synchronized (lock) {
             cancelWatchdogLocked();
+            restoreRealtimeStreamsLocked(reason);
             if (!active.getAndSet(false)) {
                 // Even if our gate was inactive, force-unmute: LX04 master_mute also
                 // silences STREAM_ALARM, and a stuck mute leaves Path B replies silent.

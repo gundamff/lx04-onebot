@@ -12,12 +12,14 @@ from typing import Any
 from lx04_onebot.config import (
     AppConfig,
     ConversationConfig,
+    OneBotConfig,
     PhoneBoxConfig,
     PipelineConfig,
     RealtimeLocalAgentSettings,
     RealtimeVoiceConfig,
     save_config_toml,
 )
+from lx04_onebot.models import AgentReply
 from lx04_onebot.realtime.base import RealtimeEvent, RealtimeToolCall
 from lx04_onebot.realtime.device_native import DeviceNativeDuplexRealtimeBackend
 from lx04_onebot.realtime.host_session import RealtimeHostConfig, RealtimeHostSession
@@ -44,6 +46,7 @@ def _make_runtime(tmp_path: Path, **overrides: Any) -> PreviewRuntime:
             orb_page_id="laoai-dsh-pet",
             public_base_url="http://192.168.10.20:8875",
         ),
+        onebot=overrides.get("onebot", OneBotConfig()),
         realtime_local_agent=overrides.get(
             "realtime_local_agent",
             RealtimeLocalAgentSettings(enabled=True, mode="stub"),
@@ -209,3 +212,76 @@ def test_hangup_skips_phonebox_home_after_native_duplex() -> None:
     src = (REPO_ROOT / "scripts" / "device_wake_bridge.py").read_text(encoding="utf-8")
     assert "skip_pb_home" in src
     assert "was_native_duplex" in src.split("def hangup_to_standby", 1)[1][:2500]
+
+
+def test_disabled_local_agent_clears_stale_device_tools_on_sync(tmp_path: Path) -> None:
+    rt = _make_runtime(
+        tmp_path,
+        realtime_local_agent=RealtimeLocalAgentSettings(enabled=False, mode="stub"),
+    )
+    try:
+        payload = rt.build_device_sync_config(
+            service_origin="http://192.168.10.20:8875",
+            phonebox_agent_url="http://127.0.0.1:8765",
+        )
+        assert payload["realtime"]["local_tools"] == []
+    finally:
+        rt.close()
+
+
+def test_disabled_local_agent_still_returns_tool_result(tmp_path: Path) -> None:
+    rt = _make_runtime(
+        tmp_path,
+        realtime_local_agent=RealtimeLocalAgentSettings(enabled=False, mode="stub"),
+    )
+    try:
+        rt.start_realtime_host_session(device_native_duplex=True, playback_sink_mode="device_native")
+        tc = RealtimeToolCall(
+            name="run_local_agent_task",
+            call_id="dev-disabled-1",
+            arguments={"task": "查D盘空间"},
+            provider="doubao_seeduplex",
+        )
+        asyncio.run(rt._handle_realtime_tool_call(tc))
+        cmds = rt._pop_device_pending_commands()
+        assert len(cmds) == 1
+        assert cmds[0]["call_id"] == "dev-disabled-1"
+        assert "未启用" in cmds[0]["output"]
+    finally:
+        rt.close()
+
+
+def test_realtime_local_agent_onebot_reverse_ws_uses_persistent_gateway(tmp_path: Path) -> None:
+    rt = _make_runtime(
+        tmp_path,
+        realtime_local_agent=RealtimeLocalAgentSettings(enabled=True, mode="onebot"),
+        onebot=OneBotConfig(
+            mode="reverse_ws",
+            backend_type="dsh",
+            reverse_ws_url="ws://127.0.0.1:6203/ws",
+        ),
+    )
+    try:
+        calls: list[tuple[str, float]] = []
+
+        def _fake_ask(transcript: Any, timeout: float) -> AgentReply:
+            calls.append((transcript.text, timeout))
+            return AgentReply(text="D 盘剩余约 2.65 TB。", source="onebot")
+
+        rt._ask_persistent_onebot_blocking = _fake_ask  # type: ignore[method-assign]
+        executor = rt._realtime_local_agent_executor
+        assert executor is not None and executor.enabled
+        out = asyncio.run(
+            executor.execute_async(
+                RealtimeToolCall(
+                    name="run_local_agent_task",
+                    call_id="dev-33",
+                    arguments={"task": "检测D盘剩余空间"},
+                    provider="doubao_seeduplex",
+                )
+            )
+        )
+        assert "2.65 TB" in out
+        assert calls and "检测D盘剩余空间" in calls[0][0]
+    finally:
+        rt.close()

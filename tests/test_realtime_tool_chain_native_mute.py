@@ -1,0 +1,181 @@
+"""Realtime tool-call parsing + native prompt suppression invariants."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APK_JAVA_DIR = (
+    REPO_ROOT
+    / "device"
+    / "android-webview-kiosk"
+    / "app"
+    / "src"
+    / "main"
+    / "java"
+    / "io"
+    / "github"
+    / "gundamff"
+    / "lx04onebot"
+)
+
+_PARSER_HARNESS = r"""
+package io.github.gundamff.lx04onebot;
+
+import java.nio.charset.StandardCharsets;
+
+public final class ToolParserHarness {
+    public static void main(String[] args) throws Exception {
+        String raw = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
+        if (args.length > 0 && "keys".equals(args[0])) {
+            System.out.write(RealtimeToolCallParser.describeKeys(raw).getBytes(StandardCharsets.UTF_8));
+            System.out.flush();
+            return;
+        }
+        RealtimeToolCallParser.Parsed parsed = RealtimeToolCallParser.parse(raw);
+        System.out.write(parsed.name.getBytes(StandardCharsets.UTF_8));
+        System.out.write('\n');
+        System.out.write(parsed.callId.getBytes(StandardCharsets.UTF_8));
+        System.out.write('\n');
+        System.out.write(parsed.arguments.getBytes(StandardCharsets.UTF_8));
+        System.out.flush();
+    }
+}
+"""
+
+
+def _compile_parser(tmp_path: Path) -> tuple[str, Path]:
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    if not javac or not java:
+        pytest.skip("JDK not available")
+    out_dir = tmp_path / "tool_parser_classes"
+    src_dir = tmp_path / "src" / "io" / "github" / "gundamff" / "lx04onebot"
+    out_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+    (src_dir / "ToolParserHarness.java").write_text(
+        _PARSER_HARNESS.strip() + "\n", encoding="utf-8"
+    )
+    sources = [
+        str(APK_JAVA_DIR / "MiniJson.java"),
+        str(APK_JAVA_DIR / "RealtimeToolCallParser.java"),
+        str(src_dir / "ToolParserHarness.java"),
+    ]
+    cp = subprocess.run(
+        [javac, "-encoding", "UTF-8", "-d", str(out_dir), *sources],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cp.returncode == 0, cp.stderr
+    return java, out_dir
+
+
+def _run_parser(java: str, out_dir: Path, raw: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            java,
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+            str(out_dir),
+            "io.github.gundamff.lx04onebot.ToolParserHarness",
+            *args,
+        ],
+        input=raw,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_parser_reads_flat_function_call_event(tmp_path: Path) -> None:
+    java, out_dir = _compile_parser(tmp_path)
+    raw = (
+        '{"type":"response.function_call_arguments.done",'
+        '"event_id":"event_18","name":"run_local_agent_task",'
+        '"call_id":"call_1","arguments":"{\\"task\\":\\"查D盘剩余空间\\"}"}'
+    )
+    run = _run_parser(java, out_dir, raw)
+    assert run.returncode == 0, run.stderr
+    name, call_id, arguments = run.stdout.split("\n", 2)
+    assert name == "run_local_agent_task"
+    assert call_id == "call_1"
+    assert "查D盘剩余空间" in arguments
+
+
+def test_parser_reads_nested_item_and_camelcase_payload(tmp_path: Path) -> None:
+    java, out_dir = _compile_parser(tmp_path)
+    variants = [
+        '{"type":"response.function_call_arguments.done","event_id":"event_18",'
+        '"item":{"type":"function_call","id":"item_9","call_id":"call_9",'
+        '"name":"run_local_agent_task","arguments":"{\\"task\\":\\"查D盘\\"}"}}',
+        '{"type":"response.function_call_arguments.done","event_id":"event_19",'
+        '"data":{"functionCall":{"callId":"call_10","name":"run_local_agent_task",'
+        '"args":{"task":"查D盘"}}}}',
+        '{"type":"response.function_call_arguments.done",'
+        '"response":{"item":{"id":"item_11","type":"function_call",'
+        '"name":"run_local_agent_task","arguments":{"task":"查D盘"}}}}',
+    ]
+    for raw in variants:
+        run = _run_parser(java, out_dir, raw)
+        assert run.returncode == 0, run.stderr
+        name, call_id, arguments = run.stdout.split("\n", 2)
+        assert name == "run_local_agent_task", raw
+        assert call_id, raw
+        assert "查D盘" in arguments, raw
+
+
+def test_parser_describe_keys_never_returns_values(tmp_path: Path) -> None:
+    java, out_dir = _compile_parser(tmp_path)
+    raw = '{"type":"response.function_call_arguments.done","secret_value":"do-not-log","item":{"call_id":"c1"}}'
+    run = _run_parser(java, out_dir, raw, "keys")
+    assert run.returncode == 0, run.stderr
+    keys = run.stdout.strip()
+    assert "type" in keys and "item" in keys and "call_id" in keys
+    assert "do-not-log" not in keys
+
+
+def test_native_session_uses_flexible_tool_parser_and_tool_pending_guard() -> None:
+    src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    done_block = src.split('if ("response.function_call_arguments.done".equals(type))', 1)[1].split(
+        "String respId = extractResponseId(msg);", 1
+    )[0]
+    assert "RealtimeToolCallParser.parse(text)" in done_block
+    assert "firstDeclaredToolName()" in done_block
+    assert "toolCallPending = true" in done_block
+    assert 'queueTelemetryEvent("tool_call", fnName, meta)' in done_block
+    assert 'msg.optString("name"' not in done_block
+    assert "response_done_tool_pending" in src
+    assert "&& !toolCallPending" in src
+    assert "toolCallPending = false" in src
+    assert "response.function_call_arguments.delta" in src
+    assert "tool_result_submit_skipped" in src
+
+
+def test_local_audio_gate_suppresses_only_non_voice_non_alarm_streams() -> None:
+    src = (APK_JAVA_DIR / "LocalAudioGate.java").read_text(encoding="utf-8")
+    suppress = src.split("public boolean suppressRealtimeStreams", 1)[1].split(
+        "public boolean restoreRealtimeStreams", 1
+    )[0]
+    for stream in ("STREAM_MUSIC", "STREAM_SYSTEM", "STREAM_RING", "STREAM_NOTIFICATION"):
+        assert stream in suppress
+    assert "STREAM_ALARM" not in suppress
+    assert "STREAM_VOICE_CALL" not in suppress
+    assert "am.setStreamVolume(stream, 0, 0)" in suppress
+    restore = src.split("private boolean restoreRealtimeStreamsLocked", 1)[1].split(
+        "public void bumpAsync", 1
+    )[0]
+    assert "am.setStreamVolume(entry.getKey(), entry.getValue(), 0)" in restore
+    assert "restoreRealtimeStreamsLocked(reason);" in src
+
+
+def test_wake_speech_helper_suppresses_on_arm_and_restores_on_failure_or_end() -> None:
+    src = (APK_JAVA_DIR / "WakeSpeechHelper.java").read_text(encoding="utf-8")
+    assert 'suppressRealtimeStreamsAsync("duplex_arm")' in src
+    assert 'restoreRealtimeStreamsAsync("duplex_arm_failed")' in src
+    assert 'restoreRealtimeStreamsAsync("duplex_ended")' in src

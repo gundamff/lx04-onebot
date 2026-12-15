@@ -324,6 +324,18 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+class _PersistentOneBotAskGateway:
+    """Sync-ask adapter that routes realtime local-agent tasks through the
+    runtime's persistent OneBot reverse-WS connection (e.g. the DSH bridge).
+    """
+
+    def __init__(self, runtime: "PreviewRuntime") -> None:
+        self._runtime = runtime
+
+    async def ask(self, transcript, timeout_seconds: float):  # noqa: ANN001, ANN201
+        return self._runtime._ask_persistent_onebot_blocking(transcript, timeout_seconds)
+
+
 class PreviewRuntime:
     """Thread-safe controller bridging synchronous HTTP handlers with async OneBot/TTS runtime."""
 
@@ -498,6 +510,21 @@ class PreviewRuntime:
             self._persistent_reverse_ws = OneBotReverseWSClient(cfg.onebot)
             self._persistent_reverse_ws_key = key
         return self._persistent_reverse_ws
+
+    def _ask_persistent_onebot_blocking(self, transcript, timeout_seconds: float):  # noqa: ANN001, ANN201
+        """Run one OneBot ask on the runtime's WS loop, safe from a worker thread."""
+        with self._lock:
+            cfg = self.config
+        limit = float(timeout_seconds)
+
+        async def _ask() -> Any:
+            gateway = await self._get_persistent_reverse_ws_async(cfg)
+            gateway.set_thinking_callback(None)
+            gateway.set_turn_complete_callback(None)
+            await gateway.ensure_connected()
+            return await gateway.ask(transcript, limit)
+
+        return self._run_on_ws_loop(_ask(), timeout=limit + 5.0)
 
     def _reset_persistent_reverse_ws(self) -> None:
         with self._lock:
@@ -2986,18 +3013,22 @@ class PreviewRuntime:
         )
         gateway: AgentGateway | None = None
         if cfg.enabled and cfg.normalized_mode() == "onebot":
-            try:
-                gateway = create_onebot_gateway(self.config.onebot)
-            except Exception:
-                gateway = None
+            if (self.config.onebot.mode or "").strip().lower() == "reverse_ws":
+                # Reuse the persistent reverse-WS client on the runtime WS loop;
+                # a fresh unstarted OneBotReverseWSClient cannot answer asks.
+                gateway = _PersistentOneBotAskGateway(self)
+            else:
+                try:
+                    gateway = create_onebot_gateway(self.config.onebot)
+                except Exception:
+                    gateway = None
         with self._realtime_tool_handler_lock:
             self._realtime_local_agent_executor = RealtimeLocalAgentExecutor(cfg, onebot_gateway=gateway)
-            if cfg.enabled:
-                self._realtime_tool_call_handler = self._handle_realtime_tool_call
-            elif self._realtime_tool_call_handler is self._handle_realtime_tool_call:
-                self._realtime_tool_call_handler = None
+            # Always install the handler so a stale device tool declaration can
+            # never leave the realtime session waiting forever for a result.
+            self._realtime_tool_call_handler = self._handle_realtime_tool_call
             session = self._realtime_session
-        if session is not None and cfg.enabled:
+        if session is not None:
             session.set_tool_call_handler(self._handle_realtime_tool_call)
 
     def _pop_device_pending_commands(self) -> list[dict[str, Any]]:
@@ -3057,6 +3088,11 @@ class PreviewRuntime:
                 tool=tool_call.name or "-",
                 reason="local_agent_disabled",
             )
+            if (tool_call.call_id or "").strip():
+                await self._submit_host_tool_result(
+                    tool_call,
+                    "本地电脑 agent 未启用，请先在配置中开启 realtime_local_agent.enabled。",
+                )
             return
         self._log_host_realtime_tl(
             "tool_call_start",
@@ -3517,8 +3553,9 @@ class PreviewRuntime:
             rt_payload["clear_api_key"] = True
 
         tool_decls = self._local_agent_tool_declarations()
-        if tool_decls:
-            rt_payload["local_tools"] = tool_decls
+        # Always send the field (including an empty list) so disabling the local
+        # agent clears stale tool declarations persisted on the speaker.
+        rt_payload["local_tools"] = tool_decls
 
         eff_wake_policy = (cfg.pipeline.wake_trigger_policy or "arbitration_won").strip().lower()
         realtime_ready = (
