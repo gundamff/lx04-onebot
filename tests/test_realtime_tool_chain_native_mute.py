@@ -192,3 +192,36 @@ def test_wake_speech_helper_suppresses_on_arm_and_restores_on_failure_or_end() -
     assert 'suppressRealtimeStreamsAsync("duplex_arm")' in src
     assert 'restoreRealtimeStreamsAsync("duplex_arm_failed")' in src
     assert 'restoreRealtimeStreamsAsync("duplex_ended")' in src
+
+
+def test_downlink_gain_uses_saved_music_volume_during_suppression() -> None:
+    gate_src = (APK_JAVA_DIR / "LocalAudioGate.java").read_text(encoding="utf-8")
+    assert "public int getSavedMusicSpeakerVolume(int fallback)" in gate_src
+    assert "realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC)" in gate_src
+    session_src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    gain_block = session_src.split("static float computeSafeDownlinkGain", 1)[1].split(
+        "static void scalePcm16InPlace", 1
+    )[0]
+    assert "LocalAudioGate.get().getSavedMusicSpeakerVolume(-1)" in gain_block
+    assert "cur = savedMusic" in gain_block
+
+
+def test_idle_timer_not_refreshed_by_raw_uplink_noise_peak() -> None:
+    src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    peak_block = src.split("if (peak >= SPEECH_ACTIVITY_PEAK_THRESHOLD)", 1)[1].split(
+        "try {\n                    JSONObject payload", 1
+    )[0]
+    assert "lastActivityElapsedMs" not in peak_block
+    monitor = src.split("if (!isSpeakingNow()", 1)[1].split("sessionSignalLock.wait", 1)[0]
+    assert "&& !modelResponsePending" in monitor
+    assert "&& !toolCallPending" in monitor
+    assert "config.idleTimeoutMs" in monitor
+
+
+def test_realtime_session_prewarms_endpoint_and_shares_http_client() -> None:
+    session_src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
+    assert "void prewarmEndpoint(String endpointUrl)" in session_src
+    assert "sharedHttpClient()" in session_src
+    assert ".pingInterval(20, TimeUnit.SECONDS)" in session_src
+    service_src = (APK_JAVA_DIR / "KioskKeepAliveService.java").read_text(encoding="utf-8")
+    assert "prewarmEndpoint(next.realtimeEndpointUrl)" in service_src

@@ -78,6 +78,17 @@
   `callId`，主机 8 秒内经 DSH 返回结果；失败点只是设备回灌发送了不被支持的
   `response.create`，导致豆包返回 Bad_Request 并断开 WS 回到 PhoneBox 首页。
   已按上述协议修正并重新安装 APK，等待复测。
+- 18:53 真人复测确认工具调用 + DSH 回灌 + 豆包播报成功（`tool_result_submitted
+  sent=true`，随后正常播报 D 盘结果），但暴露三个后续问题并已修复：
+  - **不能自动停止**：上行原始音量峰值每 20ms 刷新 `lastActivityElapsedMs`，
+    环境噪声导致 45s 空闲超时永不触发；已移除上行峰值计时刷新，仅保留语音/模型/
+    播放等活动事件。模拟唤醒空跑 47s 后按 `reason=idle_timeout` 自动结束并回待机。
+  - **首轮播报无声/卡顿**：`computeSafeDownlinkGain` 读取 `STREAM_MUSIC` 音量，
+    而我们为压原厂提示音把该音量临时置 0，导致首轮下行增益为 0.00；现通过
+    `LocalAudioGate.getSavedMusicSpeakerVolume()` 读取抑制前的真实扬声器音量，
+    首轮增益恢复为 0.24。
+  - **首次唤醒建连慢**：配置同步/服务启动时增加豆包 WSS 端点预热（共享 OkHttp
+    连接池）；模拟冷启动后首次唤醒 `connectMs` 从 2470ms 降至约 1027ms。
 
 ## 待真机确认
 

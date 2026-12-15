@@ -259,11 +259,76 @@ final class DoubaoSeeduplexNativeSession {
         return INSTANCE;
     }
 
-    private final OkHttpClient client = new OkHttpClient.Builder()
-            .pingInterval(20, TimeUnit.SECONDS)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .build();
+    private static volatile OkHttpClient sharedHttpClient;
+    private static String lastPrewarmHost = "";
+    private static long lastPrewarmElapsedMs = 0L;
+
+    private static OkHttpClient sharedHttpClient() {
+        OkHttpClient existing = sharedHttpClient;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (DoubaoSeeduplexNativeSession.class) {
+            if (sharedHttpClient == null) {
+                sharedHttpClient = new OkHttpClient.Builder()
+                        .pingInterval(20, TimeUnit.SECONDS)
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(0, TimeUnit.MILLISECONDS)
+                        .build();
+            }
+            return sharedHttpClient;
+        }
+    }
+
+    private final OkHttpClient client = sharedHttpClient();
+
+    /** Best-effort TCP/TLS prewarm so the first wake doesn't pay a cold handshake. */
+    void prewarmEndpoint(String endpointUrl) {
+        if (endpointUrl == null || endpointUrl.trim().isEmpty()) {
+            return;
+        }
+        final String ep = endpointUrl.trim();
+        if (!ep.toLowerCase(Locale.US).startsWith("wss://")) {
+            return;
+        }
+        final String host;
+        final int port;
+        try {
+            URL u = new URL(ep);
+            host = u.getHost();
+            port = u.getPort() > 0 ? u.getPort() : 443;
+        } catch (Throwable t) {
+            return;
+        }
+        if (host == null || host.isEmpty()) {
+            return;
+        }
+        final long now = SystemClock.elapsedRealtime();
+        synchronized (DoubaoSeeduplexNativeSession.class) {
+            if (host.equals(lastPrewarmHost) && (now - lastPrewarmElapsedMs) < 120_000L) {
+                return;
+            }
+            lastPrewarmHost = host;
+            lastPrewarmElapsedMs = now;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                String origin = "https://" + host + (port == 443 ? "" : ":" + port) + "/";
+                Request request = new Request.Builder().url(origin).get().build();
+                OkHttpClient warm = sharedHttpClient().newBuilder()
+                        .callTimeout(5, TimeUnit.SECONDS)
+                        .readTimeout(5, TimeUnit.SECONDS)
+                        .build();
+                try (Response response = warm.newCall(request).execute()) {
+                    Log.i(TAG, "duplex prewarm connected http=" + response.code());
+                }
+            } catch (Throwable e) {
+                Log.i(TAG, "duplex prewarm skipped err=" + e.getClass().getSimpleName());
+            }
+        }, "lx04-duplex-prewarm");
+        t.setDaemon(true);
+        t.start();
+    }
 
     private final Object lifecycleLock = new Object();
     private final Object sessionSignalLock = new Object();
@@ -1358,7 +1423,6 @@ final class DoubaoSeeduplexNativeSession {
                 if (peak >= SPEECH_ACTIVITY_PEAK_THRESHOLD) {
                     winSpeechFrames++;
                     userSpeechSeen = true;
-                    lastActivityElapsedMs = SystemClock.elapsedRealtime();
                     if (userSpeechSeenLogged.compareAndSet(false, true)) {
                         logTl(sessionEpoch, sessionId, "user_speech_seen",
                                 "source=uplink_peak peak=" + peak + " micFrames=" + micFramesSent.get());
@@ -2843,6 +2907,12 @@ final class DoubaoSeeduplexNativeSession {
         try {
             int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int savedMusic = LocalAudioGate.get().getSavedMusicSpeakerVolume(-1);
+            if (savedMusic > 0) {
+                // During realtime calls STREAM_MUSIC is temporarily zeroed to mute
+                // stock XiaoAI prompts; keep scaling from the user's real volume.
+                cur = savedMusic;
+            }
             if (max <= 0) {
                 max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
                 cur = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);

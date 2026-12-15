@@ -147,6 +147,10 @@ public class KioskKeepAliveService extends Service {
                 () -> new AndroidDeviceBridge().bringPhoneBoxToFrontBestEffort());
         hostAssistClient = new HostAssistClient();
         deviceConfigStore = new DeviceConfigStore(this);
+        if (deviceConfigStore.getConfig() != null && deviceConfigStore.getConfig().isRealtimeDoubaoReady()) {
+            DoubaoSeeduplexNativeSession.get().prewarmEndpoint(
+                    deviceConfigStore.getConfig().realtimeEndpointUrl);
+        }
         localVoiceExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "lx04-local-voice");
             t.setDaemon(true);
@@ -611,9 +615,12 @@ public class KioskKeepAliveService extends Service {
                                 : SpeakerApiContract.SyncedDeviceConfig.empty();
                         SpeakerApiContract.SyncedDeviceConfig next =
                                 SpeakerApiContract.SyncedDeviceConfig.fromSyncJson(body, prev, clientIp);
-                        if (deviceConfigStore != null) {
-                            deviceConfigStore.saveSyncConfig(next);
-                        }
+        if (deviceConfigStore != null) {
+            deviceConfigStore.saveSyncConfig(next);
+            if (next.isRealtimeDoubaoReady()) {
+                DoubaoSeeduplexNativeSession.get().prewarmEndpoint(next.realtimeEndpointUrl);
+            }
+        }
                         if (localWakeStateMachine != null) {
                             localWakeStateMachine.updateConfig(next);
                         }

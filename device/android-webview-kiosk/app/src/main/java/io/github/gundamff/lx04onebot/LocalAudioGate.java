@@ -145,6 +145,14 @@ public final class LocalAudioGate {
         }
     }
 
+    /** Saved user STREAM_MUSIC speaker index while suppressed, for downlink gain scaling. */
+    public int getSavedMusicSpeakerVolume(int fallback) {
+        synchronized (lock) {
+            Integer saved = realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC);
+            return saved != null ? saved : fallback;
+        }
+    }
+
     private boolean restoreRealtimeStreamsLocked(String reason) {
         if (!realtimeStreamsSuppressed) {
             return false;
