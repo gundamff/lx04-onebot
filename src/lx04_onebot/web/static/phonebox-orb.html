@@ -743,6 +743,8 @@
         ttsActive: false,
         keepOrb: false,
         listeningCapture: false,
+        expression: "",
+        expressionExplicit: "",
         spectrumUrl: "",
         spectrumData: null,
         ttsStartedAtMs: 0,
@@ -1115,6 +1117,7 @@
         var next = snap.orb_state || "idle";
         var nextStage = (next === "thinking") ? String(snap.thinking_stage || "").trim() : "";
         state.expression = String(snap.expression || "").toLowerCase();
+        state.expressionExplicit = String(snap.expression_explicit || "").toLowerCase();
         state.orbState = next;
         state.thinkStage = nextStage;
         state.ttsActive = !!snap.tts_active;

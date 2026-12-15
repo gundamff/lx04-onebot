@@ -638,6 +638,30 @@
       speaking: "播报中",
       error: "出错了"
     };
+    var EXPRESSION_GROUP_MEMBERS = {
+      resting: ["idle","sleeping","drowsy","bored","waking","powering-down"],
+      attending: ["listening","thinking","searching","reading","writing","working","loading","progress","radar","orbit","dictating","uploading","sending","receiving","messaging","waiting","spawning","composing","dragging"],
+      feeling: ["happy","excited","laughing","playful","proud","celebrate","bouncing","shy","sad","angry","confused","suspicious","surprised","scared","curious","humming"],
+      signalling: ["alerting","notifying","refusing"]
+    };
+    var EXPRESSION_CLIPS = {
+      idle: "待机呼吸休闲.webm", listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm",
+      sleeping: "待机呼吸休闲.webm", drowsy: "待机呼吸休闲.webm", bored: "超大伸懒腰.webm", waking: "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
+      searching: "工作状态-思考冒泡.webm", reading: "工作状态-思考冒泡.webm", writing: "工作状态-思考冒泡.webm", working: "工作状态-思考冒泡.webm",
+      loading: "工作状态-思考冒泡.webm", progress: "工作状态-思考冒泡.webm", radar: "工作状态-原地踱步张望.webm", orbit: "工作状态-思考冒泡.webm",
+      dictating: "工作状态-雀跃庆祝.webm", uploading: "工作状态-思考冒泡.webm", sending: "工作状态-思考冒泡.webm", receiving: "工作状态-原地踱步张望.webm",
+      messaging: "工作状态-思考冒泡.webm", waiting: "工作状态-思考冒泡.webm", spawning: "待机呼吸休闲.webm", composing: "工作状态-思考冒泡.webm", dragging: "工作状态-原地踱步张望.webm",
+      happy: "工作状态-雀跃庆祝.webm", excited: "工作状态-雀跃庆祝.webm", laughing: "点击回应-挠痒咯咯笑.webm", playful: "点击回应-挠痒咯咯笑.webm",
+      proud: "点击回应-开心跃动.webm", celebrate: "工作状态-雀跃庆祝.webm", bouncing: "点击回应-开心跃动.webm", shy: "点击回应-害羞惊讶.webm",
+      sad: "工作状态-垂头叹气冒汗.webm", angry: "点击回应-傲娇生气.webm", confused: "工作状态-垂头叹气冒汗.webm", suspicious: "工作状态-原地踱步张望.webm",
+      surprised: "被吓一跳.webm", scared: "被吓一跳.webm", curious: "工作状态-原地踱步张望.webm", humming: "点击回应-元气挥手.webm",
+      alerting: "被吓一跳.webm", notifying: "工作状态-原地踱步张望.webm", refusing: "点击回应-傲娇生气.webm"
+    };
+    var curExpression = "";
+    var curExpressionExplicit = "";
+    var lastGroupClip = "";
+    var exprClipRotateTimer = null;
+    var EXPR_CLIP_ROTATE_MS = 8500;
 
     var pageEl = document.getElementById("petPage");
     var stageEl = document.getElementById("petStage");
@@ -758,7 +782,71 @@
       actorEl.classList.add("is-squashing");
     }
 
-    function pickClipForState(orbState, thinkingStage) {
+    function expressionGroupId(expr) {
+      var ex = String(expr || "").toLowerCase();
+      if (!ex) return "";
+      var gid;
+      for (gid in EXPRESSION_GROUP_MEMBERS) {
+        if (!Object.prototype.hasOwnProperty.call(EXPRESSION_GROUP_MEMBERS, gid)) continue;
+        var members = EXPRESSION_GROUP_MEMBERS[gid];
+        var i;
+        for (i = 0; i < members.length; i++) {
+          if (members[i] === ex) return gid;
+        }
+      }
+      return "";
+    }
+
+    function clipForExpressionId(expr) {
+      var ex = String(expr || "").toLowerCase();
+      if (ex && EXPRESSION_CLIPS[ex]) return EXPRESSION_CLIPS[ex];
+      if (ex && Shell && typeof Shell.resolvePluginState === "function") {
+        var r = Shell.resolvePluginState("dsh-pet", ex, "");
+        if (r && r.value && r.value.clip) return r.value.clip;
+      }
+      if (ex === "idle") return STATE_CLIPS.idle;
+      return "";
+    }
+
+    function distinctClipsForGroup(groupId) {
+      var ids = EXPRESSION_GROUP_MEMBERS[groupId] || [];
+      var seen = {}, out = [], i;
+      for (i = 0; i < ids.length; i++) {
+        var clip = clipForExpressionId(ids[i]);
+        if (clip && !seen[clip]) { seen[clip] = 1; out.push(clip); }
+      }
+      return out;
+    }
+
+    function pickRandomDistinctGroupClip(groupId) {
+      var clips = distinctClipsForGroup(groupId);
+      if (!clips.length) return "";
+      var idx = Math.floor(Math.random() * clips.length);
+      if (clips.length > 1 && clips[idx] === lastGroupClip) idx = (idx + 1) % clips.length;
+      lastGroupClip = clips[idx];
+      return clips[idx];
+    }
+
+    function restartClipRotateTimer() {
+      if (exprClipRotateTimer && typeof clearInterval === "function") clearInterval(exprClipRotateTimer);
+      exprClipRotateTimer = null;
+      if (typeof setInterval !== "function") return;
+      exprClipRotateTimer = setInterval(function () {
+        if (oneShotPlaying || curExpressionExplicit) return;
+        var gid = expressionGroupId(curExpression);
+        if (!gid) return;
+        if (distinctClipsForGroup(gid).length < 2) return;
+        var clip = pickRandomDistinctGroupClip(gid);
+        if (clip) playClip(clip, { loop: true, force: true });
+      }, EXPR_CLIP_ROTATE_MS);
+    }
+
+    function pickClipForState(orbState, thinkingStage, expression) {
+      var ex = String(expression || "").toLowerCase();
+      if (ex) {
+        var c = clipForExpressionId(ex);
+        if (c) return c;
+      }
       if (Shell && typeof Shell.resolvePluginState === "function") {
         var resolved = Shell.resolvePluginState("dsh-pet", orbState, thinkingStage);
         if (resolved && resolved.value && resolved.value.clip) {
@@ -1062,7 +1150,7 @@
       }
       if (!oneShotPlaying) return;
       oneShotPlaying = false;
-      playClip(pickClipForState(curOrbState, curThinkStage), { loop: true });
+      playClip(pickClipForState(curOrbState, curThinkStage, curExpression), { loop: true });
     }
 
     videoEls.forEach(function (vid) {
@@ -1365,6 +1453,8 @@
       var prev = curOrbState;
       var st = String(s.orb_state || "idle").toLowerCase();
       var tg = String(s.thinking_stage || "").toLowerCase();
+      curExpressionExplicit = String(s.expression_explicit || "").toLowerCase();
+      curExpression = String(s.expression || "").toLowerCase();
       curOrbState = st;
       curThinkStage = tg;
       ttsActive = !!s.tts_active;
@@ -1401,8 +1491,9 @@
       if (petStatusEl) petStatusEl.textContent = badgeLbl;
 
       if (!oneShotPlaying) {
-        playClip(pickClipForState(st, tg), { loop: true });
+        playClip(pickClipForState(st, tg, curExpression), { loop: true, force: !!curExpressionExplicit });
       }
+      restartClipRotateTimer();
 
       var uText = typeof s.caption_user === "string"
         ? s.caption_user
@@ -1499,7 +1590,8 @@
         .catch(function () {});
     }
 
-    playClip(pickClipForState(curOrbState, curThinkStage), { loop: true, force: true });
+    playClip(pickClipForState(curOrbState, curThinkStage, curExpression), { loop: true, force: true });
+    restartClipRotateTimer();
     pollOrb();
     setInterval(pollOrb, POLL_MS);
   })();

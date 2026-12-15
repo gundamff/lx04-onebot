@@ -63,6 +63,68 @@ SELF_HOSTED_CLICK_CLIPS: tuple[str, ...] = (
     "超大伸懒腰.webm",
 )
 
+# Rich expression -> locked clip (mirrors EXPRESSION_CLIPS in build_custom_html_dsh_pet_widget_snippet).
+DSH_PET_EXPRESSION_CLIPS: dict[str, str] = {
+    "sleeping": "待机呼吸休闲.webm",
+    "drowsy": "待机呼吸休闲.webm",
+    "bored": "超大伸懒腰.webm",
+    "waking": "待机呼吸休闲.webm",
+    "powering-down": "待机呼吸休闲.webm",
+    "searching": "工作状态-思考冒泡.webm",
+    "reading": "工作状态-思考冒泡.webm",
+    "writing": "工作状态-思考冒泡.webm",
+    "working": "工作状态-思考冒泡.webm",
+    "loading": "工作状态-思考冒泡.webm",
+    "progress": "工作状态-思考冒泡.webm",
+    "radar": "工作状态-原地踱步张望.webm",
+    "orbit": "工作状态-思考冒泡.webm",
+    "dictating": "工作状态-雀跃庆祝.webm",
+    "uploading": "工作状态-思考冒泡.webm",
+    "sending": "工作状态-思考冒泡.webm",
+    "receiving": "工作状态-原地踱步张望.webm",
+    "messaging": "工作状态-思考冒泡.webm",
+    "waiting": "工作状态-思考冒泡.webm",
+    "spawning": "待机呼吸休闲.webm",
+    "composing": "工作状态-思考冒泡.webm",
+    "dragging": "工作状态-原地踱步张望.webm",
+    "happy": "工作状态-雀跃庆祝.webm",
+    "excited": "工作状态-雀跃庆祝.webm",
+    "laughing": "点击回应-挠痒咯咯笑.webm",
+    "playful": "点击回应-挠痒咯咯笑.webm",
+    "proud": "点击回应-开心跃动.webm",
+    "celebrate": "工作状态-雀跃庆祝.webm",
+    "bouncing": "点击回应-开心跃动.webm",
+    "shy": "点击回应-害羞惊讶.webm",
+    "sad": "工作状态-垂头叹气冒汗.webm",
+    "angry": "点击回应-傲娇生气.webm",
+    "confused": "工作状态-垂头叹气冒汗.webm",
+    "suspicious": "工作状态-原地踱步张望.webm",
+    "surprised": "被吓一跳.webm",
+    "scared": "被吓一跳.webm",
+    "curious": "工作状态-原地踱步张望.webm",
+    "humming": "点击回应-元气挥手.webm",
+    "alerting": "被吓一跳.webm",
+    "notifying": "工作状态-原地踱步张望.webm",
+    "refusing": "点击回应-傲娇生气.webm",
+}
+
+
+def distinct_self_hosted_clips_for_group(group_id: str) -> tuple[str, ...]:
+    """Distinct .webm clips reachable within one EXPRESSION_GROUPS bucket on dsh-pet."""
+    from lx04_onebot.web.expressions import group_expression_states
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for state in group_expression_states(group_id):
+        clip = DSH_PET_EXPRESSION_CLIPS.get(state) or SELF_HOSTED_STATE_CLIPS.get(state)
+        if not clip:
+            continue
+        if clip not in seen:
+            seen.add(clip)
+            out.append(clip)
+    return tuple(out)
+
+
 SELF_HOSTED_ASSET_FILES: tuple[str, ...] = (
     "待机呼吸休闲.webm",
     "工作状态-原地踱步张望.webm",
@@ -740,6 +802,12 @@ def build_custom_html_dsh_pet_widget_snippet(
     state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
     click_clips_js = json.dumps(list(SELF_HOSTED_CLICK_CLIPS), ensure_ascii=False)
     bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
+    from lx04_onebot.web.expressions import EXPRESSION_GROUPS
+
+    expression_groups_js = json.dumps(
+        {gid: list(g["states"]) for gid, g in EXPRESSION_GROUPS.items()},  # type: ignore[arg-type,union-attr]
+        ensure_ascii=False,
+    )
     return f"""<style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{ width: 100%; height: 100%; background: #000; color: #f4f6fb; overflow: hidden; font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation; }}
@@ -813,6 +881,7 @@ def build_custom_html_dsh_pet_widget_snippet(
   var ASSETS_PREFIX = {assets_prefix_js};
   var STATE_CLIPS = {state_clips_js};
   var CLICK_CLIPS = {click_clips_js};
+  var EXPRESSION_GROUP_MEMBERS = {expression_groups_js};
   var STATE_LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
   var bgCfg = {bg_init_js};
   var hasCustomBg = false;
@@ -871,6 +940,7 @@ def build_custom_html_dsh_pet_widget_snippet(
 
   /* Rich host expressions degrade onto the locked 12-clip subset (dsh-pet has fewer clips than aora-bot). */
   var EXPRESSION_CLIPS = {{
+    "idle": "待机呼吸休闲.webm", "listening": "工作状态-原地踱步张望.webm", "thinking": "工作状态-思考冒泡.webm",
     "thinking:waiting_agent": "工作状态-思考冒泡.webm", "thinking:soft_wait": "工作状态-思考冒泡.webm",
     "sleeping": "待机呼吸休闲.webm", "drowsy": "待机呼吸休闲.webm", "bored": "超大伸懒腰.webm", "waking": "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
     "searching": "工作状态-思考冒泡.webm", "reading": "工作状态-思考冒泡.webm", "writing": "工作状态-思考冒泡.webm", "working": "工作状态-思考冒泡.webm",
@@ -884,6 +954,63 @@ def build_custom_html_dsh_pet_widget_snippet(
     "alerting": "被吓一跳.webm", "notifying": "工作状态-原地踱步张望.webm", "refusing": "点击回应-傲娇生气.webm"
   }};
   var curExpression = "";
+  var curExpressionExplicit = "";
+  var lastGroupClip = "";
+  var exprClipRotateTimer = null;
+  var EXPR_CLIP_ROTATE_MS = 8500;
+
+  function expressionGroupId(expr) {{
+    var ex = String(expr || "").toLowerCase();
+    if (!ex) return "";
+    for (var gid in EXPRESSION_GROUP_MEMBERS) {{
+      if (!Object.prototype.hasOwnProperty.call(EXPRESSION_GROUP_MEMBERS, gid)) continue;
+      var members = EXPRESSION_GROUP_MEMBERS[gid];
+      for (var i = 0; i < members.length; i++) {{
+        if (members[i] === ex) return gid;
+      }}
+    }}
+    return "";
+  }}
+
+  function clipForExpressionId(expr) {{
+    var ex = String(expr || "").toLowerCase();
+    if (ex && EXPRESSION_CLIPS[ex]) return EXPRESSION_CLIPS[ex];
+    if (ex === "idle") return STATE_CLIPS.idle;
+    return "";
+  }}
+
+  function distinctClipsForGroup(groupId) {{
+    var ids = EXPRESSION_GROUP_MEMBERS[groupId] || [];
+    var seen = {{}}, out = [];
+    for (var i = 0; i < ids.length; i++) {{
+      var clip = clipForExpressionId(ids[i]);
+      if (clip && !seen[clip]) {{ seen[clip] = 1; out.push(clip); }}
+    }}
+    return out;
+  }}
+
+  function pickRandomDistinctGroupClip(groupId) {{
+    var clips = distinctClipsForGroup(groupId);
+    if (!clips.length) return "";
+    var idx = Math.floor(Math.random() * clips.length);
+    if (clips.length > 1 && clips[idx] === lastGroupClip) idx = (idx + 1) % clips.length;
+    lastGroupClip = clips[idx];
+    return clips[idx];
+  }}
+
+  function restartClipRotateTimer() {{
+    if (exprClipRotateTimer && typeof clearInterval === "function") clearInterval(exprClipRotateTimer);
+    exprClipRotateTimer = null;
+    if (typeof setInterval !== "function") return;
+    exprClipRotateTimer = setInterval(function () {{
+      if (oneShotPlaying || curExpressionExplicit) return;
+      var gid = expressionGroupId(curExpression);
+      if (!gid) return;
+      if (distinctClipsForGroup(gid).length < 2) return;
+      var clip = pickRandomDistinctGroupClip(gid);
+      if (clip) playClip(clip, {{ loop: true, force: true }});
+    }}, EXPR_CLIP_ROTATE_MS);
+  }}
 
   function pickClipForState(orbState, thinkingStage, expression) {{
     var st = String(orbState || "idle").toLowerCase();
@@ -1197,6 +1324,7 @@ def build_custom_html_dsh_pet_widget_snippet(
 
     var st = String(s.orb_state || "idle").toLowerCase();
     var tg = String(s.thinking_stage || "").toLowerCase();
+    curExpressionExplicit = String(s.expression_explicit || "").toLowerCase();
     curExpression = String(s.expression || "").toLowerCase();
     curOrbState = st;
     curThinkStage = tg;
@@ -1209,8 +1337,9 @@ def build_custom_html_dsh_pet_widget_snippet(
       statusText.textContent = lbl;
     }}
     if (!oneShotPlaying) {{
-      playClip(pickClipForState(st, tg, curExpression), {{ loop: true }});
+      playClip(pickClipForState(st, tg, curExpression), {{ loop: true, force: !!curExpressionExplicit }});
     }}
+    restartClipRotateTimer();
   }}
 
   function handlePoke() {{
@@ -1283,6 +1412,7 @@ def build_custom_html_dsh_pet_widget_snippet(
   }}
 
   playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true, force: true }});
+  restartClipRotateTimer();
   pollOrb();
   setInterval(pollOrb, 450);
 }})();

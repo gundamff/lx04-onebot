@@ -706,7 +706,10 @@ def build_custom_html_orb_snippet(
     var st = s.orb_state || "idle";
     var nextStage = (st === "thinking") ? String(s.thinking_stage || "").trim() : "";
     lastExpression = String(s.expression || "").toLowerCase();
-    if (aoraEl && typeof aoraEl.setAttribute === "function") aoraEl.setAttribute("data-expression", lastExpression);
+    if (aoraEl && typeof aoraEl.setAttribute === "function") {{
+      aoraEl.setAttribute("data-expression", lastExpression);
+      aoraEl.setAttribute("data-expression-explicit", String(s.expression_explicit || "").toLowerCase());
+    }}
     var prev = lastState;
     lastState = st;
     thinkStage = nextStage;

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import replace
@@ -11,9 +13,17 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot.phonebox.client import build_custom_html_orb_snippet
-from lx04_onebot.phonebox.dsh_pet import build_dsh_pet_page_config
+from lx04_onebot.phonebox.dsh_pet import build_dsh_pet_page_config, distinct_self_hosted_clips_for_group
 from lx04_onebot.web import PreviewRuntime
-from lx04_onebot.web.expressions import ALL_EXPRESSIONS, derive_expression, expression_catalog
+from lx04_onebot.web.expressions import (
+    ALL_EXPRESSIONS,
+    DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS,
+    derive_expression,
+    expression_catalog,
+    expression_group_id,
+    group_expression_states,
+    rotate_expression_in_group,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,6 +35,38 @@ def test_expression_catalog_has_rich_groups() -> None:
     assert groups["signalling"]["count"] == 3
     assert groups["resting"]["count"] == 6
     assert len(ALL_EXPRESSIONS) == 44
+
+
+def test_expression_group_rotation_helpers() -> None:
+    assert expression_group_id("idle") == "resting"
+    assert expression_group_id("waiting") == "attending"
+    assert expression_group_id("confused") == "feeling"
+    rng = random.Random(7)
+    first, at = rotate_expression_in_group(
+        "resting",
+        now_ms=1_000,
+        last_picked="",
+        last_rotate_ms=0,
+        rng=rng,
+    )
+    assert first in group_expression_states("resting")
+    same, _ = rotate_expression_in_group(
+        "resting",
+        now_ms=1_000 + DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS - 1,
+        last_picked=first,
+        last_rotate_ms=at,
+        rng=rng,
+    )
+    assert same == first
+    nxt, _ = rotate_expression_in_group(
+        "resting",
+        now_ms=1_000 + DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS,
+        last_picked=first,
+        last_rotate_ms=at,
+        rng=rng,
+    )
+    assert nxt in group_expression_states("resting")
+    assert nxt != first
 
 
 def test_derive_expression_priority() -> None:
@@ -47,10 +89,43 @@ def _runtime(tmp_path: Path) -> PreviewRuntime:
     )
 
 
+def test_runtime_rotates_within_group_when_not_explicit(tmp_path: Path, monkeypatch: Any) -> None:
+    t0 = 1_700_000_000_000
+    monkeypatch.setattr(time, "time", lambda: t0 / 1000.0)
+    rt = _runtime(tmp_path)
+    snap0 = rt.get_orb_snapshot()
+    assert snap0["expression_explicit"] == ""
+    assert snap0["expression"] in group_expression_states("resting")
+    seen: set[str] = {snap0["expression"]}
+    for i in range(1, 20):
+        monkeypatch.setattr(
+            time,
+            "time",
+            lambda step=i: (t0 + step * (DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS + 80)) / 1000.0,
+        )
+        seen.add(rt.get_orb_snapshot()["expression"])
+    assert len(seen) >= 2
+
+
+def test_runtime_explicit_expression_not_rotated(tmp_path: Path, monkeypatch: Any) -> None:
+    t0 = 1_700_000_100_000
+    monkeypatch.setattr(time, "time", lambda: t0 / 1000.0)
+    rt = _runtime(tmp_path)
+    rt.set_expression("bored")
+    for offset in range(0, DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS * 3, 2000):
+        monkeypatch.setattr(time, "time", lambda o=offset: (t0 + o) / 1000.0)
+        assert rt.get_orb_snapshot()["expression"] == "bored"
+
+
+def test_dsh_pet_distinct_resting_clips() -> None:
+    clips = distinct_self_hosted_clips_for_group("resting")
+    assert set(clips) == {"待机呼吸休闲.webm", "超大伸懒腰.webm"}
+
+
 def test_runtime_expression_override_and_clear(tmp_path: Path) -> None:
     rt = _runtime(tmp_path)
     snap = rt.get_orb_snapshot()
-    assert snap["expression"] == "idle"
+    assert snap["expression"] in group_expression_states("resting")
     assert snap["expression_explicit"] == ""
     snap = rt.set_expression("celebrate")
     assert snap["expression"] == "celebrate"
@@ -69,9 +144,12 @@ def test_widgets_consume_snapshot_expression() -> None:
     orb = build_custom_html_orb_snippet("http://127.0.0.1:8875")
     assert "resolveAora(st, stage, lastExpression)" in orb
     assert "lastExpression = String(s.expression" in orb
+    assert "data-expression-explicit" in orb
     pet = build_dsh_pet_page_config("http://127.0.0.1:8875")["widgets"][0]["options"]["html"]
     assert "pickClipForState(st, tg, curExpression)" in pet
     assert "curExpression = String(s.expression" in pet
+    assert "curExpressionExplicit" in pet
+    assert "restartClipRotateTimer" in pet
     assert '"celebrate"' in pet and '"laughing"' in pet
 
 

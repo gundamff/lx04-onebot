@@ -116,7 +116,14 @@ from lx04_onebot.realtime.local_agent import (
 from lx04_onebot.realtime.telemetry_events import parse_telemetry_events
 from lx04_onebot.speaker_client import SpeakerApkClient
 from lx04_onebot.text import markdown_to_speaker_plain
-from lx04_onebot.web.expressions import derive_expression, normalize_expression
+from lx04_onebot.web.expressions import (
+    DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS,
+    derive_expression,
+    expression_group_id,
+    normalize_expression,
+    rotate_expression_in_group,
+    session_default_expression,
+)
 from lx04_onebot.tts import create_tts_provider, extract_wav_spectrum_file, list_system_voices, speak_plain_segmented
 
 logger = logging.getLogger(__name__)
@@ -381,6 +388,10 @@ class PreviewRuntime:
         # Rich visual expression override (aora-bot animation id); expires at _expression_until_ms.
         self._expression: str = ""
         self._expression_until_ms: int = 0
+        # Auto-rotate within EXPRESSION_GROUPS when no explicit override is set.
+        self._expr_rotate_ctx: str = ""
+        self._expr_rotate_last: str = ""
+        self._expr_rotate_at_ms: int = 0
         self._turn_complete: bool = True
         self._turn_complete_reason: str = ""
         self._turn_cancel_seq: int = 0
@@ -1559,11 +1570,29 @@ class PreviewRuntime:
         return self._expression
 
     def _effective_expression_locked(self) -> str:
-        return derive_expression(
-            self._orb_state.value,
-            self._thinking_stage,
-            self._explicit_expression_locked(),
+        explicit = self._explicit_expression_locked()
+        if explicit:
+            return explicit
+        base = session_default_expression(self._orb_state.value, self._thinking_stage)
+        group = expression_group_id(base)
+        if not group:
+            return base
+        ctx = f"{self._orb_state.value}:{self._thinking_stage}:{group}"
+        now_ms = int(time.time() * 1000)
+        if ctx != self._expr_rotate_ctx:
+            self._expr_rotate_ctx = ctx
+            self._expr_rotate_last = base
+            self._expr_rotate_at_ms = now_ms
+        picked, rotated_at = rotate_expression_in_group(
+            group,
+            now_ms=now_ms,
+            rotate_interval_ms=DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS,
+            last_picked=self._expr_rotate_last,
+            last_rotate_ms=self._expr_rotate_at_ms,
         )
+        self._expr_rotate_last = picked
+        self._expr_rotate_at_ms = rotated_at
+        return picked
 
     def set_expression(self, expression: str, *, hold_ms: int | None = None) -> dict[str, Any]:
         """Set (or clear with '') a rich visual expression without touching the session state."""
