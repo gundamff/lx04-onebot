@@ -8,6 +8,7 @@ import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -20,9 +21,9 @@ import java.util.regex.Pattern;
 
 /**
  * Goldloli-style on-device master playback mute (IAudioService tx 6/7).
- * Never touches microphone mute. Realtime calls temporarily zero only the
- * non-voice, non-alarm media/system/ring/notification stream indices and
- * restore them when the session ends, so stock XiaoAI prompts stay silent
+     * Never touches microphone mute. Realtime calls temporarily zero only the
+     * STREAM_MUSIC speaker index and restore it when the session ends, so stock
+     * XiaoAI PromptSoundPlayer stays silent
  * without muting our own STREAM_VOICE_CALL downlink or official alarms.
  * Path B: mute locally on orb/wake so host ADB dumpsys latency cannot let stock Speak win.
  */
@@ -50,7 +51,7 @@ public final class LocalAudioGate {
     private Runnable watchdog;
     private volatile Context appContext;
     private boolean realtimeStreamsSuppressed = false;
-    private final Map<Integer, Integer> realtimeSavedVolumes = new LinkedHashMap<>();
+    private final Map<Integer, Integer> realtimeSavedSpeakerVolumes = new LinkedHashMap<>();
 
     private LocalAudioGate() {}
 
@@ -91,7 +92,9 @@ public final class LocalAudioGate {
      * XiaoAI speaks its local/offline prompt (e.g. network-timeout notice) on
      * STREAM_MUSIC/STREAM_SYSTEM, which master_mute would also silence on our
      * own call stream. Suppress only non-voice, non-alarm streams while the
-     * realtime session owns the speaker, then restore their original indices.
+     * realtime session owns the speaker, then restore the exact speaker-device
+     * volume indices. (AudioManager.setStreamMute is a no-op on this ROM, and
+     * getStreamVolume returns the generic index instead of the speaker index.)
      */
     public boolean suppressRealtimeStreams(String reason) {
         synchronized (lock) {
@@ -108,17 +111,18 @@ public final class LocalAudioGate {
                 Log.w(TAG, "realtime stream suppress skipped: AudioManager missing reason=" + reason);
                 return false;
             }
-            final int[] streams = {
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.STREAM_SYSTEM,
-                    AudioManager.STREAM_RING,
-                    AudioManager.STREAM_NOTIFICATION
-            };
-            realtimeSavedVolumes.clear();
+            // Stock XiaoAI PromptSoundPlayer/MediaPlayer uses STREAM_MUSIC.
+            // Only touch this stream: other streams' per-device indices are not
+            // reliably writable through AudioManager on LX04 and must stay untouched.
+            final int[] streams = {AudioManager.STREAM_MUSIC};
+            realtimeSavedSpeakerVolumes.clear();
             for (int stream : streams) {
                 try {
-                    int current = am.getStreamVolume(stream);
-                    realtimeSavedVolumes.put(stream, current);
+                    int current = readSpeakerVolume(am, stream);
+                    if (current < 0) {
+                        current = am.getStreamVolume(stream);
+                    }
+                    realtimeSavedSpeakerVolumes.put(stream, current);
                     if (current > 0) {
                         am.setStreamVolume(stream, 0, 0);
                     }
@@ -129,7 +133,8 @@ public final class LocalAudioGate {
             }
             realtimeStreamsSuppressed = true;
             Log.i(TAG, "realtime non-voice streams suppressed reason=" + reason
-                    + " streams=" + realtimeSavedVolumes.size());
+                    + " streams=" + realtimeSavedSpeakerVolumes.size()
+                    + " saved=" + realtimeSavedSpeakerVolumes);
             return true;
         }
     }
@@ -147,7 +152,7 @@ public final class LocalAudioGate {
         Context ctx = appContext;
         AudioManager am = ctx != null ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
         if (am != null) {
-            for (Map.Entry<Integer, Integer> entry : realtimeSavedVolumes.entrySet()) {
+            for (Map.Entry<Integer, Integer> entry : realtimeSavedSpeakerVolumes.entrySet()) {
                 try {
                     am.setStreamVolume(entry.getKey(), entry.getValue(), 0);
                 } catch (Throwable t) {
@@ -155,11 +160,38 @@ public final class LocalAudioGate {
                             + " reason=" + reason + " " + t);
                 }
             }
+            for (Map.Entry<Integer, Integer> entry : realtimeSavedSpeakerVolumes.entrySet()) {
+                int actual = readSpeakerVolume(am, entry.getKey());
+                if (actual >= 0 && actual != entry.getValue()) {
+                    Log.w(TAG, "realtime stream restore mismatch stream=" + entry.getKey()
+                            + " expected=" + entry.getValue() + " actual=" + actual
+                            + " reason=" + reason);
+                }
+            }
         }
-        realtimeSavedVolumes.clear();
+        realtimeSavedSpeakerVolumes.clear();
         realtimeStreamsSuppressed = false;
         Log.i(TAG, "realtime non-voice streams restored reason=" + reason);
         return true;
+    }
+
+    private static int readSpeakerVolume(AudioManager am, int stream) {
+        try {
+            Class<?> audioSystem = Class.forName("android.media.AudioSystem");
+            Method getIndex = audioSystem.getMethod(
+                    "getStreamVolumeIndex", int.class, int.class);
+            Object result = getIndex.invoke(null, stream, 2); // DEVICE_OUT_SPEAKER
+            if (result instanceof Integer) {
+                return (Integer) result;
+            }
+        } catch (Throwable ignored) {
+            // Fall back to public AudioManager API below.
+        }
+        try {
+            return am != null ? am.getStreamVolume(stream) : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
     }
 
     /**

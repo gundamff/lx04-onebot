@@ -162,15 +162,20 @@ def test_local_audio_gate_suppresses_only_non_voice_non_alarm_streams() -> None:
     suppress = src.split("public boolean suppressRealtimeStreams", 1)[1].split(
         "public boolean restoreRealtimeStreams", 1
     )[0]
-    for stream in ("STREAM_MUSIC", "STREAM_SYSTEM", "STREAM_RING", "STREAM_NOTIFICATION"):
-        assert stream in suppress
+    assert "STREAM_MUSIC" in suppress
+    assert "STREAM_SYSTEM" not in suppress
+    assert "STREAM_RING" not in suppress
+    assert "STREAM_NOTIFICATION" not in suppress
     assert "STREAM_ALARM" not in suppress
     assert "STREAM_VOICE_CALL" not in suppress
+    assert "readSpeakerVolume(am, stream)" in suppress
     assert "am.setStreamVolume(stream, 0, 0)" in suppress
     restore = src.split("private boolean restoreRealtimeStreamsLocked", 1)[1].split(
         "public void bumpAsync", 1
     )[0]
     assert "am.setStreamVolume(entry.getKey(), entry.getValue(), 0)" in restore
+    assert "realtime stream restore mismatch" in restore
+    assert "getStreamVolumeIndex" in src
     assert "restoreRealtimeStreamsLocked(reason);" in src
 
 

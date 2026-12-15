@@ -26,9 +26,10 @@
   - 维护 `toolCallPending`，工具调用响应期间的 `response.done` 不再误发
     `turn_complete`，等待工具结果期间不触发空闲超时；
   - 回灌工具结果后刷新活动时间并保持等待状态，直到模型的新文本/音频到达。
-- `LocalAudioGate`：实时会话期间把 `STREAM_MUSIC`/`STREAM_SYSTEM`/`STREAM_RING`/
-  `STREAM_NOTIFICATION` 临时置 0 并保存原值；绝不改 `STREAM_VOICE_CALL` 和
-  `STREAM_ALARM`，会话结束/失败/官方闹钟恢复时还原。
+- `LocalAudioGate`：实时会话期间只把 `STREAM_MUSIC` 的扬声器音量索引临时置 0
+  （原厂 `PromptSoundPlayer`/MediaPlayer 走该流），通过反射读取
+  `AudioSystem.getStreamVolumeIndex(stream, DEVICE_OUT_SPEAKER)` 保存精确的扬声器索引，
+  会话结束/失败/官方闹钟时还原；不改 `STREAM_VOICE_CALL`、`STREAM_ALARM` 或其他流。
 - `WakeSpeechHelper` 在 arm 实时会话时开启上述抑制，启动失败或会话结束时恢复；
   `KioskKeepAliveService` 与 `MainActivity` 初始化 `LocalAudioGate` 上下文。
 
@@ -58,13 +59,19 @@
   返回「D 盘目前剩余空间大约是 2.65 TB，空间很充足。」并通过遥测响应
   `commands: submit_tool_result` 排队回灌。
 - 主机服务已用新代码重启，`/api/orb`、`/api/realtime/session/status` 正常；
-  新配置已同步到音箱（`config_version=5`，`has_system_prompt=true`，`prompt_len=218`）。
+  新配置已同步到音箱（`has_system_prompt=true`，`prompt_len=218`）。
+- 已用 X1 的 debug keystore（用户放到 `C:\Users\zhang\.android\debug.keystore`）
+  在本机下载 Android SDK/build-tools 构建 `app-debug.apk`，并用本机 adb 执行
+  `adb install -r` 成功；音箱端 `base.apk` 的 SHA256 与本地构建一致，证书指纹与
+  原安装包一致，权限/HOME/aivs/PhoneBox 页面保持。
+- 顺带修复了音箱上 `/data/user/0/io.github.gundamff.lx04onebot/shared_prefs`
+  SELinux 类别缺失导致配置从未真正落盘的问题（`chcon` 补上 `s0:c512,c768`），
+  重装后配置版本成功保留，并已重新同步。
+- 通过注入 VpmService 日志模拟本地唤醒做了设备侧验证：会话启动后
+  `STREAM_MUSIC` 被静音（speaker 索引置 0）且 `STREAM_VOICE_CALL`/`STREAM_ALARM`
+  不变；停止会话后扬声器音量索引精确还原为 15。
 
-## 待部署
+## 待真机确认
 
-- 台式没有 X1 的 debug keystore，APK 需在 X1 的 Path B 用原 debug 签名重编并
-  `adb install -r`。涉及文件：
-  `RealtimeToolCallParser.java`（新增）、`DoubaoSeeduplexNativeSession.java`、
-  `LocalAudioGate.java`、`WakeSpeechHelper.java`、`KioskKeepAliveService.java`、
-  `MainActivity.java`。
-- 安装前真机端到端（原生提示消失、D 盘工具调用返回并朗读）尚未验证。
+- 需要一次真人唤醒+说话验证：原厂「连接网络超时」提示消失，以及
+  「查一下 D 盘剩余空间」触发工具调用、经 DSH 回灌并语音播报。
