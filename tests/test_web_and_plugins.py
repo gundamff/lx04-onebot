@@ -113,8 +113,17 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # 1. HTML pages render cleanly with Aora Bot markup + WebView compat bootstrap
-        for route in ("/", "/orb", "/settings", "/status"):
+        # 1a. Config entry routes redirect to the PhoneBox settings wizard (no legacy preview chrome)
+        for route in ("/", "/settings"):
+            with urllib.request.urlopen(f"{base}{route}", timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.geturl().endswith("/phonebox/settings")
+                html = resp.read().decode("utf-8")
+                assert "配置向导" in html
+                assert "额度与编码看板" not in html
+
+        # 1b. Orb / status preview pages still serve index.html + Aora Bot markup
+        for route in ("/orb", "/status"):
             with urllib.request.urlopen(f"{base}{route}", timeout=5) as resp:
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
@@ -127,6 +136,7 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
                 assert 'type="module" src="/static/vendor/aora-bot/aora-bot.js"' not in html
                 assert "Powered by" in html
                 assert "Aora Bot" in html
+                assert "基础设置" not in html
 
         # 1b. Vendored + compat static assets serve with strict JS/CSS MIME types; traversal blocked
         for asset_path, expected_ct, min_len in (

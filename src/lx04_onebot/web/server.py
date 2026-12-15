@@ -115,6 +115,15 @@ class _RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON 请求体必须是对象。")
         return parsed
 
+    def _send_redirect(self, location: str, *, permanent: bool = False) -> None:
+        code = HTTPStatus.MOVED_PERMANENTLY if permanent else HTTPStatus.FOUND
+        self.send_response(code)
+        self._send_cors_headers()
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def _serve_file(
         self,
         file_path: Path,
@@ -158,7 +167,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
         rt = self.server.runtime
         req_host = self.headers.get("Host")
 
-        if path in {"/", "/orb", "/settings", "/status"}:
+        if path in {"/", "/settings", "/settings/"}:
+            self._send_redirect("/phonebox/settings")
+            return
+
+        if path in {"/orb", "/orb/", "/status", "/status/"}:
             self._serve_file(STATIC_DIR / "index.html", "text/html")
             return
 
@@ -917,8 +930,8 @@ def run_web_server(
     print(f"  - PhoneBox 表情球页面（音箱侧）         : {base}/phonebox/orb")
     print(f"  - PhoneBox 自托管桌宠页预览             : {base}/phonebox/dsh-pet")
     print(f"  - PhoneBox 电脑管理页配置面板           : {base}/phonebox/settings")
+    print(f"  - 配置向导（/ 与 /settings 自动跳转）   : {base}/phonebox/settings")
     print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
-    print(f"  - 电脑端基础设置（两个下拉）            : {base}/settings")
     print(f"  - 额度与编码状态看板（额外能力预览）    : {base}/status")
     print("按 Ctrl+C 停止服务。")
     try:

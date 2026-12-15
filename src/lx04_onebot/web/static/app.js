@@ -299,10 +299,8 @@
         resizeStatusCharts();
       });
     } else if (tabName === "settings") {
-      clearTimeout(state.orbIdleFocusTimer);
-      loadLogs();
-      syncSettingsAoraPreview();
-      syncSettingsSectionSummaries();
+      window.location.href = "/phonebox/settings";
+      return;
     } else if (tabName === "orb") {
       syncAoraViewportSize();
       focusOrbStage(false);
@@ -1733,7 +1731,8 @@
   function updateRealtimePanelVisibility() {
     enforceModeWakeMatrix();
     const mode = getSelectedConversationMode();
-    $("realtimeSettingsBox").classList.toggle("hidden", mode !== "realtime_voice");
+    const rtBox = $("realtimeSettingsBox");
+    if (rtBox) rtBox.classList.toggle("hidden", mode !== "realtime_voice");
     if (window.LX04Compat && typeof window.LX04Compat.markModeCardChecked === "function") {
       window.LX04Compat.markModeCardChecked();
     }
@@ -1839,17 +1838,21 @@
     renderOrbView(state.orbState);
   }
 
-  $("dispTheme").addEventListener("change", () => {
-    applyPresetSelection($("dispTheme").value, false);
-  });
+  if ($("dispTheme")) {
+    $("dispTheme").addEventListener("change", () => {
+      applyPresetSelection($("dispTheme").value, false);
+    });
+  }
 
-  $("dispAoraStyle").addEventListener("change", () => {
-    populateVariantOptions($("dispAoraStyle").value, $("dispAoraVariant").value);
-    onSettingsAoraFieldChanged();
-  });
+  if ($("dispAoraStyle")) {
+    $("dispAoraStyle").addEventListener("change", () => {
+      populateVariantOptions($("dispAoraStyle").value, $("dispAoraVariant").value);
+      onSettingsAoraFieldChanged();
+    });
+  }
 
   ["dispAoraCharacter", "dispAoraVariant", "dispAoraColor", "dispAoraFace"].forEach((id) => {
-    $(id).addEventListener("change", onSettingsAoraFieldChanged);
+    if ($(id)) $(id).addEventListener("change", onSettingsAoraFieldChanged);
   });
 
   function populateSettingsForm(payload) {
@@ -1882,8 +1885,28 @@
       onebot: "轮次对话 · OneBot",
       realtime_voice: "实时全双工（预留）",
     };
-    $("screenModeBadge").textContent = modeLabels[s.conversation.mode] || s.conversation.mode;
-    $("screenDeviceName").textContent = s.maintenance.device_name || "LX04";
+    if ($("screenModeBadge")) {
+      $("screenModeBadge").textContent = modeLabels[s.conversation.mode] || s.conversation.mode;
+    }
+    if ($("screenDeviceName")) {
+      $("screenDeviceName").textContent = s.maintenance.device_name || "LX04";
+    }
+
+    const earlyTheme =
+      state.packsById[s.display.theme] ? s.display.theme : Object.keys(state.packsById)[0] || "dot-classic";
+    const earlyPack = state.packsById[earlyTheme] || {};
+    state.activeAora = {
+      theme: earlyTheme,
+      character: s.display.aora_character || earlyPack.character || "dot",
+      style_id: s.display.aora_style || earlyPack.style_id || "vector",
+      variant: s.display.aora_variant || earlyPack.variant || "solid",
+      color: coalesce(coalesce(s.display.aora_color, earlyPack.color), ""),
+      face: coalesce(coalesce(s.display.aora_face, earlyPack.face), ""),
+    };
+    if (!$("settingsForm")) {
+      renderOrbView(state.orbState);
+      return;
+    }
 
     // Realtime
     $("rtProvider").value = s.realtime.provider;
@@ -2013,6 +2036,7 @@
     renderOrbView(state.orbState);
   }
 
+  if ($("settingsForm")) {
   $("ttsRate").addEventListener("input", () => {
     $("ttsRateVal").textContent = `${Number($("ttsRate").value).toFixed(1)}x`;
   });
@@ -2238,14 +2262,17 @@
   });
 
   async function loadLogs() {
+    const pre = $("logsPre");
+    if (!pre) return;
     try {
       const data = await apiJson("/api/logs");
       const lines = (data.logs || []).map((l) => `[${l.time}] [${l.level}] ${l.message}`);
-      $("logsPre").textContent = lines.join("\n") || "暂无日志";
+      pre.textContent = lines.join("\n") || "暂无日志";
     } catch (_) {}
   }
 
   $("refreshLogsBtn").addEventListener("click", loadLogs);
+  }
 
   // ==================== Status & Quota Dashboard (PhoneBox Board + WV61 Safe) ====================
   function updateSlideTabs(index) {
@@ -2959,8 +2986,7 @@
     }
 
     const path = window.location.pathname;
-    if (path === "/settings") switchTab("settings");
-    else if (path === "/status") switchTab("status");
+    if (path === "/status" || path === "/status/") switchTab("status");
     else switchTab("orb");
   }
 
@@ -3326,14 +3352,7 @@
     var fab = document.getElementById('floatingSettingsFab');
     if (fab) {
       fab.addEventListener('click', function () {
-        var btn = document.querySelector('.nav-btn[data-tab="settings"]');
-        if (btn) btn.click();
-        else {
-          var settings = document.getElementById('tab-settings');
-          var orb = document.getElementById('tab-orb');
-          if (orb) orb.classList.remove('active');
-          if (settings) settings.classList.add('active');
-        }
+        window.location.href = '/phonebox/settings';
       });
     }
     var saveBtn = document.getElementById('saveGeneralBtn');
@@ -3458,24 +3477,8 @@
         }
       } catch (eHistOrb) {}
     } else if (stage === 'settings') {
-      document.body.classList.add('standby-settings');
-      document.body.classList.remove('device-shell'); // allow settings chrome; re-add below
-      document.body.classList.add('device-shell');
-      // hide standby, show settings via normal tab
-      var home = document.getElementById('standbyHome');
-      if (home) home.style.display = 'none';
-      var btn = document.querySelector('.nav-btn[data-tab="settings"]');
-      if (btn) btn.click();
-      else {
-        var s = document.getElementById('tab-settings');
-        var o = document.getElementById('tab-orb');
-        if (o) o.classList.remove('active');
-        if (s) s.classList.add('active');
-      }
-      var apiSet = getPhoneBoxApi();
-      if (apiSet && typeof apiSet.refreshStatusUi === 'function') {
-        apiSet.refreshStatusUi();
-      }
+      window.location.href = '/phonebox/settings';
+      return;
     } else {
       document.body.classList.add('standby-cards');
       var homeEl = document.getElementById('standbyHome');
@@ -3647,7 +3650,7 @@
     var backBtn = document.getElementById('orbBackToCardsBtn');
     if (wakeBtn) wakeBtn.onclick = function () { returnToOrb(false); };
     if (pbBtn) pbBtn.onclick = function () { startPhoneBoxStandby({ auto: false }); };
-    if (settingsBtn) settingsBtn.onclick = function () { setStage('settings'); };
+    if (settingsBtn) settingsBtn.onclick = function () { window.location.href = '/phonebox/settings'; };
     if (backBtn) backBtn.onclick = function () { startPhoneBoxStandby({ auto: true }); };
     var settingsBack = document.getElementById('standbyBackFromSettingsBtn');
     if (settingsBack) settingsBack.onclick = function () { startPhoneBoxStandby({ auto: true }); };
@@ -3660,7 +3663,8 @@
     if (qs('wake') === '1' || qs('stage') === 'orb') {
       returnToOrb(true);
     } else if (qs('stage') === 'settings' || /\/settings\/?$/.test(path)) {
-      setStage('settings');
+      window.location.href = '/phonebox/settings';
+      return;
     } else if (qs('stage') === 'cards') {
       setStage('cards');
     } else {

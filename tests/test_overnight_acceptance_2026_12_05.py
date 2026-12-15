@@ -754,6 +754,7 @@ def test_web_ui_and_android_shell_overnight_contracts() -> None:
     fallback_css = (STATIC_DIR / "aora-fallback.css").read_text(encoding="utf-8")
     app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    wizard_html = (STATIC_DIR / "phonebox-settings.html").read_text(encoding="utf-8")
 
     # A.1: Scroll box + rounded-corner safe margins + collapsing question + no ghost mono caption
     assert 'id="orbAiScrollBox"' in index_html
@@ -772,10 +773,11 @@ def test_web_ui_and_android_shell_overnight_contracts() -> None:
     assert "startSpectrumPlayback" in app_js
     assert "visibility: hidden" not in fallback_css
 
-    # B.3 & B.4: Two orthogonal dropdowns in settings + locked out on 4-inch speaker device-shell
-    assert 'id="convModeSelect"' in index_html
-    assert 'id="wakeSourceSelect"' in index_html
-    assert 'id="deviceSettingsRedirectCard"' in index_html
+    # B.3 & B.4: Orthogonal axes live in PhoneBox wizard; legacy /settings tab removed from index
+    assert 'id="axWake"' in wizard_html
+    assert 'id="axDialogue"' in wizard_html
+    assert 'data-tab="status"' not in index_html
+    assert 'id="tab-settings"' not in index_html
     assert "body.device-shell #settingsForm" in app_css
 
     # Android Java/XML contracts
