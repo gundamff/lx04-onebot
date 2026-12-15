@@ -44,4 +44,4 @@ uv run pytest tests/test_web_and_plugins.py tests/test_settings_desktop_and_aora
 
 ## 提交
 
-（执行 `git push` 后在此填写 commit hash）
+`0d1f831` — 已推送 `origin/main`（`ae1f98d..0d1f831`）
