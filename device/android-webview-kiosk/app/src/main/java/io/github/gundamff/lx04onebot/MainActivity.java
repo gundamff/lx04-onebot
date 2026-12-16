@@ -126,6 +126,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent earlyIntent = getIntent();
+        String earlyAction = earlyIntent != null ? earlyIntent.getAction() : null;
+        String earlyStage = earlyIntent != null ? earlyIntent.getStringExtra(EXTRA_STAGE) : null;
+        String earlyTtsUrl = earlyIntent != null ? earlyIntent.getStringExtra(EXTRA_TTS_AUDIO_URL) : null;
+        boolean earlyWantOrb = ACTION_RETURN_TO_ORB.equals(earlyAction)
+                || ACTION_PLAY_TTS.equals(earlyAction)
+                || (earlyTtsUrl != null && !earlyTtsUrl.trim().isEmpty())
+                || "orb".equalsIgnoreCase(earlyStage);
+        boolean earlyWantSettings = "settings".equalsIgnoreCase(earlyStage);
+        if (!earlyWantOrb && !earlyWantSettings) {
+            applyPhoneBoxExtras(earlyIntent);
+            // Never expose the legacy WebView desktop as a fallback UI. Launch PhoneBox
+            // directly and clear this task so it cannot surface behind PhoneBox/launcher.
+            Log.i(WakeSpeechHelper.TAG,
+                    "MainActivity legacy desktop fallback disabled; launching PhoneBox standby only");
+            startPhoneBoxStandby();
+            finishAndRemoveTask();
+            return;
+        }
         LocalAudioGate.get().init(this);
         getWindow().addFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -204,23 +223,14 @@ public class MainActivity extends Activity {
         String initialLoadUrl = withDeviceQuery(savedServiceUrl);
         boolean wantOrb = ACTION_RETURN_TO_ORB.equals(initialAction) || wantPlayTts || "orb".equalsIgnoreCase(initialStage);
         boolean wantSettings = "settings".equalsIgnoreCase(initialStage);
-        // Default idle path (null/cards/phonebox) launches official PhoneBox standby when installed.
-        boolean launchPhoneBoxNow = ACTION_START_PHONEBOX_STANDBY.equals(initialAction)
-                || "phonebox".equalsIgnoreCase(initialStage)
-                || "cards".equalsIgnoreCase(initialStage)
-                || (initialStage == null || initialStage.trim().isEmpty());
         if (wantOrb) {
             inPhoneBoxStandby = false;
             phoneBoxLaunchedAtMs = 0L;
-            launchPhoneBoxNow = false;
             initialLoadUrl = withStageQuery(initialLoadUrl, "orb");
         } else if (wantSettings) {
             inPhoneBoxStandby = false;
             phoneBoxLaunchedAtMs = 0L;
-            launchPhoneBoxNow = false;
             initialLoadUrl = withStageQuery(initialLoadUrl, "settings");
-        } else {
-            initialLoadUrl = withStageQuery(initialLoadUrl, "cards");
         }
 
         boolean prewarmOnly = launchIntent != null && launchIntent.getBooleanExtra("prewarm", false);
@@ -252,11 +262,6 @@ public class MainActivity extends Activity {
             Log.i(WakeSpeechHelper.TAG, "MainActivity.onCreate prewarm=true -> skip WakeSpeechHelper");
         }
         loadUrlIntoWebView(initialLoadUrl);
-        if (launchPhoneBoxNow) {
-            if (!startPhoneBoxStandby()) {
-                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
-            }
-        }
     }
 
     @SuppressWarnings("deprecation")
@@ -302,10 +307,8 @@ public class MainActivity extends Activity {
         String stage = intent != null ? intent.getStringExtra(EXTRA_STAGE) : null;
         String externalTtsUrl = intent != null ? intent.getStringExtra(EXTRA_TTS_AUDIO_URL) : null;
         if (ACTION_START_PHONEBOX_STANDBY.equals(action) || "phonebox".equalsIgnoreCase(stage)) {
-            showFallbackCardsInWebView();
-            if (!startPhoneBoxStandby()) {
-                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
-            }
+            startPhoneBoxStandby();
+            finishAndRemoveTask();
             return;
         }
         if (ACTION_AUDIO_MUTE.equals(action)) {
@@ -373,13 +376,8 @@ public class MainActivity extends Activity {
             return;
         }
         if ("cards".equalsIgnoreCase(stage)) {
-            notifyKeepAliveService(KioskKeepAliveService.ACTION_ACTIVITY_FOREGROUND);
-            showFallbackCardsInWebView();
-            if (!startPhoneBoxStandby()) {
-                inPhoneBoxStandby = false;
-                phoneBoxLaunchedAtMs = 0L;
-                Toast.makeText(this, R.string.phonebox_fallback_toast, Toast.LENGTH_SHORT).show();
-            }
+            startPhoneBoxStandby();
+            finishAndRemoveTask();
             return;
         }
         if (!loadedCustomUrl && inPhoneBoxStandby) {
@@ -1004,23 +1002,6 @@ public class MainActivity extends Activity {
             }
         });
         return true;
-    }
-
-    private void showFallbackCardsInWebView() {
-        uiHandler.post(() -> {
-            if (webView != null && !mainFrameLoadError) {
-                webView.evaluateJavascript(
-                        "(function(){if(window.LaoAiStage&&typeof window.LaoAiStage.showCards==='function'){window.LaoAiStage.showCards();return 'ok';}return 'fallback';})()",
-                        value -> {
-                            if (value == null || !value.contains("ok")) {
-                                navigateToRoute("/orb?device=1&stage=cards");
-                            }
-                        }
-                );
-            } else {
-                navigateToRoute("/orb?device=1&stage=cards");
-            }
-        });
     }
 
     private String buildPhoneBoxConfigJson() {

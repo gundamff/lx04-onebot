@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit;
  *
  * Responsibilities:
  * 1. Keeps an ongoing foreground notification tapping back into MainActivity.
- * 2. stopWithTask=false + onTaskRemoved best-effort relaunch if the task is merely removed.
+ * 2. stopWithTask=false; task removal keeps the service alive and never relaunches legacy WebView UI.
  * 3. Shows and periodically re-asserts an auxiliary SYSTEM_ALERT_WINDOW return bubble while
  *    MainActivity is backgrounded/unfocused (detecting torn-down or detached WindowManager views
  *    instead of skipping solely because a local View reference is non-null).
@@ -84,7 +84,6 @@ public class KioskKeepAliveService extends Service {
 
     private static final String CHANNEL_ID = "lx04_kiosk_keepalive";
     private static final int NOTIFICATION_ID = 1004;
-    private static final int TASK_REMOVED_REQUEST_CODE = 1041;
     private static final long HEARTBEAT_INTERVAL_MS = 15000L;
     private static final long OVERLAY_ASSERT_INTERVAL_MS = 4000L;
 
@@ -1100,31 +1099,6 @@ public class KioskKeepAliveService extends Service {
         ensureReopenBubbleVisible();
         startOverlayAssertLoop();
         sendHeartbeatToWatchdog();
-
-        // Best-effort relaunch when task is swiped/cleared without a UID force-stop.
-        try {
-            startActivity(buildMainLaunchIntent());
-        } catch (Exception ignored) {
-            // Fall through to short inexact alarm fallback below.
-        }
-        try {
-            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                PendingIntent pi = PendingIntent.getActivity(
-                        getApplicationContext(),
-                        TASK_REMOVED_REQUEST_CODE,
-                        buildMainLaunchIntent(),
-                        PendingIntent.FLAG_UPDATE_CURRENT | pendingImmutable()
-                );
-                am.set(
-                        AlarmManager.ELAPSED_REALTIME,
-                        SystemClock.elapsedRealtime() + 1500L,
-                        pi
-                );
-            }
-        } catch (Exception ignored) {
-            // Best-effort only; force-stop clears same-UID alarms anyway.
-        }
     }
 
     private void startOverlayAssertLoop() {
