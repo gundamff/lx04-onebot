@@ -1,14 +1,13 @@
-﻿# PhoneBox-style start for the Laoai host: no console window, tray icon, login shortcut.
-# Replaces a blocking `python -m lx04_onebot --serve` from D:\bots\scripts.
+﻿# 老爱桌面 Windows 启动脚本，随仓库分发。任何克隆都能用，不依赖某台机器的目录。
+# 行为对齐 PhoneBox：无控制台窗口，通知区域托盘图标，可选登录自启。
 #
-#   .\scripts\windows\lx04-onebot.ps1 -Action install    # Startup folder + Start Menu, then start
-#   .\scripts\windows\lx04-onebot.ps1 -Action start      # start now (tray only)
+# 在仓库根目录：
+#   .\scripts\windows\lx04-onebot.ps1 -Action install
+#   .\scripts\windows\lx04-onebot.ps1 -Action start
 #   .\scripts\windows\lx04-onebot.ps1 -Action stop
-#   .\scripts\windows\lx04-onebot.ps1 -Action uninstall  # remove the shortcuts, leave the process
+#   .\scripts\windows\lx04-onebot.ps1 -Action uninstall
 #
-# From D:\bots\scripts, point at the repo copy:
-#   & D:\gits\lx04-onebot\scripts\windows\lx04-onebot.ps1 -Action start
-# Repo discovery: -RepoRoot, else $env:LX04_ONEBOT_HOME, else this repo, else D:\gits\lx04-onebot.
+# 仓库位置：脚本所在目录的上两级。覆盖用 -RepoRoot，或环境变量 LX04_ONEBOT_HOME。
 
 param(
     [ValidateSet("start", "stop", "install", "uninstall")]
@@ -27,8 +26,6 @@ function Resolve-RepoRoot {
     if ($RepoRoot) { $candidates += $RepoRoot }
     if ($env:LX04_ONEBOT_HOME) { $candidates += $env:LX04_ONEBOT_HOME }
     $candidates += (Join-Path $PSScriptRoot "..\..")
-    $candidates += "D:\gits\lx04-onebot"
-    $candidates += "D:\gits\lx04-onebot-path-b"
     foreach ($candidate in $candidates) {
         if (-not $candidate) { continue }
         $main = Join-Path $candidate "src\lx04_onebot\__main__.py"
@@ -36,15 +33,20 @@ function Resolve-RepoRoot {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
     }
-    throw "找不到 lx04-onebot 仓库。传 -RepoRoot，或设置 LX04_ONEBOT_HOME。"
+    throw "找不到 lx04-onebot 仓库。请在仓库里运行 scripts\windows\lx04-onebot.ps1，或传 -RepoRoot。"
 }
 
 function Resolve-Pythonw([string]$Repo) {
     $venv = Join-Path $Repo ".venv\Scripts\pythonw.exe"
     if (Test-Path -LiteralPath $venv) { return $venv }
-    $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    throw "找不到 pythonw.exe。先在仓库里建 .venv，或把 Python 的 pythonw.exe 放到 PATH。"
+    $python = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($python) {
+        $sibling = Join-Path (Split-Path -Parent $python.Source) "pythonw.exe"
+        if (Test-Path -LiteralPath $sibling) { return $sibling }
+    }
+    $pythonw = Get-Command pythonw.exe -ErrorAction SilentlyContinue
+    if ($pythonw) { return $pythonw.Source }
+    throw "找不到 pythonw.exe。安装 Python 3.11+ 并加入 PATH，或在仓库里创建 .venv。"
 }
 
 function Test-Listening([int]$LocalPort) {
@@ -79,7 +81,13 @@ function Start-HostProcess([string]$Repo, [string]$Pythonw) {
         Write-Host "老爱桌面已在运行： http://127.0.0.1:$Port/phonebox/settings （通知区域的托盘图标）"
         return
     }
-    # Pass an array. A single string is one argv element, and pythonw then will not see --serve.
+    $src = Join-Path $Repo "src"
+    if ($env:PYTHONPATH) {
+        $env:PYTHONPATH = "$src;$($env:PYTHONPATH)"
+    } else {
+        $env:PYTHONPATH = $src
+    }
+    # 数组传参。单个字符串会被当成一个 argv，pythonw 看不到 --serve。
     Start-Process -FilePath $Pythonw -WorkingDirectory $Repo -WindowStyle Hidden -ArgumentList @(
         "-m", "lx04_onebot", "--serve", "--host", $ListenHost, "--port", "$Port"
     )
@@ -95,11 +103,13 @@ function Start-HostProcess([string]$Repo, [string]$Pythonw) {
     Write-Host "老爱桌面已启动。托盘图标在通知区域，双击打开 http://127.0.0.1:$Port/phonebox/settings"
 }
 
-function Set-Shortcut([string]$Path, [string]$Pythonw, [string]$Repo) {
+function Set-Shortcut([string]$Path, [string]$Repo) {
+    $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $script = Join-Path $Repo "scripts\windows\lx04-onebot.ps1"
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($Path)
-    $link.TargetPath = $Pythonw
-    $link.Arguments = "-m lx04_onebot --serve --host $ListenHost --port $Port"
+    $link.TargetPath = $powershell
+    $link.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`" -Action start -ListenHost $ListenHost -Port $Port"
     $link.WorkingDirectory = $Repo
     $link.WindowStyle = 7
     $link.Description = "老爱桌面"
@@ -125,8 +135,8 @@ switch ($Action) {
     "install" {
         $startup = Join-Path ([Environment]::GetFolderPath("Startup")) $LinkName
         $programs = Join-Path ([Environment]::GetFolderPath("Programs")) $LinkName
-        Set-Shortcut $startup $pythonw $repo
-        Set-Shortcut $programs $pythonw $repo
+        Set-Shortcut $startup $repo
+        Set-Shortcut $programs $repo
         Write-Host "已加入登录启动和开始菜单：$startup"
         Write-Host "关掉这一项：任务管理器 > 启动应用 > 老爱桌面"
         if (-not $NoStart) { Start-HostProcess $repo $pythonw }

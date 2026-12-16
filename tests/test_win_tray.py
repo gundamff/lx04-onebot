@@ -10,6 +10,7 @@ import pytest
 from lx04_onebot.win_tray import (
     STARTUP_LINK_NAME,
     log_path,
+    login_launcher,
     needs_stdio_redirect,
     resolve_pythonw,
     serve_arguments,
@@ -72,6 +73,35 @@ def test_run_tray_is_windows_only() -> None:
             on_quit=lambda: None,
             launch_spec=None,
         )
+
+
+def test_login_launcher_uses_the_repo_script_not_a_personal_path(tmp_path: Path) -> None:
+    script = tmp_path / "scripts" / "windows" / "lx04-onebot.ps1"
+    script.parent.mkdir(parents=True)
+    script.write_text("# launcher\n", encoding="utf-8")
+    target, arguments = login_launcher(
+        tmp_path,
+        "0.0.0.0",
+        8875,
+        powershell=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    )
+    assert target.endswith("powershell.exe")
+    assert f'-File "{script}"' in arguments
+    assert "-Action start" in arguments
+    assert "-ListenHost 0.0.0.0" in arguments
+    assert "-Port 8875" in arguments
+    assert "D:\\gits" not in arguments
+    assert "D:\\bots" not in arguments
+
+
+def test_shipped_windows_launcher_is_usable_by_any_clone() -> None:
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "windows" / "lx04-onebot.ps1").read_text(
+        encoding="utf-8-sig"
+    )
+    assert "D:\\gits" not in text
+    assert "D:\\bots" not in text
+    assert "PYTHONPATH" in text
+    assert 'Join-Path $PSScriptRoot "..\\.."' in text
 
 
 def test_serve_help_documents_no_tray() -> None:

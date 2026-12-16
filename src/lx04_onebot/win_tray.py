@@ -106,18 +106,51 @@ def _ps_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def login_launcher(
+    repo: Path,
+    host: str,
+    port: int,
+    *,
+    powershell: str | None = None,
+    pythonw: str | None = None,
+) -> tuple[str, str]:
+    """Shortcut target. Prefer the repo script so any clone gets PYTHONPATH and pythonw lookup."""
+    script = repo / "scripts" / "windows" / "lx04-onebot.ps1"
+    if script.is_file():
+        exe = powershell or str(
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        arguments = (
+            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass "
+            f'-File "{script}" -Action start -ListenHost {host} -Port {port}'
+        )
+        return exe, arguments
+    exe = pythonw or resolve_pythonw(Path(sys.executable))
+    return exe, serve_arguments(host, port)
+
+
 def set_login_shortcut(path: Path, spec: LaunchSpec | None) -> None:
     """Create or delete a .lnk the way PhoneBox setup does, via WScript.Shell."""
     if spec is None:
         path.unlink(missing_ok=True)
         return
+    target, arguments = login_launcher(
+        Path(spec.workdir),
+        spec.host,
+        spec.port,
+        pythonw=spec.pythonw,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     script = "\n".join(
         [
             "$shell = New-Object -ComObject WScript.Shell",
             f"$lnk = $shell.CreateShortcut({_ps_literal(str(path))})",
-            f"$lnk.TargetPath = {_ps_literal(spec.pythonw)}",
-            f"$lnk.Arguments = {_ps_literal(spec.arguments)}",
+            f"$lnk.TargetPath = {_ps_literal(target)}",
+            f"$lnk.Arguments = {_ps_literal(arguments)}",
             f"$lnk.WorkingDirectory = {_ps_literal(spec.workdir)}",
             "$lnk.WindowStyle = 7",
             "$lnk.Description = '老爱桌面'",

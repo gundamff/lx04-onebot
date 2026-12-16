@@ -120,20 +120,23 @@ pip install -e ".[tts]"      # 如需 edge-tts
 
 ### 4.2 启动宿主机 Web 服务与接入 AstrBot
 
-```powershell
-$env:PYTHONPATH = "src"
-python -m lx04_onebot --serve --host 0.0.0.0 --port 8875
-```
-
-Windows 日常启动跟 PhoneBox 一样：没有控制台窗口，通知区域有托盘图标，双击打开配置向导，右键可以「登录时启动」或退出。装一次登录启动后，不必再从 `D:\bots\scripts` 开一个控制台：
+Windows 日常启动用仓库自带脚本，克隆下来即可，不依赖本机额外目录。效果和 PhoneBox 一样：没有控制台窗口，通知区域有托盘图标，双击打开配置向导，右键可以登录时启动或退出。脚本会把本仓库 `src` 放进 `PYTHONPATH`，并优先使用仓库里的 `.venv`。
 
 ```powershell
-.\scripts\windows\lx04-onebot.ps1 -Action install
+.\scripts\windows\lx04-onebot.ps1 -Action install   # 登录自启 + 开始菜单，并立即启动
 .\scripts\windows\lx04-onebot.ps1 -Action start
 .\scripts\windows\lx04-onebot.ps1 -Action stop
+.\scripts\windows\lx04-onebot.ps1 -Action uninstall
 ```
 
-调试时若要停在控制台，给 `--serve` 加上 `--no-tray`。`pythonw` 没有控制台时，输出写到 `%LOCALAPPDATA%\lx04-onebot\agent.log`。
+`pythonw` 没有控制台时，输出写到 `%LOCALAPPDATA%\lx04-onebot\agent.log`。调试要停在控制台时：
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m lx04_onebot --serve --host 0.0.0.0 --port 8875 --no-tray
+```
+
+Linux 与 macOS 仍用同一条命令，去掉 `--no-tray` 即可。
 
 浏览器打开（默认端口 **`:8875`**）：
 
