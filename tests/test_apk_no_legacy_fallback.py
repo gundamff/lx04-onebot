@@ -41,3 +41,31 @@ def test_task_removal_does_not_relaunch_legacy_activity() -> None:
     on_task_removed = keepalive_src[start:end]
     assert "startActivity(buildMainLaunchIntent())" not in on_task_removed
     assert "TASK_REMOVED_REQUEST_CODE" not in on_task_removed
+
+
+def test_boot_does_not_launch_ui_and_host_watch_returns_to_native_xiaomi() -> None:
+    boot_src = (APK_JAVA_DIR / "BootReceiver.java").read_text(encoding="utf-8")
+    service_src = (APK_JAVA_DIR / "KioskKeepAliveService.java").read_text(encoding="utf-8")
+    host_src = (APK_JAVA_DIR / "HostAssistClient.java").read_text(encoding="utf-8")
+
+    assert "startForegroundService(serviceIntent)" in boot_src
+    assert "startActivity" not in boot_src
+    assert "MainActivity" not in boot_src
+
+    assert "probeHostReachable(origin, 1000)" in service_src
+    assert "startHostReachabilityMonitor();" in service_src
+    assert '"com.xiaomi.micolauncher"' in service_src
+    assert '"com.xiaomi.micolauncher.Launcher"' in service_src
+    assert '"host_offline_native_fallback"' in service_src
+    assert '"host_online_resume"' in service_src
+    assert "localWakeWatcher.stop();" in service_src
+    assert "if (localWakeWatcher != null) {\n                    localWakeWatcher.start();" in service_src
+
+    # The keep-alive onCreate must not start the local wake watcher before the
+    # host reachability probe; it starts via onHostReachability when PC is online.
+    onCreate = service_src[service_src.index("public void onCreate"):service_src.index("private void initLocalWakeSubsystem")]
+    assert "localWakeWatcher.start()" not in onCreate
+    assert "startHostReachabilityMonitor();" in onCreate
+
+    assert "boolean probeHostReachable(String baseUrl, int timeoutMs)" in host_src
+    assert 'base + "/api/orb"' in host_src

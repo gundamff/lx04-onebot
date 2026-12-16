@@ -102,6 +102,12 @@ public class KioskKeepAliveService extends Service {
     private ExecutorService localVoiceExecutor;
     private ExecutorService localUiExecutor;
     private ScheduledExecutorService localWakeScheduler;
+    private ScheduledExecutorService hostWatchScheduler;
+    private boolean hostReachabilityKnown = false;
+    private boolean hostOnline = false;
+    private volatile boolean nativeFallbackActive = false;
+    private static final long HOST_WATCH_INITIAL_DELAY_MS = 800L;
+    private static final long HOST_WATCH_INTERVAL_MS = 4000L;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -171,9 +177,7 @@ public class KioskKeepAliveService extends Service {
         // wait on this main looper (XiaoAI defers startForegroundService until ASR ends).
         WakeSpeechHelper.ensureRealtimeMicWorker();
         initAndStartSpeakerHttpServer(false);
-        if (localWakeWatcher != null) {
-            localWakeWatcher.start();
-        }
+        startHostReachabilityMonitor();
         handler.post(heartbeatTask);
     }
 
@@ -209,6 +213,10 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
+                    if (nativeFallbackActive) {
+                        Log.i(TAG_API, "skip local realtime start: native fallback active");
+                        return;
+                    }
                     try {
                         long settleMs = deviceConfigStore != null
                                 ? deviceConfigStore.resolveEffectiveMinSettleMs(cfg)
@@ -273,6 +281,9 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
+                    if (nativeFallbackActive) {
+                        return;
+                    }
                     try {
                         if ("official_intercept".equals(cfg.asrMode)) {
                             if ("suppress".equals(cfg.wakeAckMode)) {
@@ -315,6 +326,9 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
+                    if (nativeFallbackActive) {
+                        return;
+                    }
                     long t0 = SystemClock.elapsedRealtime();
                     String targetPage = SpeakerApiContract.firstNonEmpty(
                             cfg.phoneboxOrbPage,
@@ -410,6 +424,9 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
+                    if (nativeFallbackActive) {
+                        return;
+                    }
                     long t0 = SystemClock.elapsedRealtime();
                     String homePage = SpeakerApiContract.firstNonEmpty(
                             cfg.phoneboxHomePage,
@@ -470,6 +487,9 @@ public class KioskKeepAliveService extends Service {
 
             @Override
             public void reassertPhoneBoxOnDemand() {
+                if (nativeFallbackActive) {
+                    return;
+                }
                 if (conversationOverlay != null) {
                     conversationOverlay.reassertPhoneBoxOnDemand();
                 } else {
@@ -1101,6 +1121,145 @@ public class KioskKeepAliveService extends Service {
         sendHeartbeatToWatchdog();
     }
 
+    private void startHostReachabilityMonitor() {
+        if (hostWatchScheduler != null) {
+            return;
+        }
+        hostWatchScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "lx04-host-watch");
+            t.setDaemon(true);
+            return t;
+        });
+        hostWatchScheduler.scheduleWithFixedDelay(
+                this::probeHostReachability,
+                HOST_WATCH_INITIAL_DELAY_MS,
+                HOST_WATCH_INTERVAL_MS,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void probeHostReachability() {
+        boolean reachable = false;
+        try {
+            DeviceConfigStore store = deviceConfigStore;
+            SpeakerApiContract.SyncedDeviceConfig cfg = store != null ? store.getConfig() : null;
+            String origin = "";
+            if (cfg != null) {
+                origin = SpeakerApiContract.firstNonEmpty(cfg.phoneboxAgentUrl, cfg.hostOrigin);
+            }
+            if (origin == null || origin.trim().isEmpty()) {
+                origin = SpeakerApiContract.extractOrigin(readPersistedUiUrl());
+            }
+            HostAssistClient client = hostAssistClient;
+            reachable = client != null && client.probeHostReachable(origin, 1000);
+        } catch (Throwable ignored) {
+            reachable = false;
+        }
+        final boolean result = reachable;
+        handler.post(() -> onHostReachability(result));
+    }
+
+    private void onHostReachability(boolean reachable) {
+        if (reachable) {
+            boolean firstKnown = !hostReachabilityKnown;
+            boolean wasOffline = hostReachabilityKnown && !hostOnline;
+            hostReachabilityKnown = true;
+            hostOnline = true;
+            if (firstKnown || wasOffline || nativeFallbackActive) {
+                boolean wasNativeFallback = nativeFallbackActive;
+                nativeFallbackActive = false;
+                if (localWakeWatcher != null) {
+                    localWakeWatcher.start();
+                }
+                Log.i(TAG_API, "host reachable; local wake resumed and PhoneBox standby requested"
+                        + " wasOffline=" + wasOffline
+                        + " wasNativeFallback=" + wasNativeFallback);
+                try {
+                    new AndroidDeviceBridge().bringPhoneBoxToFrontBestEffort();
+                } catch (Throwable ignored) {
+                }
+                DuplexTimelineLogger.log(
+                        this,
+                        localWakeStateMachine != null ? localWakeStateMachine.getCurrentEpoch() : 0,
+                        0L,
+                        "host_online_resume",
+                        "wasOffline=" + wasOffline
+                                + " wasNativeFallback=" + wasNativeFallback
+                                + " action=local_wake_start+phonebox_front"
+                );
+            }
+            return;
+        }
+        hostReachabilityKnown = true;
+        hostOnline = false;
+        if (!nativeFallbackActive) {
+            enterNativeXiaomiFallback("host_unreachable");
+        }
+    }
+
+    private void enterNativeXiaomiFallback(String reason) {
+        nativeFallbackActive = true;
+        try {
+            if (localWakeWatcher != null) {
+                localWakeWatcher.stop();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (localWakeStateMachine != null) {
+                localWakeStateMachine.cancelPendingWakeAckMute("host_offline_native");
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            WakeSpeechHelper.stopRealtimeNativeDuplex(0);
+        } catch (Throwable ignored) {
+        }
+        try {
+            WakeSpeechHelper.stopRealtimeMicUplink();
+        } catch (Throwable ignored) {
+        }
+        try {
+            WakeSpeechHelper.stopPlaybackOnly(this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            LocalAudioGate.get().restoreAsync("host_offline_native");
+        } catch (Throwable ignored) {
+        }
+        Log.i(TAG_API, "host unreachable; returning to native Xiaomi Xiaoai launcher");
+        DuplexTimelineLogger.log(
+                this,
+                localWakeStateMachine != null ? localWakeStateMachine.getCurrentEpoch() : 0,
+                0L,
+                "host_offline_native_fallback",
+                "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
+                        + " localWake=stopped action=launch_mico_launcher"
+        );
+        launchNativeXiaomiHome();
+    }
+
+    private void launchNativeXiaomiHome() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.setComponent(new ComponentName(
+                    "com.xiaomi.micolauncher",
+                    "com.xiaomi.micolauncher.Launcher"
+            ));
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(home);
+        } catch (Throwable t) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_MAIN);
+                fallback.addCategory(Intent.CATEGORY_HOME);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void startOverlayAssertLoop() {
         handler.removeCallbacks(overlayAssertTask);
         handler.postDelayed(overlayAssertTask, OVERLAY_ASSERT_INTERVAL_MS);
@@ -1167,6 +1326,9 @@ public class KioskKeepAliveService extends Service {
         }
         if (localWakeScheduler != null) {
             localWakeScheduler.shutdownNow();
+        }
+        if (hostWatchScheduler != null) {
+            hostWatchScheduler.shutdownNow();
         }
         if (localVoiceExecutor != null) {
             localVoiceExecutor.shutdownNow();

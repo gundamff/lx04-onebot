@@ -278,6 +278,38 @@ class HostAssistClient {
     }
 
     /**
+     * Lightweight host-origin liveness probe. Returns true when the PC host answers
+     * GET /api/orb with an HTTP response; false when the PC/host is unreachable.
+     */
+    boolean probeHostReachable(String baseUrl, int timeoutMs) {
+        String base = SpeakerApiContract.extractOrigin(baseUrl);
+        if (base.isEmpty()) {
+            return false;
+        }
+        int timeout = Math.max(200, timeoutMs);
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(base + "/api/orb");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            conn.setRequestMethod("GET");
+            conn.setUseCaches(false);
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 500;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
      * Direct speaker -> PhoneBox PC Agent page switch (POST /api/goto/<page>?countdown=0).
      * Returns true only on 2xx; fails fast on loopback/empty URL or connection refused so
      * caller can immediately fall back to host /api/internal/apk/orb or legacy Activity.

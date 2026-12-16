@@ -31,12 +31,8 @@ public class BootReceiver extends BroadcastReceiver {
         } catch (Exception ignored) {
             // Best-effort service boot.
         }
-        try {
-            Intent launch = new Intent(context, MainActivity.class);
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            context.startActivity(launch);
-        } catch (Exception ignored) {
-            // Best-effort UI launch.
-        }
+        // Do not launch any UI here. When the PC host is reachable the keep-alive
+        // service will bring PhoneBox to the front; when it is unreachable the
+        // service returns the speaker to the native Xiaomi Xiaoai launcher.
     }
 }
