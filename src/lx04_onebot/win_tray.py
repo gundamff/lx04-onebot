@@ -282,6 +282,7 @@ class _TrayLoop:
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
         kernel32 = ctypes.windll.kernel32
         LRESULT = ctypes.c_ssize_t
         WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -372,8 +373,8 @@ class _TrayLoop:
         user32.CreatePopupMenu.restype = wintypes.HMENU
         user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
         user32.LoadIconW.restype = wintypes.HICON
-        user32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
-        user32.Shell_NotifyIconW.restype = wintypes.BOOL
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
         user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
         user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
         user32.TrackPopupMenu.argtypes = [
@@ -427,7 +428,7 @@ class _TrayLoop:
         nid.uCallbackMessage = WM_TRAY
         nid.hIcon = icon
         nid.szTip = self._tooltip
-        if not user32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
+        if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
             user32.DestroyWindow(hwnd)
             raise RuntimeError("添加托盘图标失败")
 
@@ -444,7 +445,7 @@ class _TrayLoop:
                     break
                 user32.MsgWaitForMultipleObjects(0, None, False, 200, QS_ALLINPUT)
         finally:
-            user32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
             user32.DestroyWindow(hwnd)
             self._on_quit()
 

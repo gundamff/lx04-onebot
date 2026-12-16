@@ -136,7 +136,7 @@ $env:PYTHONPATH = "src"
 python -m lx04_onebot --serve --host 0.0.0.0 --port 8875 --no-tray
 ```
 
-Linux 与 macOS 仍用同一条命令，去掉 `--no-tray` 即可。
+Linux 与 macOS 仍用同一条命令；`--no-tray` 在非 Windows 上会被忽略，保留或去掉都可以。
 
 浏览器打开（默认端口 **`:8875`**）：
 

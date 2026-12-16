@@ -120,3 +120,18 @@ def test_serve_help_documents_no_tray() -> None:
     assert completed.returncode == 0
     assert "--no-tray" in completed.stdout
     assert "--serve" in completed.stdout
+
+
+def test_tray_uses_shell32_notify_icon_and_stop_is_race_safe() -> None:
+    tray_src = (Path(__file__).resolve().parents[1] / "src" / "lx04_onebot" / "win_tray.py").read_text(
+        encoding="utf-8"
+    )
+    script_src = (
+        Path(__file__).resolve().parents[1] / "scripts" / "windows" / "lx04-onebot.ps1"
+    ).read_text(encoding="utf-8-sig")
+    assert "shell32.Shell_NotifyIconW" in tray_src
+    assert "user32.Shell_NotifyIconW" not in tray_src
+    assert "Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue" in script_src
+    assert "if ($proc.HasExited)" in script_src
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "windows" / "lx04-onebot.ps1"
+    assert script_path.read_bytes().startswith(b"\xef\xbb\xbf")

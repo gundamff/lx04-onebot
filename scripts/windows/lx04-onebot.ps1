@@ -71,7 +71,7 @@ function Stop-HostProcess {
         return
     }
     foreach ($proc in $matched) {
-        Stop-Process -Id $proc.ProcessId -Force
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
         Write-Host "已退出 pid $($proc.ProcessId)"
     }
 }
@@ -88,9 +88,9 @@ function Start-HostProcess([string]$Repo, [string]$Pythonw) {
         $env:PYTHONPATH = $src
     }
     # 数组传参。单个字符串会被当成一个 argv，pythonw 看不到 --serve。
-    Start-Process -FilePath $Pythonw -WorkingDirectory $Repo -WindowStyle Hidden -ArgumentList @(
+    $proc = Start-Process -FilePath $Pythonw -WorkingDirectory $Repo -WindowStyle Hidden -ArgumentList @(
         "-m", "lx04_onebot", "--serve", "--host", $ListenHost, "--port", "$Port"
-    )
+    ) -PassThru
     $up = $false
     for ($i = 0; $i -lt 30 -and -not $up; $i++) {
         Start-Sleep -Milliseconds 300
@@ -99,6 +99,11 @@ function Start-HostProcess([string]$Repo, [string]$Pythonw) {
     if (-not $up) {
         $log = Join-Path $env:LOCALAPPDATA "lx04-onebot\agent.log"
         throw "服务没有在 $Port 上起来。日志：$log"
+    }
+    Start-Sleep -Milliseconds 800
+    if ($proc.HasExited) {
+        $log = Join-Path $env:LOCALAPPDATA "lx04-onebot\agent.log"
+        throw "服务进程已退出，托盘可能没有初始化成功。日志：$log"
     }
     Write-Host "老爱桌面已启动。托盘图标在通知区域，双击打开 http://127.0.0.1:$Port/phonebox/settings"
 }
