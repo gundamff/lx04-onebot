@@ -938,7 +938,7 @@ def run_web_server(
     print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
     print(f"  - 额度与编码状态看板（额外能力预览）    : {base}/status")
     if not block:
-        print("任务栏和托盘图标已接管：任务栏按钮可还原窗口，双击托盘打开配置，关闭窗口或右键退出即停止服务。")
+        print("托盘图标已接管：单击托盘图标打开配置，右键可打开日志、登录自启或退出。")
         return server
     print("按 Ctrl+C 停止服务。")
     try:

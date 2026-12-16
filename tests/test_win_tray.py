@@ -132,10 +132,12 @@ def test_tray_uses_shell32_notify_icon_and_stop_is_race_safe() -> None:
     ).read_text(encoding="utf-8-sig")
     assert "shell32.Shell_NotifyIconW" in tray_src
     assert "user32.Shell_NotifyIconW" not in tray_src
-    assert "ShowWindow" in tray_src
-    assert "WS_EX_APPWINDOW" in tray_src
+    assert "ShowWindow" not in tray_src
+    assert "WS_EX_APPWINDOW" not in tray_src
     assert "LoadImageW" in tray_src
-    assert "SetCurrentProcessExplicitAppUserModelID" in tray_src
+    assert "老爱桌面正在运行" not in tray_src
+    assert "WM_LBUTTONUP" in tray_src
+    assert "self._open_settings_click()" in tray_src
     assert "ctypes.cast(IDI_APPLICATION" not in tray_src
     assert "Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue" in script_src
     assert "if ($proc.HasExited)" in script_src
@@ -147,7 +149,7 @@ def test_app_icon_is_a_visible_ico() -> None:
     data = app_icon_bytes()
     assert data[:4] == b"\x00\x00\x01\x00"
     count = int.from_bytes(data[4:6], "little")
-    assert count == 3
+    assert count >= 5
     opaque = 0
     for index in range(count):
         entry = 6 + index * 16
@@ -157,7 +159,7 @@ def test_app_icon_is_a_visible_ico() -> None:
         size = int.from_bytes(data[entry + 8 : entry + 12], "little")
         offset = int.from_bytes(data[entry + 12 : entry + 16], "little")
         assert bitcount == 32
-        assert width in {16, 32, 48}
+        assert width in {16, 20, 24, 32, 40, 48, 64}
         assert height == width
         blob = data[offset : offset + size]
         assert int.from_bytes(blob[0:4], "little") == 40

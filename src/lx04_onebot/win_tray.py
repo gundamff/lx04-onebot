@@ -1,9 +1,10 @@
-"""Windows tray icon, taskbar button, and login shortcut.
+"""Windows tray icon and login shortcut.
 
 PhoneBox shows no console window: a Startup-folder shortcut launches the agent,
 and the tray icon opens settings or quits. This module does the same for
-``pythonw -m lx04_onebot --serve``, and also leaves a minimized 老爱桌面 button
-on the taskbar. The message loop itself runs only on Windows.
+``pythonw -m lx04_onebot --serve``. There is no window UI: clicking the tray
+icon opens the web console, and the right-click menu has log/login/quit.
+The message loop itself runs only on Windows.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -69,29 +71,49 @@ def log_path(local_appdata: Path) -> Path:
     return local_appdata / "lx04-onebot" / "agent.log"
 
 
-def app_icon_bytes() -> bytes:
-    """32-bit ICO used for the taskbar button and the notification icon.
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64)
+_ICON_SUPERSAMPLE = 4
 
-    A null icon handle still lets Shell_NotifyIcon succeed, and Windows then
-    draws nothing. This builds the icon in-process so the button is visible
-    even when the install has no .ico file.
-    """
-    sizes = (16, 32, 48)
-    images = [_icon_image(size) for size in sizes]
+
+def app_icon_bytes() -> bytes:
+    """32-bit ICO used for the notification icon (no external asset needed)."""
+    images = [_icon_image(size) for size in ICON_SIZES]
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = 6 + 16 * len(images)
     entries = bytearray()
-    for size, blob in zip(sizes, images):
+    for size, blob in zip(ICON_SIZES, images):
         entries += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(blob), offset)
         offset += len(blob)
     return bytes(header + entries + b"".join(images))
 
 
 def _icon_image(size: int) -> bytes:
-    pixels = bytearray()
-    for y in range(size - 1, -1, -1):
+    samples = _ICON_SUPERSAMPLE
+    rows = []
+    for y in range(size):
+        row = bytearray()
         for x in range(size):
-            pixels += bytes(_icon_pixel(size, x, y))
+            r = g = b = a = 0.0
+            for sy in range(samples):
+                for sx in range(samples):
+                    px = (x + (sx + 0.5) / samples) / size
+                    py = (y + (sy + 0.5) / samples) / size
+                    cr, cg, cb, ca = _icon_sample(px, py)
+                    r += cr * ca
+                    g += cg * ca
+                    b += cb * ca
+                    a += ca
+            if a > 0:
+                r, g, b = r / a, g / a, b / a
+            row += bytes((
+                int(round(min(1.0, max(0.0, b)) * 255)),
+                int(round(min(1.0, max(0.0, g)) * 255)),
+                int(round(min(1.0, max(0.0, r)) * 255)),
+                int(round(min(1.0, max(0.0, a / (samples * samples))) * 255)),
+            ))
+        rows.append(bytes(row))
+    # ICO stores its BMP pixels bottom-up.
+    pixels = b"".join(reversed(rows))
     mask_stride = ((size + 31) // 32) * 4
     header = struct.pack(
         "<IiiHHIIiiII",
@@ -110,15 +132,51 @@ def _icon_image(size: int) -> bytes:
     return header + bytes(pixels) + bytes(mask_stride * size)
 
 
-def _icon_pixel(size: int, x: int, y: int) -> tuple[int, int, int, int]:
-    """BGRA. Cyan disc on a dark slate disc, transparent outside."""
-    center = (size - 1) / 2
-    dist = ((x - center) ** 2 + (y - center) ** 2) ** 0.5
-    if dist <= size * 0.36:
-        return (0xF9, 0xE8, 0x67, 0xFF)
-    if dist <= size * 0.46:
-        return (0x2A, 0x17, 0x0F, 0xFF)
-    return (0, 0, 0, 0)
+def _icon_sample(x: float, y: float) -> tuple[float, float, float, float]:
+    """One supersampled icon point: rounded gradient tile + friendly white face."""
+    if not _inside_rounded_square(x, y, margin=0.045, radius=0.21):
+        return (0.0, 0.0, 0.0, 0.0)
+
+    # Indigo -> teal gradient tile.
+    t = _clamp01((x + y - 0.09) / 1.82)
+    color = _mix((79 / 255, 70 / 255, 229 / 255), (8 / 255, 145 / 255, 178 / 255), t)
+
+    # Soft top-left gloss.
+    if _inside_ellipse(x, y, 0.36, 0.27, 0.30, 0.15):
+        color = _mix(color, (1.0, 1.0, 1.0), 0.16)
+
+    # Cute face: two rounded eyes and a warm smile.
+    face = (1.0, 1.0, 1.0)
+    if (_inside_ellipse(x, y, 0.365, 0.43, 0.062, 0.105)
+            or _inside_ellipse(x, y, 0.635, 0.43, 0.062, 0.105)):
+        color = face
+    smile_d = ((x - 0.5) ** 2 + (y - 0.52) ** 2) ** 0.5
+    if abs(smile_d - 0.16) <= 0.045 and y >= 0.615 and abs(x - 0.5) <= 0.14:
+        color = face
+    return (color[0], color[1], color[2], 1.0)
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def _mix(a: tuple[float, float, float], b: tuple[float, float, float], t: float) -> tuple[float, float, float]:
+    return (
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    )
+
+
+def _inside_ellipse(x: float, y: float, cx: float, cy: float, rx: float, ry: float) -> bool:
+    return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0
+
+
+def _inside_rounded_square(x: float, y: float, *, margin: float, radius: float) -> bool:
+    half = 0.5 - margin
+    qx = max(abs(x - 0.5) - (half - radius), 0.0)
+    qy = max(abs(y - 0.5) - (half - radius), 0.0)
+    return qx * qx + qy * qy <= radius * radius
 
 
 def write_app_icon(directory: Path) -> Path:
@@ -337,6 +395,7 @@ class _TrayLoop:
         self._log_file = log_file
         self._running = True
         self._hwnd = None
+        self._last_settings_click = 0.0
 
     def run(self) -> None:
         import ctypes
@@ -388,6 +447,7 @@ class _TrayLoop:
 
         WM_APP = 0x8000
         WM_TRAY = WM_APP + 1
+        WM_LBUTTONUP = 0x0202
         WM_LBUTTONDBLCLK = 0x0203
         WM_RBUTTONUP = 0x0205
         WM_QUIT = 0x0012
@@ -440,14 +500,8 @@ class _TrayLoop:
             wintypes.UINT,
         ]
         user32.LoadImageW.restype = wintypes.HANDLE
-        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p]
-        user32.SendMessageW.restype = LRESULT
-        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.ShowWindow.restype = wintypes.BOOL
         user32.DestroyIcon.argtypes = [wintypes.HANDLE]
         user32.DestroyIcon.restype = wintypes.BOOL
-        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
-        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
         shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
         shell32.Shell_NotifyIconW.restype = wintypes.BOOL
         user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
@@ -471,18 +525,9 @@ class _TrayLoop:
         self._ids = (ID_SETTINGS, ID_LOG, ID_AUTOSTART, ID_QUIT)
 
         WM_CLOSE = 0x0010
-        WM_SETICON = 0x0080
-        WS_OVERLAPPEDWINDOW = 0x00CF0000
-        WS_EX_APPWINDOW = 0x00040000
-        WS_CHILD = 0x40000000
-        WS_VISIBLE = 0x10000000
-        SW_SHOWNA = 8
-        SW_SHOWMINNOACTIVE = 7
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x00000010
         LR_DEFAULTSIZE = 0x00000040
-        ICON_SMALL = 0
-        ICON_BIG = 1
 
         def wndproc(hwnd, msg, wparam, lparam):
             if msg == WM_CLOSE:
@@ -490,20 +535,19 @@ class _TrayLoop:
                 return 0
             if msg == WM_TRAY:
                 mouse = int(lparam) & 0xFFFFFFFF
-                if mouse == WM_LBUTTONDBLCLK:
-                    self._open(self._settings_url)
-                elif mouse == WM_RBUTTONUP:
+                if mouse == WM_LBUTTONUP or mouse == WM_LBUTTONDBLCLK:
+                    self._open_settings_click()
+                    return 0
+                if mouse == WM_RBUTTONUP:
                     self._popup(hwnd, ID_SETTINGS, ID_LOG, ID_AUTOSTART, ID_QUIT, MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR, TPM_RIGHTALIGN, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD)
+                    return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
         self._wndproc = WNDPROC(wndproc)
-        # Without an explicit AppUserModelID the taskbar groups this under pythonw.exe
-        # and shows Python's icon. Set it before the window exists.
-        shell32.SetCurrentProcessExplicitAppUserModelID("gundamff.lx04-onebot")
         icon_file = write_app_icon((self._log_file.parent if self._log_file is not None else Path.cwd()))
         icon = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
         if not icon:
-            raise RuntimeError("加载任务栏图标失败")
+            raise RuntimeError("加载托盘图标失败")
         self._owned_icon = icon
         instance = kernel32.GetModuleHandleW(None)
         class_name = "Lx04OnebotTray"
@@ -517,15 +561,16 @@ class _TrayLoop:
             # 1410: class already registered in this process.
             if kernel32.GetLastError() not in (0, 1410):
                 raise RuntimeError("注册托盘窗口失败")
+        # Hidden message-only top-level window: no taskbar button and no UI.
         hwnd = user32.CreateWindowExW(
-            WS_EX_APPWINDOW,
+            0,
             class_name,
             "老爱桌面",
-            WS_OVERLAPPEDWINDOW,
-            -2147483648,
-            -2147483648,
-            380,
-            160,
+            0,
+            0,
+            0,
+            0,
+            0,
             0,
             0,
             instance,
@@ -534,26 +579,6 @@ class _TrayLoop:
         if not hwnd:
             raise RuntimeError("创建托盘窗口失败")
         self._hwnd = hwnd
-        user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon)
-        user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, icon)
-        user32.CreateWindowExW(
-            0,
-            "STATIC",
-            "老爱桌面正在运行。关闭此窗口即停止服务。",
-            WS_CHILD | WS_VISIBLE,
-            24,
-            36,
-            320,
-            48,
-            hwnd,
-            0,
-            instance,
-            None,
-        )
-        # A window that is never shown does not get a taskbar button.
-        # Show it without taking focus, then leave it minimized.
-        user32.ShowWindow(hwnd, SW_SHOWNA)
-        user32.ShowWindow(hwnd, SW_SHOWMINNOACTIVE)
         nid = NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
         nid.hWnd = hwnd
@@ -635,6 +660,14 @@ class _TrayLoop:
 
     def _open(self, target: str) -> None:
         os.startfile(target)  # noqa: S606 - Windows shell open of our own URL or log
+
+    def _open_settings_click(self) -> None:
+        """Single tray click opens the console; debounce the second click of a double-click."""
+        now = time.monotonic()
+        if now - self._last_settings_click < 0.8:
+            return
+        self._last_settings_click = now
+        self._open(self._settings_url)
 
     def _open_log(self) -> None:
         if self._log_file is None or not self._log_file.is_file():
