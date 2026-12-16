@@ -9,6 +9,7 @@ import pytest
 
 from lx04_onebot.win_tray import (
     STARTUP_LINK_NAME,
+    app_icon_bytes,
     log_path,
     login_launcher,
     needs_stdio_redirect,
@@ -131,7 +132,38 @@ def test_tray_uses_shell32_notify_icon_and_stop_is_race_safe() -> None:
     ).read_text(encoding="utf-8-sig")
     assert "shell32.Shell_NotifyIconW" in tray_src
     assert "user32.Shell_NotifyIconW" not in tray_src
+    assert "ShowWindow" in tray_src
+    assert "WS_EX_APPWINDOW" in tray_src
+    assert "LoadImageW" in tray_src
+    assert "SetCurrentProcessExplicitAppUserModelID" in tray_src
+    assert "ctypes.cast(IDI_APPLICATION" not in tray_src
     assert "Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue" in script_src
     assert "if ($proc.HasExited)" in script_src
     script_path = Path(__file__).resolve().parents[1] / "scripts" / "windows" / "lx04-onebot.ps1"
     assert script_path.read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_app_icon_is_a_visible_ico() -> None:
+    data = app_icon_bytes()
+    assert data[:4] == b"\x00\x00\x01\x00"
+    count = int.from_bytes(data[4:6], "little")
+    assert count == 3
+    opaque = 0
+    for index in range(count):
+        entry = 6 + index * 16
+        width = data[entry] or 256
+        height = data[entry + 1] or 256
+        bitcount = int.from_bytes(data[entry + 6 : entry + 8], "little")
+        size = int.from_bytes(data[entry + 8 : entry + 12], "little")
+        offset = int.from_bytes(data[entry + 12 : entry + 16], "little")
+        assert bitcount == 32
+        assert width in {16, 32, 48}
+        assert height == width
+        blob = data[offset : offset + size]
+        assert int.from_bytes(blob[0:4], "little") == 40
+        assert int.from_bytes(blob[8:12], "little", signed=True) == width * 2
+        pixels = blob[40 : 40 + width * height * 4]
+        mask_stride = ((width + 31) // 32) * 4
+        assert len(blob) == 40 + width * height * 4 + mask_stride * height
+        opaque += sum(1 for i in range(3, len(pixels), 4) if pixels[i] == 255)
+    assert opaque > 100

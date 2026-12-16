@@ -1,13 +1,15 @@
-"""Windows tray icon and login shortcut, matching PhoneBox's agent mode.
+"""Windows tray icon, taskbar button, and login shortcut.
 
 PhoneBox shows no console window: a Startup-folder shortcut launches the agent,
 and the tray icon opens settings or quits. This module does the same for
-``pythonw -m lx04_onebot --serve``. The message loop itself runs only on Windows.
+``pythonw -m lx04_onebot --serve``, and also leaves a minimized 老爱桌面 button
+on the taskbar. The message loop itself runs only on Windows.
 """
 
 from __future__ import annotations
 
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -65,6 +67,65 @@ def start_menu_shortcut(appdata_roaming: Path) -> Path:
 
 def log_path(local_appdata: Path) -> Path:
     return local_appdata / "lx04-onebot" / "agent.log"
+
+
+def app_icon_bytes() -> bytes:
+    """32-bit ICO used for the taskbar button and the notification icon.
+
+    A null icon handle still lets Shell_NotifyIcon succeed, and Windows then
+    draws nothing. This builds the icon in-process so the button is visible
+    even when the install has no .ico file.
+    """
+    sizes = (16, 32, 48)
+    images = [_icon_image(size) for size in sizes]
+    header = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    entries = bytearray()
+    for size, blob in zip(sizes, images):
+        entries += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(blob), offset)
+        offset += len(blob)
+    return bytes(header + entries + b"".join(images))
+
+
+def _icon_image(size: int) -> bytes:
+    pixels = bytearray()
+    for y in range(size - 1, -1, -1):
+        for x in range(size):
+            pixels += bytes(_icon_pixel(size, x, y))
+    mask_stride = ((size + 31) // 32) * 4
+    header = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        size,
+        size * 2,
+        1,
+        32,
+        0,
+        len(pixels),
+        0,
+        0,
+        0,
+        0,
+    )
+    return header + bytes(pixels) + bytes(mask_stride * size)
+
+
+def _icon_pixel(size: int, x: int, y: int) -> tuple[int, int, int, int]:
+    """BGRA. Cyan disc on a dark slate disc, transparent outside."""
+    center = (size - 1) / 2
+    dist = ((x - center) ** 2 + (y - center) ** 2) ** 0.5
+    if dist <= size * 0.36:
+        return (0xF9, 0xE8, 0x67, 0xFF)
+    if dist <= size * 0.46:
+        return (0x2A, 0x17, 0x0F, 0xFF)
+    return (0, 0, 0, 0)
+
+
+def write_app_icon(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "laoai.ico"
+    path.write_bytes(app_icon_bytes())
+    return path
 
 
 def needs_stdio_redirect(stdout: object, stderr: object) -> bool:
@@ -344,7 +405,6 @@ class _TrayLoop:
         TPM_BOTTOMALIGN = 0x20
         TPM_NONOTIFY = 0x80
         TPM_RETURNCMD = 0x100
-        IDI_APPLICATION = 32512
         ID_SETTINGS = 1
         ID_LOG = 2
         ID_AUTOSTART = 3
@@ -371,8 +431,23 @@ class _TrayLoop:
         ]
         user32.CreateWindowExW.restype = wintypes.HWND
         user32.CreatePopupMenu.restype = wintypes.HMENU
-        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
-        user32.LoadIconW.restype = wintypes.HICON
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_void_p]
+        user32.SendMessageW.restype = LRESULT
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.DestroyIcon.argtypes = [wintypes.HANDLE]
+        user32.DestroyIcon.restype = wintypes.BOOL
+        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
         shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
         shell32.Shell_NotifyIconW.restype = wintypes.BOOL
         user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
@@ -395,7 +470,24 @@ class _TrayLoop:
         self._wm_tray = WM_TRAY
         self._ids = (ID_SETTINGS, ID_LOG, ID_AUTOSTART, ID_QUIT)
 
+        WM_CLOSE = 0x0010
+        WM_SETICON = 0x0080
+        WS_OVERLAPPEDWINDOW = 0x00CF0000
+        WS_EX_APPWINDOW = 0x00040000
+        WS_CHILD = 0x40000000
+        WS_VISIBLE = 0x10000000
+        SW_SHOWNA = 8
+        SW_SHOWMINNOACTIVE = 7
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x00000010
+        LR_DEFAULTSIZE = 0x00000040
+        ICON_SMALL = 0
+        ICON_BIG = 1
+
         def wndproc(hwnd, msg, wparam, lparam):
+            if msg == WM_CLOSE:
+                self._running = False
+                return 0
             if msg == WM_TRAY:
                 mouse = int(lparam) & 0xFFFFFFFF
                 if mouse == WM_LBUTTONDBLCLK:
@@ -405,21 +497,63 @@ class _TrayLoop:
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
         self._wndproc = WNDPROC(wndproc)
+        # Without an explicit AppUserModelID the taskbar groups this under pythonw.exe
+        # and shows Python's icon. Set it before the window exists.
+        shell32.SetCurrentProcessExplicitAppUserModelID("gundamff.lx04-onebot")
+        icon_file = write_app_icon((self._log_file.parent if self._log_file is not None else Path.cwd()))
+        icon = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        if not icon:
+            raise RuntimeError("加载任务栏图标失败")
+        self._owned_icon = icon
         instance = kernel32.GetModuleHandleW(None)
         class_name = "Lx04OnebotTray"
         wc = WNDCLASSW()
         wc.lpfnWndProc = self._wndproc
         wc.hInstance = instance
+        wc.hIcon = icon
+        wc.hbrBackground = 6  # COLOR_WINDOW + 1
         wc.lpszClassName = class_name
         if not user32.RegisterClassW(ctypes.byref(wc)):
             # 1410: class already registered in this process.
             if kernel32.GetLastError() not in (0, 1410):
                 raise RuntimeError("注册托盘窗口失败")
-        hwnd = user32.CreateWindowExW(0, class_name, "老爱桌面", 0, 0, 0, 0, 0, 0, 0, instance, None)
+        hwnd = user32.CreateWindowExW(
+            WS_EX_APPWINDOW,
+            class_name,
+            "老爱桌面",
+            WS_OVERLAPPEDWINDOW,
+            -2147483648,
+            -2147483648,
+            380,
+            160,
+            0,
+            0,
+            instance,
+            None,
+        )
         if not hwnd:
             raise RuntimeError("创建托盘窗口失败")
         self._hwnd = hwnd
-        icon = user32.LoadIconW(None, ctypes.cast(IDI_APPLICATION, wintypes.LPCWSTR))
+        user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon)
+        user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, icon)
+        user32.CreateWindowExW(
+            0,
+            "STATIC",
+            "老爱桌面正在运行。关闭此窗口即停止服务。",
+            WS_CHILD | WS_VISIBLE,
+            24,
+            36,
+            320,
+            48,
+            hwnd,
+            0,
+            instance,
+            None,
+        )
+        # A window that is never shown does not get a taskbar button.
+        # Show it without taking focus, then leave it minimized.
+        user32.ShowWindow(hwnd, SW_SHOWNA)
+        user32.ShowWindow(hwnd, SW_SHOWMINNOACTIVE)
         nid = NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
         nid.hWnd = hwnd
@@ -430,6 +564,7 @@ class _TrayLoop:
         nid.szTip = self._tooltip
         if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
             user32.DestroyWindow(hwnd)
+            user32.DestroyIcon(icon)
             raise RuntimeError("添加托盘图标失败")
 
         msg = MSG()
@@ -448,6 +583,7 @@ class _TrayLoop:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
             user32.DestroyWindow(hwnd)
             self._on_quit()
+            user32.DestroyIcon(icon)
 
     def _startup_link(self) -> Path | None:
         appdata = os.environ.get("APPDATA")
