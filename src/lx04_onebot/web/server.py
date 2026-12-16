@@ -916,8 +916,12 @@ def run_web_server(
     *,
     host: str | None = None,
     port: int | None = None,
-) -> None:
-    """Start serving the unified Settings / Emotion Orb / Status Preview UI until Ctrl+C."""
+    block: bool = True,
+) -> LX04WebServer | None:
+    """Start serving the unified Settings / Emotion Orb / Status Preview UI until Ctrl+C.
+
+    When ``block`` is false, the caller owns ``serve_forever`` and shutdown.
+    """
     server = create_web_server(runtime, host=host, port=port)
     actual_host, actual_port = server.server_address
     base = f"http://{actual_host}:{actual_port}"
@@ -933,6 +937,9 @@ def run_web_server(
     print(f"  - 配置向导（/ 与 /settings 自动跳转）   : {base}/phonebox/settings")
     print(f"  - 表情球 & 文字->OneBot->TTS 联调预览   : {base}/orb")
     print(f"  - 额度与编码状态看板（额外能力预览）    : {base}/status")
+    if not block:
+        print("托盘图标已接管：双击打开配置，右键退出。")
+        return server
     print("按 Ctrl+C 停止服务。")
     try:
         server.serve_forever()
@@ -941,3 +948,4 @@ def run_web_server(
     finally:
         server.server_close()
         runtime.close()
+    return None

@@ -250,6 +250,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Still synthesize playable audio file to disk, but skip local speaker playback.",
     )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="Windows：--serve 不显示托盘图标，停在控制台（调试用）。其他系统忽略。",
+    )
     args = parser.parse_args(argv)
 
     if args.check_config:
@@ -309,6 +314,10 @@ def main(argv: list[str] | None = None) -> int:
             example_config_path="config/config.example.toml",
             local_config_path=args.config or "config/config.local.toml",
         )
+        if sys.platform == "win32" and not args.no_tray:
+            from lx04_onebot.win_tray import serve_with_tray
+
+            return serve_with_tray(runtime, host=args.host, port=args.port)
         run_web_server(runtime, host=args.host, port=args.port)
         return 0
 
