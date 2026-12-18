@@ -1207,8 +1207,8 @@ def build_custom_html_dsh_pet_widget_snippet(
     statePoolRotateTimer = null;
     if (typeof setInterval !== "function") return;
     statePoolRotateTimer = setInterval(function () {{
+      // Auto host expression must NOT block standby/state pools; only explicit wins.
       if (oneShotPlaying || curExpressionExplicit) return;
-      if (curExpression && EXPRESSION_CLIPS[curExpression]) return;
       var pool = poolForState(curOrbState, curThinkStage);
       if (!pool || pool.length < 2) return;
       var clip = pickFromStatePool(curOrbState, curThinkStage, true);
@@ -1219,26 +1219,18 @@ def build_custom_html_dsh_pet_widget_snippet(
   function restartClipRotateTimer() {{
     if (exprClipRotateTimer && typeof clearInterval === "function") clearInterval(exprClipRotateTimer);
     exprClipRotateTimer = null;
-    if (typeof setInterval !== "function") return;
-    exprClipRotateTimer = setInterval(function () {{
-      if (oneShotPlaying || curExpressionExplicit) return;
-      var gid = expressionGroupId(curExpression);
-      if (!gid) return;
-      if (distinctClipsForGroup(gid).length < 2) return;
-      var clip = pickRandomDistinctGroupClip(gid);
-      if (clip) playClip(clip, {{ loop: true, force: true }});
-    }}, EXPR_CLIP_ROTATE_MS);
+    // Non-explicit resting rotation is owned by STATE_CLIP_POOLS, not host auto-expression.
     restartStatePoolRotateTimer();
   }}
 
-  function pickClipForState(orbState, thinkingStage, expression) {{
-    var st = String(orbState || "idle").toLowerCase();
-    var tg = String(thinkingStage || "").toLowerCase();
-    var ex = String(expression || "").toLowerCase();
-    if (ex && EXPRESSION_CLIPS[ex]) {{
-      return EXPRESSION_CLIPS[ex];
+  function pickClipForState(orbState, thinkingStage, expression, expressionExplicit) {{
+    var explicit = String(expressionExplicit || "").toLowerCase();
+    if (explicit) {{
+      var c = clipForExpressionId(explicit);
+      if (c) return c;
     }}
-    return pickFromStatePool(st, tg, false);
+    // Ignore automatic snapshot.expression — otherwise idle never reaches the state pool.
+    return pickFromStatePool(orbState, thinkingStage, false);
   }}
 
   function clipUrl(filename) {{
@@ -1447,7 +1439,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     }}
     if (!oneShotPlaying) return;
     oneShotPlaying = false;
-    playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true }});
+    playClip(pickClipForState(curOrbState, curThinkStage, curExpression, curExpressionExplicit), {{ loop: true }});
   }}
 
   videos.forEach(function (vid) {{
@@ -1557,7 +1549,7 @@ def build_custom_html_dsh_pet_widget_snippet(
       triggerSquash();
       playNamedOneShot(petClip);
     }} else if (!oneShotPlaying) {{
-      playClip(pickClipForState(st, tg, curExpression), {{ loop: true, force: !!curExpressionExplicit }});
+      playClip(pickClipForState(st, tg, curExpression, curExpressionExplicit), {{ loop: true, force: !!curExpressionExplicit }});
     }}
     restartClipRotateTimer();
   }}
@@ -1699,7 +1691,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     BOREDOM_CLIPS = mapPool(cat.triggers.boredom, BOREDOM_CLIPS);
   }}).catch(function () {{}});
 
-  playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true, force: true }});
+  playClip(pickClipForState(curOrbState, curThinkStage, curExpression, curExpressionExplicit), {{ loop: true, force: true }});
   restartClipRotateTimer();
   scheduleBoredom();
   pollOrb();

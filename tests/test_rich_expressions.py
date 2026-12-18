@@ -153,10 +153,11 @@ def test_widgets_consume_snapshot_expression() -> None:
     assert "lastExpression = String(s.expression" in orb
     assert "data-expression-explicit" in orb
     pet = build_dsh_pet_page_config("http://127.0.0.1:8875")["widgets"][0]["options"]["html"]
-    assert "pickClipForState(st, tg, curExpression)" in pet
+    assert "pickClipForState(st, tg, curExpression, curExpressionExplicit)" in pet
     assert "curExpression = String(s.expression" in pet
     assert "curExpressionExplicit" in pet
     assert "restartClipRotateTimer" in pet
+    assert "Ignore automatic snapshot.expression" in pet
     assert '"celebrate"' in pet and '"laughing"' in pet
 
 

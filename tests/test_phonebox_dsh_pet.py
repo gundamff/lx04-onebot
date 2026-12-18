@@ -575,6 +575,10 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert "悠闲哼歌.webm" in pet_page_html
         assert "睡觉-循环.webm" in pet_page_html
         assert "pickFromStatePool" in pet_page_html
+        assert "expressionExplicit" in pet_page_html or "expression_explicit" in pet_page_html
+        # Non-explicit auto expression must not block idle state-pool rotation.
+        assert "Ignore automatic snapshot.expression" in pet_page_html
+        assert "only explicit wins" in pet_page_html
 
         # 4) Legacy proxy and sync-state endpoints are OFF by default (never call :3080)
         for method, route, body in (

@@ -526,7 +526,75 @@ class PreviewRuntime:
         if self._persistent_reverse_ws is None:
             self._persistent_reverse_ws = OneBotReverseWSClient(cfg.onebot)
             self._persistent_reverse_ws_key = key
+            self._wire_onebot_proactive_handlers(self._persistent_reverse_ws)
         return self._persistent_reverse_ws
+
+    def _wire_onebot_proactive_handlers(self, gateway: Any) -> None:
+        """Attach backend-agnostic proactive push handlers onto a OneBot gateway."""
+        if hasattr(gateway, "set_proactive_action_handler"):
+            gateway.set_proactive_action_handler(self.handle_onebot_proactive_action)
+        if hasattr(gateway, "set_unsolicited_reply_handler"):
+            gateway.set_unsolicited_reply_handler(self.handle_onebot_unsolicited_reply)
+
+    async def handle_onebot_unsolicited_reply(self, reply: Any) -> None:
+        """Speak unsolicited OneBot send_*_msg text via the proactive channel."""
+        text = str(getattr(reply, "text", "") or "").strip()
+        if not text:
+            return
+        source = str(getattr(reply, "source", "") or "onebot_unsolicited").strip() or "onebot_unsolicited"
+        try:
+            self.proactive_announce(text=text, keep_orb=True, source=source)
+        except Exception as exc:  # noqa: BLE001
+            self._log("WARN", f"[主动通道] OneBot 未请求回复播报失败：{exc}")
+
+    def handle_onebot_proactive_action(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Dispatch lx04_proactive_announce / report (and aliases) from OneBot API frames."""
+        from lx04_onebot.onebot.proactive_actions import (
+            coerce_optional_bool,
+            coerce_optional_int,
+            coerce_optional_str,
+            is_proactive_report_action,
+        )
+
+        body = params if isinstance(params, dict) else {}
+        if is_proactive_report_action(action):
+            text = (
+                coerce_optional_str(body.get("text"))
+                or coerce_optional_str(body.get("message"))
+                or coerce_optional_str(body.get("result"))
+                or ""
+            )
+            return self.proactive_report(
+                text=text,
+                clip=coerce_optional_str(body.get("clip")),
+                keep_orb=coerce_optional_bool(body.get("keep_orb"))
+                if coerce_optional_bool(body.get("keep_orb")) is not None
+                else True,
+                source=coerce_optional_str(body.get("source")) or "task_done",
+                speak_base_url=coerce_optional_str(body.get("speak_base_url")),
+                host_origin=coerce_optional_str(body.get("host_origin")),
+                agent_url=coerce_optional_str(body.get("agent_url")),
+            )
+
+        keep_raw = coerce_optional_bool(body.get("keep_orb"))
+        return self.proactive_announce(
+            text=coerce_optional_str(body.get("text"))
+            or coerce_optional_str(body.get("message"))
+            or "",
+            audio_url=coerce_optional_str(body.get("audio_url")),
+            clip=coerce_optional_str(body.get("clip") or body.get("anim") or body.get("name")),
+            expression=coerce_optional_str(body.get("expression")),
+            state=coerce_optional_str(body.get("state")),
+            keep_orb=keep_raw,
+            goto=bool(body["goto"]) if isinstance(body.get("goto"), bool) else True,
+            source=coerce_optional_str(body.get("source")) or "onebot_proactive",
+            subtitle=coerce_optional_str(body.get("subtitle")),
+            user_text=coerce_optional_str(body.get("user_text")),
+            hold_ms=coerce_optional_int(body.get("hold_ms")),
+            speak_base_url=coerce_optional_str(body.get("speak_base_url")),
+            host_origin=coerce_optional_str(body.get("host_origin")),
+            agent_url=coerce_optional_str(body.get("agent_url")),
+        )
 
     def _ask_persistent_onebot_blocking(self, transcript, timeout_seconds: float):  # noqa: ANN001, ANN201
         """Run one OneBot ask on the runtime's WS loop, safe from a worker thread."""
@@ -1687,19 +1755,25 @@ class PreviewRuntime:
         }
 
     def get_proactive_capabilities(self) -> dict[str, Any]:
-        """Describe the public proactive channel (APK :8876 + host orchestration)."""
+        """Describe the backend-agnostic proactive channel (host orchestration + APK speak)."""
         hint = (self.config.proactive.speak_base_url_hint or "").strip()
         hint_ready = bool(hint) and "<" not in hint
         return {
             "ok": True,
             "channel": "proactive",
+            "owner": "backend",
             "scheduling": "external",
             "scheduling_note": (
-                "本仓库不内置 cron。用 scripts/proactive_announce.py 或 "
-                "scripts/standup_reminder.example.* 由外部定时器每 2 小时触发。"
+                "宿主不拥有业务触发（站起来提醒、长任务汇报、气氛话等）。"
+                "由已连接的 agent 后端主动调用 HTTP 或 OneBot；"
+                "本仓库不内置 cron，也不安装 OS 计划任务。"
             ),
             "visual_only_note": (
                 "仅 clip/expression 时停留在 idle、清空字幕，不会进入 thinking/「准备播报…」。"
+            ),
+            "realtime_note": (
+                "音箱实时语音对话与主动 HTTP/OneBot 通道彼此独立；"
+                "主动播报不会接管实时双工会话。"
             ),
             "apk": {
                 "port": 8876,
@@ -1732,15 +1806,23 @@ class PreviewRuntime:
                     "POST /api/orb/state",
                     "POST /api/orb/stop",
                 ],
+                "onebot_actions": [
+                    "lx04_proactive_announce",
+                    "lx04_proactive_report",
+                    "lx04_announce",
+                    "lx04_report",
+                ],
                 "can": {
                     "named_pet_clip": True,
                     "aora_expression": True,
                     "announce_combined": True,
                     "task_report": True,
+                    "onebot_proactive": True,
                     "auto_hook_long_task": False,
                     "schedule": False,
                 },
                 "cli": "python scripts/proactive_announce.py --help",
+                "docs": "docs/proactive-channel.md",
             },
             "announce": {
                 "path": "/api/proactive/announce",
@@ -1761,9 +1843,9 @@ class PreviewRuntime:
                     "host_origin",
                 ],
             },
-            "scenarios": {
-                "standup_reminder": {
-                    "description": "定时站起来活动：外部每 2 小时触发 CLI/HTTP",
+            "examples": {
+                "speak_and_clip": {
+                    "description": "调用方示例：语音 + 桌宠片段（业务触发由后端决定）",
                     "http": {
                         "method": "POST",
                         "path": "/api/proactive/announce",
@@ -1771,29 +1853,25 @@ class PreviewRuntime:
                             "text": "该站起来活动一下了。",
                             "clip": "超大伸懒腰",
                             "keep_orb": True,
-                            "source": "reminder",
+                            "source": "backend",
                         },
                     },
-                    "cli": (
-                        "python scripts/proactive_announce.py reminder "
-                        "--host http://127.0.0.1:8875 "
-                        "--text 该站起来活动一下了。 --clip 超大伸懒腰"
-                    ),
-                    "schedule_examples": [
-                        "scripts/standup_reminder.example.sh",
-                        "scripts/standup_reminder.example.ps1",
-                    ],
+                    "onebot": {
+                        "action": "lx04_proactive_announce",
+                        "params": {
+                            "text": "该站起来活动一下了。",
+                            "clip": "超大伸懒腰",
+                            "keep_orb": True,
+                            "source": "backend",
+                        },
+                    },
                 },
-                "long_task_report": {
+                "task_report": {
                     "description": (
-                        "长任务完成后语音汇报。本仓库没有自动挂接完成点："
-                        "对话回合走正常 TTS；异步 agent 任务需调用方在结束时 POST /api/proactive/report。"
+                        "调用方示例：长任务完成后汇报。"
+                        "宿主不自动挂接；后端在结束时 POST /api/proactive/report 或 OneBot lx04_proactive_report。"
                     ),
                     "auto_hook": False,
-                    "blocker": (
-                        "找不到统一的「音箱下达长任务完成后」总线；"
-                        "OneBot/实时工具结束不会自动 announce。"
-                    ),
                     "http": {
                         "method": "POST",
                         "path": "/api/proactive/report",
@@ -1803,21 +1881,23 @@ class PreviewRuntime:
                             "source": "task_done",
                         },
                     },
-                    "cli": (
-                        "python scripts/proactive_announce.py report "
-                        "--host http://127.0.0.1:8875 "
-                        "--text 任务做完了：报告已生成。"
-                    ),
+                    "onebot": {
+                        "action": "lx04_proactive_report",
+                        "params": {
+                            "text": "任务做完了：报告已生成。",
+                            "source": "task_done",
+                        },
+                    },
                 },
                 "atmosphere": {
-                    "description": "主动说一句话或播放玩耍表情活跃气氛",
+                    "description": "调用方示例：只说话 / 只播片段 / 两者一起",
                     "voice": {
                         "path": "/api/proactive/announce",
-                        "body": {"text": "嘿嘿，来玩一会儿！", "source": "atmosphere"},
+                        "body": {"text": "嘿嘿，来玩一会儿！", "source": "backend"},
                     },
                     "clip": {
                         "path": "/api/proactive/announce",
-                        "body": {"clip": "玩水枪", "goto": True, "source": "atmosphere"},
+                        "body": {"clip": "玩水枪", "goto": True, "source": "backend"},
                     },
                     "both": {
                         "path": "/api/proactive/announce",
@@ -1825,14 +1905,21 @@ class PreviewRuntime:
                             "text": "来玩水枪！",
                             "clip": "玩水枪",
                             "keep_orb": True,
-                            "source": "atmosphere",
+                            "source": "backend",
                         },
                     },
-                    "cli_clip": (
-                        "python scripts/proactive_announce.py atmosphere "
-                        "--host http://127.0.0.1:8875 --clip 玩水枪"
-                    ),
                 },
+            },
+            "backend_notes": {
+                "http": "任意后端可用 HTTP 调用 announce/report（推荐 cron/HTTP 插件）。",
+                "onebot": (
+                    "OneBot 后端可发 lx04_proactive_announce / lx04_proactive_report；"
+                    "无等待中的 ask() 时，未请求的 send_private_msg 也会走主动播报。"
+                ),
+                "dsh_cron": (
+                    "当前 DeepSeek Harness 可用现成插件 @goodandready/dsh-cron 的 HTTP runtime "
+                    "POST 到本通道；宿主不内置 DSH 插件。见 docs/proactive-channel.md。"
+                ),
             },
         }
 
@@ -2393,6 +2480,7 @@ class PreviewRuntime:
             else:
                 async def _execute() -> TurnRecord | None:
                     gateway: AgentGateway = create_onebot_gateway(cfg.onebot)
+                    self._wire_onebot_proactive_handlers(gateway)
                     if hasattr(gateway, "set_thinking_callback"):
                         gateway.set_thinking_callback(_on_thinking)  # type: ignore[attr-defined]
                     if hasattr(gateway, "set_turn_complete_callback"):

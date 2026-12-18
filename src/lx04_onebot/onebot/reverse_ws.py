@@ -20,6 +20,7 @@ from lx04_onebot import __version__
 from lx04_onebot.config import OneBotConfig
 from lx04_onebot.models import AgentReply, AsrTranscript
 from lx04_onebot.onebot.base import AgentGateway
+from lx04_onebot.onebot.proactive_actions import is_proactive_action
 from lx04_onebot.onebot.protocol import (
     OneBotApiRequest,
     build_api_response,
@@ -80,6 +81,9 @@ class OneBotReverseWSClient(AgentGateway):
         self._config = config
         self._transport_factory = transport_factory or _default_websockets_connect
         self._on_unsolicited_reply = on_unsolicited_reply
+        self._on_proactive_action: (
+            Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]] | None
+        ) = None
         self._on_thinking = on_thinking
         self._on_turn_complete = on_turn_complete
         self._require_turn_complete = bool(require_turn_complete)
@@ -364,6 +368,20 @@ class OneBotReverseWSClient(AgentGateway):
         """Attach or clear an explicit backend turn-complete signal callback."""
         self._on_turn_complete = callback
 
+    def set_unsolicited_reply_handler(
+        self,
+        callback: Callable[[AgentReply], Awaitable[None]] | None,
+    ) -> None:
+        """Handle send_*_msg frames that arrive when no ask() is waiting (proactive push)."""
+        self._on_unsolicited_reply = callback
+
+    def set_proactive_action_handler(
+        self,
+        callback: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]] | None,
+    ) -> None:
+        """Handle lx04_proactive_announce / lx04_proactive_report (and aliases)."""
+        self._on_proactive_action = callback
+
     async def _emit_thinking(self, text: str, stage: str = "thinking_stream") -> None:
         cleaned = (text or "").strip()
         if not cleaned or self._on_thinking is None:
@@ -440,6 +458,50 @@ class OneBotReverseWSClient(AgentGateway):
             await self._send_json(build_api_response({"ok": True}, echo=req.echo))
             if thought:
                 await self._emit_thinking(thought, stage)
+            return
+
+        if is_proactive_action(req.action):
+            if self._on_proactive_action is None:
+                await self._send_json(
+                    build_api_response(
+                        None,
+                        echo=req.echo,
+                        status="failed",
+                        retcode=1404,
+                        message=(
+                            f"Proactive action {req.action!r} is not wired on this host "
+                            "(no PreviewRuntime proactive handler)."
+                        ),
+                    )
+                )
+                return
+            try:
+                result = self._on_proactive_action(req.action, dict(req.params or {}))
+                if asyncio.iscoroutine(result):
+                    result = await result
+                if not isinstance(result, dict):
+                    result = {"ok": True, "result": result}
+                await self._send_json(build_api_response(result, echo=req.echo))
+            except ValueError as exc:
+                await self._send_json(
+                    build_api_response(
+                        None,
+                        echo=req.echo,
+                        status="failed",
+                        retcode=1400,
+                        message=str(exc),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                await self._send_json(
+                    build_api_response(
+                        None,
+                        echo=req.echo,
+                        status="failed",
+                        retcode=1500,
+                        message=str(exc) or exc.__class__.__name__,
+                    )
+                )
             return
 
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:

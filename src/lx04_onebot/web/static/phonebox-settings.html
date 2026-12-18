@@ -878,7 +878,7 @@
               </div>
 
               <div class="orb-preview-row">
-                <div class="orb-preview-stage dsh-preview-stage" id="pbDshPetPreviewStage" role="button" tabindex="0" aria-label="dsh-pet 桌宠实时预览（点击互动）" title="点击预览戳一下互动">
+                <div class="orb-preview-stage dsh-preview-stage" id="pbDshPetPreviewStage" role="button" tabindex="0" aria-label="dsh-pet 桌宠实时预览（单击/双击互动）" title="单击预览戳一下；双击预览玩耍片段">
                   <video id="pbDshPetPreviewVideo" class="dsh-preview-video" muted playsinline autoplay loop preload="metadata"></video>
                   <div class="mini-fallback-orb" id="pbDshPetPreviewFallback" aria-hidden="true">
                     <div class="mini-fallback-eye l"></div>
@@ -1749,7 +1749,28 @@
       });
     }
     if ($("pbDshPetPreviewStage")) {
-      $("pbDshPetPreviewStage").addEventListener("click", pokeDshPetPreview);
+      var dshPreviewLastTapAt = 0;
+      var dshPreviewSingleTapTimer = null;
+      var DSH_PREVIEW_DOUBLE_TAP_MS = 320;
+      $("pbDshPetPreviewStage").addEventListener("click", function (ev) {
+        var now = Date.now();
+        if (dshPreviewLastTapAt > 0 && (now - dshPreviewLastTapAt) <= DSH_PREVIEW_DOUBLE_TAP_MS) {
+          dshPreviewLastTapAt = 0;
+          if (dshPreviewSingleTapTimer) {
+            clearTimeout(dshPreviewSingleTapTimer);
+            dshPreviewSingleTapTimer = null;
+          }
+          doublePokeDshPetPreview();
+          return;
+        }
+        dshPreviewLastTapAt = now;
+        if (dshPreviewSingleTapTimer) clearTimeout(dshPreviewSingleTapTimer);
+        dshPreviewSingleTapTimer = setTimeout(function () {
+          dshPreviewSingleTapTimer = null;
+          dshPreviewLastTapAt = 0;
+          pokeDshPetPreview();
+        }, DSH_PREVIEW_DOUBLE_TAP_MS);
+      });
       $("pbDshPetPreviewStage").addEventListener("keydown", function (ev) {
         if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pokeDshPetPreview(); }
       });

@@ -396,6 +396,8 @@ def test_wizard_step3_backend_types_step5_card_names_dsh_preview_and_bg_ui() -> 
         "悠闲哼歌.webm",
         "/api/dsh-pet/catalog",
         "对应全量桌宠片段",
+        "DSH_PREVIEW_DOUBLE_TAP_MS",
+        "doublePokeDshPetPreview",
         'data-dsh-state="idle"',
         'data-dsh-state="listening"',
         'data-dsh-state="thinking"',
