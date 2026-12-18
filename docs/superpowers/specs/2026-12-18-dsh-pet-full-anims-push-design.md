@@ -19,9 +19,9 @@
 | 单击 | `clicks` + `小动作` 池随机 one-shot |
 | 双击 | 空闲时 `玩耍` 池；对话中仍为停止回合 |
 | 无聊 | idle 约 45s 后从吃什么/时节/文字/睡眠等池随机 |
-| 主动 | `POST /api/dsh-pet/anim {"clip":"玩水枪"}` → `/api/orb.pet_anim` → 页轮询播放 |
+| 主动 | 优先 `POST /api/proactive/announce`（可带 `text`+`clip`）；亦可 `POST /api/dsh-pet/anim` |
 
-对照表：`src/lx04_onebot/web/static/dsh-pet-assets/TRIGGER-MATRIX.md`。
+主动通道设计见 `2026-12-18-proactive-channel-design.md`。对照表：`TRIGGER-MATRIX.md`。
 
 ## 未移植（非丢片）
 
