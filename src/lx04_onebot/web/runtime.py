@@ -116,7 +116,7 @@ from lx04_onebot.realtime.local_agent import (
     default_local_agent_tool_schema,
 )
 from lx04_onebot.realtime.telemetry_events import parse_telemetry_events
-from lx04_onebot.speaker_client import SpeakerApkClient
+from lx04_onebot.speaker_client import SpeakerApkClient, normalize_speaker_base_url
 from lx04_onebot.text import markdown_to_speaker_plain
 from lx04_onebot.web.expressions import (
     DEFAULT_EXPRESSION_ROTATE_INTERVAL_MS,
@@ -1676,6 +1676,252 @@ class PreviewRuntime:
             "catalog": cat,
             "assets": self._inspect_self_hosted_pet_assets(),
         }
+
+    def get_proactive_capabilities(self) -> dict[str, Any]:
+        """Describe the public proactive channel (APK :8876 + host orchestration)."""
+        hint = (self.config.proactive.speak_base_url_hint or "").strip()
+        hint_ready = bool(hint) and "<" not in hint
+        return {
+            "ok": True,
+            "channel": "proactive",
+            "scheduling": "external",
+            "scheduling_note": "本仓库不内置 cron；由 AstrBot / 外部定时器在触发时 POST /api/proactive/announce 或直接打 :8876。",
+            "apk": {
+                "port": 8876,
+                "speak_base_url_hint": hint,
+                "speak_base_url_configured": hint_ready,
+                "endpoints": [
+                    "GET /v1/health",
+                    "POST /v1/show-orb",
+                    "POST /v1/speak",
+                    "POST /v1/stop",
+                ],
+                "can": {
+                    "speak_text": True,
+                    "speak_audio_url": True,
+                    "show_orb_state": True,
+                    "keep_orb": True,
+                    "named_pet_clip": False,
+                    "aora_expression": False,
+                    "schedule": False,
+                },
+            },
+            "host": {
+                "port": int(self.config.web.port),
+                "endpoints": [
+                    "GET /api/proactive/capabilities",
+                    "POST /api/proactive/announce",
+                    "POST /api/dsh-pet/anim",
+                    "POST /api/orb/expression",
+                    "POST /api/orb/state",
+                    "POST /api/orb/stop",
+                ],
+                "can": {
+                    "named_pet_clip": True,
+                    "aora_expression": True,
+                    "announce_combined": True,
+                    "schedule": False,
+                },
+            },
+            "announce": {
+                "path": "/api/proactive/announce",
+                "combines": ["speak", "show_orb", "clip", "expression", "goto"],
+                "fields": [
+                    "text",
+                    "audio_url",
+                    "clip",
+                    "expression",
+                    "state",
+                    "keep_orb",
+                    "goto",
+                    "source",
+                    "subtitle",
+                    "user_text",
+                    "hold_ms",
+                    "speak_base_url",
+                    "host_origin",
+                ],
+            },
+            "scenarios": {
+                "standup_reminder": {
+                    "description": "定时站起来活动：外部每 2 小时触发",
+                    "example": {
+                        "text": "该站起来活动一下了。",
+                        "clip": "超大伸懒腰",
+                        "keep_orb": True,
+                        "source": "reminder",
+                    },
+                },
+                "long_task_report": {
+                    "description": "音箱下达的长任务完成后语音汇报",
+                    "example": {
+                        "text": "任务做完了：……",
+                        "state": "speaking",
+                        "keep_orb": True,
+                        "source": "task_done",
+                    },
+                },
+                "atmosphere": {
+                    "description": "主动说一句话或播放玩耍表情活跃气氛",
+                    "example_voice": {"text": "嘿嘿，来玩一会儿！", "source": "atmosphere"},
+                    "example_clip": {"clip": "玩水枪", "goto": True, "source": "atmosphere"},
+                    "example_both": {
+                        "text": "来玩水枪！",
+                        "clip": "玩水枪",
+                        "keep_orb": True,
+                        "source": "atmosphere",
+                    },
+                },
+            },
+        }
+
+    def _resolve_speaker_base_url(self, speak_base_url: str | None = None) -> str | None:
+        raw = (speak_base_url or self.config.proactive.speak_base_url_hint or "").strip()
+        if not raw or "<" in raw:
+            return None
+        try:
+            return normalize_speaker_base_url(raw)
+        except ValueError:
+            return None
+
+    def proactive_announce(
+        self,
+        *,
+        text: str = "",
+        audio_url: str | None = None,
+        clip: str | None = None,
+        expression: str | None = None,
+        state: str | None = None,
+        keep_orb: bool = True,
+        goto: bool = True,
+        source: str = "proactive",
+        subtitle: str | None = None,
+        user_text: str | None = None,
+        hold_ms: int | None = None,
+        speak_base_url: str | None = None,
+        host_origin: str | None = None,
+        agent_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Unified proactive channel: combine voice (APK :8876) + orb/pet visuals (host).
+
+        External schedulers / agents should call this (or APK /v1/speak directly for voice-only).
+        Scheduling itself stays outside this repo.
+        """
+        text_s = str(text or "").strip()
+        audio_s = str(audio_url or "").strip() or None
+        clip_s = str(clip or "").strip() or None
+        expr_s = str(expression or "").strip() or None
+        source_s = str(source or "proactive").strip() or "proactive"
+        want_speech = bool(text_s or audio_s)
+        want_visual = bool(clip_s or expr_s or state or keep_orb)
+        if not want_speech and not clip_s and not expr_s and not state:
+            raise ValueError("announce requires at least one of: text, audio_url, clip, expression, state")
+
+        results: dict[str, Any] = {
+            "ok": True,
+            "channel": "proactive",
+            "source": source_s,
+            "anim": None,
+            "expression": None,
+            "speaker": None,
+            "speaker_error": None,
+            "goto": None,
+            "orb": None,
+        }
+
+        # 1) Host visual first so /api/orb snapshot already carries pet_anim/expression
+        #    before APK assist pushes PhoneBox.
+        if clip_s:
+            results["anim"] = self.play_pet_anim(
+                clip_s,
+                hold_ms=hold_ms,
+                goto_pet=False,
+                agent_url=agent_url,
+            )
+        if expr_s:
+            results["expression"] = self.set_expression(
+                expr_s,
+                hold_ms=int(hold_ms) if isinstance(hold_ms, (int, float)) and int(hold_ms) > 0 else None,
+            )
+
+        eff_host = (host_origin or "").strip() or self.resolve_public_base_url()
+        speaker_url = self._resolve_speaker_base_url(speak_base_url)
+        orb_state = (state or ("speaking" if want_speech else "thinking")).strip().lower()
+        sub = subtitle if subtitle is not None else (text_s or None)
+        u_text = user_text if user_text is not None else source_s
+
+        # 2) Voice / show-orb via public APK contract when configured
+        if speaker_url:
+            client = SpeakerApkClient(speaker_url, timeout=70.0)
+            try:
+                if want_speech:
+                    results["speaker"] = client.speak(
+                        text_s,
+                        audio_url=audio_s,
+                        reply_text=sub,
+                        subtitle=sub,
+                        user_text=u_text,
+                        keep_orb=bool(keep_orb),
+                        state="speaking" if orb_state not in {"thinking", "speaking"} else orb_state,
+                        source=source_s,
+                        host_origin=eff_host,
+                    )
+                elif want_visual:
+                    results["speaker"] = client.show_orb(
+                        state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
+                        subtitle=sub,
+                        user_text=u_text,
+                        keep_orb=bool(keep_orb),
+                        source=source_s,
+                        host_origin=eff_host,
+                    )
+            except Exception as exc:  # noqa: BLE001 — report soft failure; still apply host visuals
+                results["speaker_error"] = str(exc)
+                self._log("WARN", f"[主动通道] 音箱 :8876 调用失败：{exc}")
+                # Host-only fallback so captions/keep_orb still update when APK is down.
+                results["host_assist"] = self.assist_apk_orb(
+                    state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
+                    subtitle=sub,
+                    user_text=u_text,
+                    turn_source=source_s,
+                    keep_orb=bool(keep_orb),
+                    goto_orb=bool(goto) and not bool(clip_s),
+                    agent_url=agent_url,
+                )
+        else:
+            results["speaker_error"] = (
+                "speak_base_url_hint 未配置或仍为占位符；仅应用宿主视觉。"
+                "请在 [proactive] speak_base_url_hint 填入 http://<音箱局域网IP>:8876"
+            )
+            results["host_assist"] = self.assist_apk_orb(
+                state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
+                subtitle=sub,
+                user_text=u_text,
+                turn_source=source_s,
+                keep_orb=bool(keep_orb),
+                goto_orb=bool(goto) and not bool(clip_s),
+                agent_url=agent_url,
+            )
+
+        # 3) Named pet clip must land on laoai-dsh-pet (APK assist defaults to orb_page_id).
+        if clip_s and goto:
+            pet_page = self.config.phonebox.dsh_pet_page_id or DEFAULT_DSH_PET_PAGE_ID
+            try:
+                results["goto"] = self.phonebox_goto(pet_page, countdown=0, agent_url=agent_url)
+            except Exception as exc:  # noqa: BLE001
+                results["goto"] = {"ok": False, "error": str(exc)}
+
+        results["orb"] = self.get_orb_snapshot()
+        if results["speaker_error"] and want_speech and not results.get("speaker"):
+            # Voice was requested but never delivered — still ok=True for visual path,
+            # but mark partial so callers can retry speak.
+            results["ok"] = True
+            results["partial"] = True
+        self._log(
+            "INFO",
+            f"[主动通道] source={source_s} speech={want_speech} clip={clip_s or '-'} expr={expr_s or '-'}",
+        )
+        return results
 
     def _pet_anim_payload_locked(self) -> dict[str, Any]:
         now_ms = int(time.time() * 1000)
