@@ -259,6 +259,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, rt.get_dsh_pet_status(request_host=req_host))
             return
 
+        if path in {"/api/dsh-pet/catalog", "/api/dsh-pet/catalog/"}:
+            self._send_json(HTTPStatus.OK, rt.get_pet_animation_catalog())
+            return
+
         if path == "/api/dsh-pet/proxy" or path.startswith("/api/dsh-pet/proxy/"):
             self._handle_dsh_pet_proxy("GET", path, parsed.query)
             return
@@ -654,6 +658,24 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     thinking_detail=body.get("thinking_detail") if isinstance(body.get("thinking_detail"), str) else None,
                     force=bool(body.get("force", True)),
                 )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in {"/api/dsh-pet/anim", "/api/dsh-pet/anim/"}:
+                clip = body.get("clip") or body.get("name") or body.get("anim") or ""
+                hold_ms = body.get("hold_ms")
+                goto_pet = bool(body.get("goto") or body.get("goto_pet") or False)
+                agent_url = body.get("agent_url")
+                try:
+                    res = rt.play_pet_anim(
+                        str(clip or ""),
+                        hold_ms=int(hold_ms) if isinstance(hold_ms, (int, float)) else None,
+                        goto_pet=goto_pet,
+                        agent_url=agent_url if isinstance(agent_url, str) else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
                 self._send_json(HTTPStatus.OK, res)
                 return
 

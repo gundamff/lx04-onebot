@@ -617,6 +617,8 @@
     var IDLE_MS = Math.max(1200, Number(qs("return_ms")) || 2500);
 
     var ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
+    var CATALOG_URL = "/static/dsh-pet-assets/animation-catalog.json";
+    var BOREDOM_MS = Math.max(8000, Number(qs("boredom_ms")) || 45000);
     var STATE_CLIPS = {
       idle: "待机呼吸休闲.webm",
       listening: "工作状态-原地踱步张望.webm",
@@ -625,6 +627,7 @@
       speaking: "工作状态-雀跃庆祝.webm",
       error: "工作状态-垂头叹气冒汗.webm"
     };
+    /* Fallback pools until catalog loads; catalog expands click/double/boredom. */
     var CLICK_CLIPS = [
       "点击回应-开心跃动.webm",
       "点击回应-挠痒咯咯笑.webm",
@@ -634,6 +637,13 @@
       "被吓一跳.webm",
       "超大伸懒腰.webm"
     ];
+    var DOUBLE_CLICK_CLIPS = [];
+    var BOREDOM_CLIPS = ["超大伸懒腰.webm"];
+    var lastPetAnimSeq = 0;
+    var boredomTimer = null;
+    var lastInteractAt = Date.now();
+    var lastDoubleClickIdx = -1;
+    var lastBoredomIdx = -1;
     var STATE_LABELS = {
       idle: "待机中",
       listening: "聆听中…",
@@ -1247,22 +1257,124 @@
       });
     });
 
+    function toClipFile(name) {
+      var n = String(name || "").replace(/^\s+|\s+$/g, "");
+      if (!n) return "";
+      return n.indexOf(".webm", n.length - 5) >= 0 ? n : (n + ".webm");
+    }
+
+    function applyCatalog(cat) {
+      if (!cat || typeof cat !== "object") return;
+      var trig = cat.triggers || {};
+      function mapPool(arr, fallback) {
+        var out = [];
+        var seen = {};
+        var src = Array.isArray(arr) ? arr : [];
+        for (var i = 0; i < src.length; i++) {
+          var f = toClipFile(src[i]);
+          if (!f || seen[f]) continue;
+          seen[f] = true;
+          out.push(f);
+        }
+        return out.length ? out : (fallback || []);
+      }
+      CLICK_CLIPS = mapPool(trig.click, CLICK_CLIPS);
+      DOUBLE_CLICK_CLIPS = mapPool(trig.double_click, DOUBLE_CLICK_CLIPS);
+      BOREDOM_CLIPS = mapPool(trig.boredom, BOREDOM_CLIPS);
+      if (window.Lx04StandalonePet) {
+        window.Lx04StandalonePet.clickClips = CLICK_CLIPS;
+        window.Lx04StandalonePet.doubleClickClips = DOUBLE_CLICK_CLIPS;
+        window.Lx04StandalonePet.boredomClips = BOREDOM_CLIPS;
+      }
+    }
+
+    function markInteracted() {
+      lastInteractAt = Date.now();
+      scheduleBoredom();
+    }
+
+    function playOneShotFromPool(pool, lastIdxRefName) {
+      if (!pool || !pool.length) return false;
+      var idx = Math.floor(Math.random() * pool.length);
+      if (pool.length > 1) {
+        var lastIdx = lastIdxRefName === "double" ? lastDoubleClickIdx
+          : (lastIdxRefName === "boredom" ? lastBoredomIdx : lastClickIdx);
+        if (idx === lastIdx) idx = (idx + 1) % pool.length;
+      }
+      if (lastIdxRefName === "double") lastDoubleClickIdx = idx;
+      else if (lastIdxRefName === "boredom") lastBoredomIdx = idx;
+      else lastClickIdx = idx;
+      var clip = pool[idx];
+      if (!clip) return false;
+      oneShotPlaying = true;
+      if (oneShotTimer) clearTimeout(oneShotTimer);
+      oneShotTimer = setTimeout(finishOneShot, 12000);
+      playClip(clip, { loop: false, force: true });
+      return true;
+    }
+
+    function playNamedOneShot(clipName) {
+      var clip = toClipFile(clipName);
+      if (!clip) return false;
+      oneShotPlaying = true;
+      if (oneShotTimer) clearTimeout(oneShotTimer);
+      oneShotTimer = setTimeout(finishOneShot, 16000);
+      playClip(clip, { loop: false, force: true });
+      return true;
+    }
+
     function handlePoke() {
       pokeCount += 1;
+      markInteracted();
       triggerSquash();
-      if (!CLICK_CLIPS.length) return;
-      var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
-      if (CLICK_CLIPS.length > 1 && idx === lastClickIdx) {
-        idx = (idx + 1) % CLICK_CLIPS.length;
+      playOneShotFromPool(CLICK_CLIPS, "click");
+    }
+
+    function handleDoublePoke() {
+      pokeCount += 1;
+      markInteracted();
+      triggerSquash();
+      if (!playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) {
+        playOneShotFromPool(CLICK_CLIPS, "click");
       }
-      lastClickIdx = idx;
-      var clip = CLICK_CLIPS[idx];
-      if (clip) {
-        oneShotPlaying = true;
-        if (oneShotTimer) clearTimeout(oneShotTimer);
-        oneShotTimer = setTimeout(finishOneShot, 8000);
-        playClip(clip, { loop: false, force: true });
+    }
+
+    function scheduleBoredom() {
+      if (boredomTimer) {
+        clearTimeout(boredomTimer);
+        boredomTimer = null;
       }
+      boredomTimer = setTimeout(function () {
+        boredomTimer = null;
+        maybePlayBoredom();
+      }, BOREDOM_MS);
+    }
+
+    function maybePlayBoredom() {
+      if (isProcessingNow()) {
+        scheduleBoredom();
+        return;
+      }
+      if (curOrbState !== "idle") {
+        scheduleBoredom();
+        return;
+      }
+      if (oneShotPlaying) {
+        scheduleBoredom();
+        return;
+      }
+      if (returnTimer) {
+        scheduleBoredom();
+        return;
+      }
+      if ((Date.now() - lastInteractAt) < (BOREDOM_MS - 500)) {
+        scheduleBoredom();
+        return;
+      }
+      if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) {
+        markInteracted();
+      }
+      scheduleBoredom();
     }
 
     if (stageEl) {
@@ -1270,6 +1382,7 @@
         Shell.bindStageInteractions(stageEl, {
           isProcessing: isProcessingNow,
           onPoke: handlePoke,
+          onDoublePoke: handleDoublePoke,
           onStop: stopTurn
         });
       } else {
@@ -1282,6 +1395,12 @@
         });
       }
     }
+
+    fetch(CATALOG_URL)
+      .then(function (r) { return r && r.ok ? r.json() : null; })
+      .then(applyCatalog)
+      .catch(function () {});
+    scheduleBoredom();
 
     function goHome() {
       clearTimeout(returnTimer);
@@ -1553,7 +1672,15 @@
       }
       if (petStatusEl) petStatusEl.textContent = badgeLbl;
 
-      if (!oneShotPlaying) {
+      var petAnim = (s.pet_anim && typeof s.pet_anim === "object") ? s.pet_anim : null;
+      var petSeq = petAnim ? (Number(petAnim.seq) || 0) : 0;
+      var petClip = petAnim ? String(petAnim.clip || "") : "";
+      if (petSeq > 0 && petSeq !== lastPetAnimSeq && petClip) {
+        lastPetAnimSeq = petSeq;
+        markInteracted();
+        triggerSquash();
+        playNamedOneShot(petClip);
+      } else if (!oneShotPlaying) {
         playClip(pickClipForState(st, tg, curExpression), { loop: true, force: !!curExpressionExplicit });
       }
       restartClipRotateTimer();
@@ -1618,11 +1745,14 @@
       applySnap: applySnap,
       pickClipForState: pickClipForState,
       handlePoke: handlePoke,
+      handleDoublePoke: handleDoublePoke,
       stopTurn: stopTurn,
       goHome: goHome,
       mdToPlain: mdToPlain,
       stateClips: STATE_CLIPS,
       clickClips: CLICK_CLIPS,
+      doubleClickClips: DOUBLE_CLICK_CLIPS,
+      boredomClips: BOREDOM_CLIPS,
       getStatus: function () {
         return {
           pluginId: "dsh-pet",
@@ -1635,6 +1765,7 @@
           hasCustomBg: hasCustomBg,
           pokeCount: pokeCount,
           stopCount: stopCount,
+          lastPetAnimSeq: lastPetAnimSeq,
           questionCollapsed: cqEl ? (cqEl.hasAttribute("hidden") || cqEl.classList.contains("is-collapsed")) : true,
           scrollable: caboxEl ? caboxEl.classList.contains("is-scrollable") : false,
           scrollTop: caboxEl ? caboxEl.scrollTop : 0

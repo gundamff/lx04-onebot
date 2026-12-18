@@ -387,7 +387,11 @@
   /* Unified single-tap / double-tap interaction binding shared by aora-bot and dsh-pet.
    * - Single tap: invokes onPoke() (light visual interaction; NEVER leaves the desktop page).
    * - Double tap while processing: invokes onStop("double_tap") to interrupt current turn.
-   * - Double tap while idle: gracefully invokes onPoke().
+   * - Double tap while idle:
+   *     * if handlers.onDoublePoke is set -> onDoublePoke() (distinct from single poke)
+   *     * else -> onPoke() (legacy aora-bot behavior)
+   * - When onDoublePoke is provided, single taps are deferred by DOUBLE_TAP_MS so idle
+   *   double-taps are not misclassified as two single pokes.
    */
   function bindStageInteractions(targetEl, handlers) {
     if (!targetEl || typeof targetEl.addEventListener !== "function") return null;
@@ -395,10 +399,19 @@
     var lastTapAt = 0;
     var singleTapTimer = null;
     var DOUBLE_TAP_MS = Number(handlers.doubleTapMs) || 320;
+    var distinguishDoublePoke = typeof handlers.onDoublePoke === "function";
 
     function firePoke() {
       if (typeof handlers.onPoke === "function") {
         handlers.onPoke();
+      }
+    }
+
+    function fireDoublePoke() {
+      if (typeof handlers.onDoublePoke === "function") {
+        handlers.onDoublePoke();
+      } else {
+        firePoke();
       }
     }
 
@@ -420,12 +433,12 @@
         if (processing) {
           fireStop("double_tap");
         } else {
-          firePoke();
+          fireDoublePoke();
         }
         return;
       }
       lastTapAt = now;
-      if (processing) {
+      if (processing || distinguishDoublePoke) {
         if (singleTapTimer) clearTimeout(singleTapTimer);
         singleTapTimer = setTimeout(function () {
           singleTapTimer = null;

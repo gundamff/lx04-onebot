@@ -599,12 +599,22 @@ function makeSandbox() {
     els.pbWaveMirror.children.push(makeEl('pr' + i));
     els.cwave.children.push(makeEl('cw' + i));
   }
+  const timers = [];
+  let timerSeq = 0;
   const sandbox = {
     console,
     Date: { now: () => now },
     Math, Number, String, Boolean, Array, Object, RegExp, JSON, Promise, encodeURIComponent, decodeURIComponent,
-    setTimeout: () => 1,
-    clearTimeout: () => {},
+    setTimeout: (fn, ms) => {
+      timerSeq += 1;
+      timers.push({ id: timerSeq, fn, at: now + (Number(ms) || 0), cleared: false });
+      return timerSeq;
+    },
+    clearTimeout: (id) => {
+      for (let i = 0; i < timers.length; i++) {
+        if (timers[i].id === id) timers[i].cleared = true;
+      }
+    },
     setInterval: () => 1,
     requestAnimationFrame: () => 1,
     fetch: (url, opts) => {
@@ -626,7 +636,11 @@ function makeSandbox() {
       phonebox: { goto: (p) => gotoCalls.push(p), on: () => {} },
       customElements: { define: () => {}, get: () => undefined, whenDefined: () => Promise.resolve() }
     },
-    advanceNow(ms) { now += ms; }
+    advanceNow(ms) {
+      now += ms;
+      const due = timers.filter((t) => !t.cleared && t.at <= now);
+      due.forEach((t) => { t.cleared = true; try { t.fn(); } catch (e) { throw e; } });
+    }
   };
   sandbox.globalThis = sandbox;
   sandbox.window.window = sandbox.window;
@@ -694,12 +708,24 @@ petApi.applySnap({
   phonebox: { desktop_bg_type: 'solid', desktop_bg_color: '#141022' }
 });
 if (petCtx.els.petPage.style.background !== '#141022') throw new Error('dsh-pet background not applied');
+// Single tap is deferred so idle double-tap can be distinguished from two clicks.
 petCtx.els.petStage.dispatch('click');
-if (petApi.getStatus().pokeCount !== 1) throw new Error('single tap should poke dsh-pet');
+if (petApi.getStatus().pokeCount !== 0) throw new Error('dsh-pet single tap must wait for double-tap window');
+petCtx.sandbox.advanceNow(330);
+if (petApi.getStatus().pokeCount !== 1) throw new Error('single tap should poke dsh-pet after debounce');
 if (petCtx.gotoCalls.length !== 0) throw new Error('single tap on dsh-pet must not call goHome');
 
+// Idle double-tap uses onDoublePoke (distinct from single poke), never stop.
+petCtx.els.petStage.dispatch('click');
+petCtx.sandbox.advanceNow(100);
+petCtx.els.petStage.dispatch('click');
+if (petApi.getStatus().pokeCount !== 2) throw new Error('idle double-tap should invoke double poke once');
+if (petCtx.fetches.some((f) => f.url.includes('/api/orb/stop'))) {
+  throw new Error('idle double-tap must NOT POST /api/orb/stop');
+}
+
 // During speaking: stop button visible & click calls POST /api/orb/stop
-petApi.applySnap({ orb_state: 'speaking', tts_active: true, state_seq: 2 });
+petApi.applySnap({ orb_state: 'speaking', tts_active: true, state_seq: 3 });
 if (!petCtx.els.cstop.classList.contains('is-visible')) throw new Error('dsh-pet stop btn must be visible while speaking');
 petCtx.els.cstop.dispatch('click');
 if (!petCtx.fetches.some((f) => f.url.includes('/api/orb/stop'))) throw new Error('dsh-pet stop btn must POST /api/orb/stop');

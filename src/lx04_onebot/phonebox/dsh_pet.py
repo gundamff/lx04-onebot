@@ -1,7 +1,7 @@
 """Self-hosted desktop-pet PhoneBox page/widget builders and optional legacy DSH bridge helpers.
 
-Upstream character asset source (small 12-clip subset only; NO dsh-pet code/runtime copied):
-- Repository : https://github.com/PC2005-cloud/dsh-pet (v0.4.0)
+Upstream character asset source (default-role full `.webm` pack; NO dsh-pet code/runtime copied):
+- Repository : https://github.com/PC2005-cloud/dsh-pet (assets pinned to npm dsh-pet@0.4.14 / catalog)
 - Upstream code license : MIT (not copied into lx04-onebot)
 - Default character assets license : CC BY-NC-SA 4.0 (大肥鱼社区二创; attribution, non-commercial, share-alike)
 
@@ -9,8 +9,9 @@ Design invariants:
 - Default path is 100% self-hosted on lx04-onebot (:8875) using local static `.webm` clips
   under `/static/dsh-pet-assets/webm/` and existing `/api/orb` polling.
 - Requires NO DSH backend, NO dsh-pet process, and NO `:3080` reverse proxy at runtime.
-- v1 interaction scope: local tap/click -> random poke clip + Q-elastic squash only (NO drag).
-- Never exposes chat, whisper, todo, balance, notifications, or dsh-pet TTS.
+- Interaction scope: single-tap / double-tap / boredom autoplay / active `POST /api/dsh-pet/anim`
+  (NO drag physics / path-following locomotion).
+- Never exposes chat, whisper, todo, balance, notifications, or dsh-pet TTS as upstream features.
 - Optional legacy DSH/dsh-pet upstream bridge helpers remain isolated and disabled by default.
 """
 
@@ -22,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from lx04_onebot.phonebox.client import (
@@ -34,8 +37,9 @@ from lx04_onebot.phonebox.client import (
 from lx04_onebot.text import markdown_to_speaker_plain
 
 DSH_PET_REPO_URL = "https://github.com/PC2005-cloud/dsh-pet"
-DSH_PET_ASSETS_VERSION = "0.4.0"
+DSH_PET_ASSETS_VERSION = "0.4.14"
 DSH_PET_ASSETS_STATIC_PREFIX = "/static/dsh-pet-assets/webm"
+DSH_PET_ASSETS_ROOT_PREFIX = "/static/dsh-pet-assets"
 DSH_PET_API_PREFIX = "/dsh-pet-7340"
 
 DEFAULT_DSH_PET_PAGE_ID = "laoai-dsh-pet"
@@ -44,7 +48,11 @@ DEFAULT_DSH_PET_PAGE_ICON = "🐾"
 DEFAULT_DSH_PET_UPSTREAM_URL = "http://127.0.0.1:3080"
 DEFAULT_DSH_PET_ID = "main"
 
-# Locked v0.4.0 12-clip subset served directly from /static/dsh-pet-assets/webm/ (CC BY-NC-SA 4.0).
+_ASSETS_DIR = Path(__file__).resolve().parents[1] / "web" / "static" / "dsh-pet-assets"
+_CATALOG_PATH = _ASSETS_DIR / "animation-catalog.json"
+_WEBM_DIR = _ASSETS_DIR / "webm"
+
+# Dialogue-state loops stay on the original work-status mapping (never replaced by play/eat pools).
 SELF_HOSTED_STATE_CLIPS: dict[str, str] = {
     "idle": "待机呼吸休闲.webm",
     "listening": "工作状态-原地踱步张望.webm",
@@ -54,7 +62,76 @@ SELF_HOSTED_STATE_CLIPS: dict[str, str] = {
     "error": "工作状态-垂头叹气冒汗.webm",
 }
 
-SELF_HOSTED_CLICK_CLIPS: tuple[str, ...] = (
+
+def _clip_filename(name: str) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    return raw if raw.endswith(".webm") else f"{raw}.webm"
+
+
+@lru_cache(maxsize=1)
+def load_animation_catalog() -> dict[str, Any]:
+    """Load the checked-in upstream animation catalog + trigger matrix."""
+    if not _CATALOG_PATH.is_file():
+        return {
+            "source": f"dsh-pet@{DSH_PET_ASSETS_VERSION}",
+            "upstream_repo": DSH_PET_REPO_URL,
+            "license": "CC BY-NC-SA 4.0",
+            "categories": [],
+            "pools": {},
+            "triggers": {
+                "click": [],
+                "double_click": [],
+                "boredom": [],
+                "active": "all",
+            },
+            "trigger_matrix": {},
+            "notes": [],
+        }
+    return json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
+
+
+def list_self_hosted_asset_files() -> tuple[str, ...]:
+    """All local `.webm` filenames under dsh-pet-assets/webm (sorted)."""
+    if not _WEBM_DIR.is_dir():
+        return ()
+    return tuple(sorted(p.name for p in _WEBM_DIR.glob("*.webm")))
+
+
+def _trigger_clip_tuple(trigger_key: str) -> tuple[str, ...]:
+    cat = load_animation_catalog()
+    names = cat.get("triggers", {}).get(trigger_key) or []
+    if not isinstance(names, list):
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    available = set(list_self_hosted_asset_files())
+    for name in names:
+        filename = _clip_filename(str(name))
+        if not filename or filename in seen:
+            continue
+        if available and filename not in available:
+            continue
+        seen.add(filename)
+        out.append(filename)
+    return tuple(out)
+
+
+def normalize_pet_clip_name(name: str) -> str | None:
+    """Accept stem or `.webm` filename; return filename if present locally."""
+    filename = _clip_filename(name)
+    if not filename:
+        return None
+    if ".." in filename or "/" in filename or "\\" in filename:
+        return None
+    available = set(list_self_hosted_asset_files())
+    if filename not in available:
+        return None
+    return filename
+
+
+_FALLBACK_CLICK_CLIPS: tuple[str, ...] = (
     "点击回应-开心跃动.webm",
     "点击回应-挠痒咯咯笑.webm",
     "点击回应-害羞惊讶.webm",
@@ -63,6 +140,31 @@ SELF_HOSTED_CLICK_CLIPS: tuple[str, ...] = (
     "被吓一跳.webm",
     "超大伸懒腰.webm",
 )
+
+
+def self_hosted_click_clips() -> tuple[str, ...]:
+    return _trigger_clip_tuple("click") or _FALLBACK_CLICK_CLIPS
+
+
+def self_hosted_double_click_clips() -> tuple[str, ...]:
+    return _trigger_clip_tuple("double_click")
+
+
+def self_hosted_boredom_clips() -> tuple[str, ...]:
+    return _trigger_clip_tuple("boredom")
+
+
+def __getattr__(name: str) -> Any:
+    """Live asset tuples — never freeze a partial pack from an early import."""
+    if name == "SELF_HOSTED_ASSET_FILES":
+        return list_self_hosted_asset_files()
+    if name == "SELF_HOSTED_CLICK_CLIPS":
+        return self_hosted_click_clips()
+    if name == "SELF_HOSTED_DOUBLE_CLICK_CLIPS":
+        return self_hosted_double_click_clips()
+    if name == "SELF_HOSTED_BOREDOM_CLIPS":
+        return self_hosted_boredom_clips()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Rich expression -> locked clip (mirrors EXPRESSION_CLIPS in build_custom_html_dsh_pet_widget_snippet).
 DSH_PET_EXPRESSION_CLIPS: dict[str, str] = {
@@ -124,16 +226,6 @@ def distinct_self_hosted_clips_for_group(group_id: str) -> tuple[str, ...]:
             seen.add(clip)
             out.append(clip)
     return tuple(out)
-
-
-SELF_HOSTED_ASSET_FILES: tuple[str, ...] = (
-    "待机呼吸休闲.webm",
-    "工作状态-原地踱步张望.webm",
-    "工作状态-思考冒泡.webm",
-    "工作状态-雀跃庆祝.webm",
-    "工作状态-垂头叹气冒汗.webm",
-    *SELF_HOSTED_CLICK_CLIPS,
-)
 
 
 def select_self_hosted_clip(orb_state: str, *, thinking_stage: str = "") -> str:
@@ -786,22 +878,25 @@ def build_custom_html_dsh_pet_widget_snippet(
 ) -> str:
     """Build a self-hosted resizable PhoneBox Custom HTML desktop-pet widget served from :8875.
 
-    - Serves the locked 12-clip `.webm` subset directly from `{base}/static/dsh-pet-assets/webm/`.
+    - Serves the default-role `.webm` pack from `{base}/static/dsh-pet-assets/webm/`.
     - Strictly muted (`<video muted playsinline autoplay>`) so speaker TTS remains single-source.
     - Polls `{base}/api/orb` (and accepts PhoneBox push updates) to map idle/listening/thinking/
       synthesizing/speaking/error states to clips.
-    - v1 local interaction: click/tap plays a random poke clip once + Q-elastic squash animation,
-      then returns to the current orb state clip. NO drag.
+    - Local interaction: single-tap / double-tap / boredom autoplay + active `pet_anim` push.
+      NO drag physics.
     - Requires NO DSH process and NO `:3080` upstream proxy.
     - Falls back cleanly to a CSS orb placeholder if `<video>` playback fails on a target WebView.
     """
-    _ = pet_id  # Reserved for API compatibility; self-hosted v1 uses the locked local asset subset.
+    _ = pet_id  # Reserved for API compatibility; self-hosted path uses local static assets.
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
     home_js = json.dumps((home_page or "home").strip() or "home")
     assets_prefix_js = json.dumps(DSH_PET_ASSETS_STATIC_PREFIX)
+    catalog_url_js = json.dumps(f"{DSH_PET_ASSETS_ROOT_PREFIX}/animation-catalog.json")
     state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
-    click_clips_js = json.dumps(list(SELF_HOSTED_CLICK_CLIPS), ensure_ascii=False)
+    click_clips_js = json.dumps(list(self_hosted_click_clips()), ensure_ascii=False)
+    double_clips_js = json.dumps(list(self_hosted_double_click_clips()), ensure_ascii=False)
+    boredom_clips_js = json.dumps(list(self_hosted_boredom_clips()), ensure_ascii=False)
     bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
     from lx04_onebot.web.expressions import EXPRESSION_GROUPS
 
@@ -880,8 +975,12 @@ def build_custom_html_dsh_pet_widget_snippet(
   var BASE = {base_js};
   var HOME = {home_js};
   var ASSETS_PREFIX = {assets_prefix_js};
+  var CATALOG_URL = BASE + {catalog_url_js};
+  var BOREDOM_MS = 45000;
   var STATE_CLIPS = {state_clips_js};
   var CLICK_CLIPS = {click_clips_js};
+  var DOUBLE_CLICK_CLIPS = {double_clips_js};
+  var BOREDOM_CLIPS = {boredom_clips_js};
   var EXPRESSION_GROUP_MEMBERS = {expression_groups_js};
   var STATE_LABELS = {{ idle: "待机中", listening: "聆听中…", thinking: "思考中…", speaking: "播报中", error: "出错了" }};
   var bgCfg = {bg_init_js};
@@ -912,6 +1011,11 @@ def build_custom_html_dsh_pet_widget_snippet(
   var oneShotPlaying = false;
   var oneShotTimer = null;
   var lastClickIdx = -1;
+  var lastDoubleClickIdx = -1;
+  var lastBoredomIdx = -1;
+  var lastPetAnimSeq = 0;
+  var boredomTimer = null;
+  var lastInteractAt = Date.now();
   var lastSeq = 0;
 
   function getActiveVideo() {{
@@ -1337,27 +1441,85 @@ def build_custom_html_dsh_pet_widget_snippet(
       if (st === "thinking" && tg === "synthesizing") lbl = "合成语音…";
       statusText.textContent = lbl;
     }}
-    if (!oneShotPlaying) {{
+    var petAnim = (s.pet_anim && typeof s.pet_anim === "object") ? s.pet_anim : null;
+    var petSeq = petAnim ? (Number(petAnim.seq) || 0) : 0;
+    var petClip = petAnim ? String(petAnim.clip || "") : "";
+    if (petSeq > 0 && petSeq !== lastPetAnimSeq && petClip) {{
+      lastPetAnimSeq = petSeq;
+      markInteracted();
+      triggerSquash();
+      playNamedOneShot(petClip);
+    }} else if (!oneShotPlaying) {{
       playClip(pickClipForState(st, tg, curExpression), {{ loop: true, force: !!curExpressionExplicit }});
     }}
     restartClipRotateTimer();
   }}
 
+  function toClipFile(name) {{
+    var n = String(name || "").replace(/^\\s+|\\s+$/g, "");
+    if (!n) return "";
+    return n.indexOf(".webm", n.length - 5) >= 0 ? n : (n + ".webm");
+  }}
+
+  function markInteracted() {{
+    lastInteractAt = Date.now();
+    scheduleBoredom();
+  }}
+
+  function playOneShotFromPool(pool, kind) {{
+    if (!pool || !pool.length) return false;
+    var idx = Math.floor(Math.random() * pool.length);
+    var lastIdx = kind === "double" ? lastDoubleClickIdx : (kind === "boredom" ? lastBoredomIdx : lastClickIdx);
+    if (pool.length > 1 && idx === lastIdx) idx = (idx + 1) % pool.length;
+    if (kind === "double") lastDoubleClickIdx = idx;
+    else if (kind === "boredom") lastBoredomIdx = idx;
+    else lastClickIdx = idx;
+    var clip = pool[idx];
+    if (!clip) return false;
+    oneShotPlaying = true;
+    if (oneShotTimer) clearTimeout(oneShotTimer);
+    oneShotTimer = setTimeout(finishOneShot, 12000);
+    playClip(clip, {{ loop: false, force: true }});
+    return true;
+  }}
+
+  function playNamedOneShot(clipName) {{
+    var clip = toClipFile(clipName);
+    if (!clip) return false;
+    oneShotPlaying = true;
+    if (oneShotTimer) clearTimeout(oneShotTimer);
+    oneShotTimer = setTimeout(finishOneShot, 16000);
+    playClip(clip, {{ loop: false, force: true }});
+    return true;
+  }}
+
   function handlePoke() {{
+    markInteracted();
     triggerSquash();
-    if (!CLICK_CLIPS.length) return;
-    var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
-    if (CLICK_CLIPS.length > 1 && idx === lastClickIdx) {{
-      idx = (idx + 1) % CLICK_CLIPS.length;
-    }}
-    lastClickIdx = idx;
-    var clip = CLICK_CLIPS[idx];
-    if (clip) {{
-      oneShotPlaying = true;
-      if (oneShotTimer) clearTimeout(oneShotTimer);
-      oneShotTimer = setTimeout(finishOneShot, 8000);
-      playClip(clip, {{ loop: false, force: true }});
-    }}
+    playOneShotFromPool(CLICK_CLIPS, "click");
+  }}
+
+  function handleDoublePoke() {{
+    markInteracted();
+    triggerSquash();
+    if (!playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) playOneShotFromPool(CLICK_CLIPS, "click");
+  }}
+
+  function scheduleBoredom() {{
+    if (boredomTimer) clearTimeout(boredomTimer);
+    boredomTimer = setTimeout(function () {{
+      boredomTimer = null;
+      if (isProcessing() || curOrbState !== "idle" || oneShotPlaying) {{
+        scheduleBoredom();
+        return;
+      }}
+      if ((Date.now() - lastInteractAt) < (BOREDOM_MS - 500)) {{
+        scheduleBoredom();
+        return;
+      }}
+      if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) markInteracted();
+      scheduleBoredom();
+    }}, BOREDOM_MS);
   }}
 
   if (stage) {{
@@ -1368,16 +1530,12 @@ def build_custom_html_dsh_pet_widget_snippet(
         _lastTapAt = 0;
         clearTimeout(_tapTimer);
         if (isProcessing()) stopTurn("double_tap");
-        else handlePoke();
+        else handleDoublePoke();
         return;
       }}
       _lastTapAt = now;
-      if (isProcessing()) {{
-        clearTimeout(_tapTimer);
-        _tapTimer = setTimeout(function () {{ _lastTapAt = 0; handlePoke(); }}, 320);
-      }} else {{
-        handlePoke();
-      }}
+      clearTimeout(_tapTimer);
+      _tapTimer = setTimeout(function () {{ _lastTapAt = 0; handlePoke(); }}, 320);
     }});
     stage.addEventListener("keydown", function (ev) {{
       if (ev.key === "Enter" || ev.key === " ") {{
@@ -1401,9 +1559,12 @@ def build_custom_html_dsh_pet_widget_snippet(
     applyOrbSnap: applyOrbSnap,
     pickClipForState: pickClipForState,
     handlePoke: handlePoke,
+    handleDoublePoke: handleDoublePoke,
     stopTurn: stopTurn,
     stateClips: STATE_CLIPS,
-    clickClips: CLICK_CLIPS
+    clickClips: CLICK_CLIPS,
+    doubleClickClips: DOUBLE_CLICK_CLIPS,
+    boredomClips: BOREDOM_CLIPS
   }};
 
   applyBackground(bgCfg);
@@ -1412,8 +1573,26 @@ def build_custom_html_dsh_pet_widget_snippet(
     window.phonebox.on("push", function (p) {{ if (p && p.laoai) applyOrbSnap(p.laoai); }});
   }}
 
+  fetch(CATALOG_URL).then(function (r) {{ return r && r.ok ? r.json() : null; }}).then(function (cat) {{
+    if (!cat || !cat.triggers) return;
+    function mapPool(arr, fallback) {{
+      var out = [], seen = {{}}, src = Array.isArray(arr) ? arr : [];
+      for (var i = 0; i < src.length; i++) {{
+        var f = toClipFile(src[i]);
+        if (!f || seen[f]) continue;
+        seen[f] = true;
+        out.push(f);
+      }}
+      return out.length ? out : (fallback || []);
+    }}
+    CLICK_CLIPS = mapPool(cat.triggers.click, CLICK_CLIPS);
+    DOUBLE_CLICK_CLIPS = mapPool(cat.triggers.double_click, DOUBLE_CLICK_CLIPS);
+    BOREDOM_CLIPS = mapPool(cat.triggers.boredom, BOREDOM_CLIPS);
+  }}).catch(function () {{}});
+
   playClip(pickClipForState(curOrbState, curThinkStage, curExpression), {{ loop: true, force: true }});
   restartClipRotateTimer();
+  scheduleBoredom();
   pollOrb();
   setInterval(pollOrb, 450);
 }})();

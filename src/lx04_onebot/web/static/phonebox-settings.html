@@ -898,7 +898,7 @@
                     <button type="button" class="mini-chip" id="pbDshPetPokeBtn">戳一下</button>
                   </div>
                   <details class="expr-rich" id="pbDshRichExpr">
-                    <summary>丰富表情动画（按桌宠 12 段素材就近降级）</summary>
+                    <summary>丰富表情动画（按桌宠素材就近映射；也可 POST /api/dsh-pet/anim 指定片段）</summary>
                     <div class="expr-groups" id="pbDshExprGroups" data-expr-target="dsh"></div>
                     <div class="expr-push-row">
                       <button type="button" class="mini-chip" id="pbDshExprPushBtn" title="把当前选中的表情通过 POST /api/orb/expression 推到音箱桌面">推送到音箱</button>
@@ -2352,7 +2352,7 @@
           badge.textContent = "桌宠素材就绪（" + assets.assets_count + "/" + assets.expected_count + " · " + mb + " MB）";
         } else {
           badge.className = "pill warn";
-          badge.textContent = "桌宠素材不完整（" + (assets.assets_count || 0) + "/" + (assets.expected_count || 12) + "）";
+          badge.textContent = "桌宠素材不完整（" + (assets.assets_count || 0) + "/" + (assets.expected_count || 115) + "）";
         }
       }).catch(function () {
         if (badge) {

@@ -72,7 +72,6 @@ from lx04_onebot.phonebox import (
     DshPetClient,
     DshPetProxyResult,
     PhoneBoxClient,
-    SELF_HOSTED_ASSET_FILES,
     build_custom_html_caption_widget_snippet,
     build_custom_html_dsh_pet_widget_snippet,
     build_custom_html_orb_snippet,
@@ -80,7 +79,10 @@ from lx04_onebot.phonebox import (
     build_exportable_pages_bundle,
     build_orb_page_config,
     build_orb_push_payload,
+    list_self_hosted_asset_files,
+    load_animation_catalog,
     map_orb_state_to_dsh_pet,
+    normalize_pet_clip_name,
     proxy_dsh_pet_request,
 )
 from lx04_onebot.pipeline import TurnBasedPipeline
@@ -388,6 +390,10 @@ class PreviewRuntime:
         # Rich visual expression override (aora-bot animation id); expires at _expression_until_ms.
         self._expression: str = ""
         self._expression_until_ms: int = 0
+        # Active desktop-pet one-shot clip push (self-hosted dsh-pet page polls this).
+        self._pet_anim_clip: str = ""
+        self._pet_anim_seq: int = 0
+        self._pet_anim_until_ms: int = 0
         # Auto-rotate within EXPRESSION_GROUPS when no explicit override is set.
         self._expr_rotate_ctx: str = ""
         self._expr_rotate_last: str = ""
@@ -1615,6 +1621,76 @@ class PreviewRuntime:
             self._state_seq += 1
         return self.get_orb_snapshot()
 
+    def play_pet_anim(
+        self,
+        clip: str,
+        *,
+        hold_ms: int | None = None,
+        goto_pet: bool = False,
+        agent_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Queue a specific self-hosted dsh-pet `.webm` one-shot for the desktop pet page.
+
+        The pet page polls `/api/orb` and plays when ``pet_anim.seq`` advances. This is the
+        host-side active push path; APK ``:8876 /v1/show-orb`` still only carries session
+        ``state`` and cannot name a clip.
+        """
+        filename = normalize_pet_clip_name(clip)
+        if not filename:
+            raise ValueError(f"unknown pet clip: {clip}")
+        now_ms = int(time.time() * 1000)
+        hold = int(hold_ms) if isinstance(hold_ms, (int, float)) and int(hold_ms) > 0 else 12000
+        with self._lock:
+            self._pet_anim_clip = filename
+            self._pet_anim_seq += 1
+            self._pet_anim_until_ms = now_ms + max(1500, hold)
+            self._keep_orb = True
+            self._state_seq += 1
+            pet_page = self.config.phonebox.dsh_pet_page_id or DEFAULT_DSH_PET_PAGE_ID
+        snap = self.get_orb_snapshot()
+        goto_result: dict[str, Any] | None = None
+        if goto_pet:
+            try:
+                goto_result = self.phonebox_goto(
+                    pet_page,
+                    countdown=0,
+                    agent_url=agent_url,
+                )
+            except Exception as exc:  # noqa: BLE001 — surface goto failure without dropping anim
+                goto_result = {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "clip": filename,
+            "pet_anim": snap.get("pet_anim"),
+            "orb": snap,
+            "goto": goto_result,
+        }
+
+    def get_pet_animation_catalog(self) -> dict[str, Any]:
+        """Return the checked-in animation catalog used by the self-hosted pet page."""
+        cat = load_animation_catalog()
+        return {
+            "ok": True,
+            "version": DSH_PET_ASSETS_VERSION,
+            "assets_prefix": DSH_PET_ASSETS_STATIC_PREFIX,
+            "catalog": cat,
+            "assets": self._inspect_self_hosted_pet_assets(),
+        }
+
+    def _pet_anim_payload_locked(self) -> dict[str, Any]:
+        now_ms = int(time.time() * 1000)
+        clip = self._pet_anim_clip
+        until = int(self._pet_anim_until_ms or 0)
+        if clip and until and now_ms >= until:
+            clip = ""
+            self._pet_anim_clip = ""
+            self._pet_anim_until_ms = 0
+        return {
+            "clip": clip,
+            "seq": int(self._pet_anim_seq or 0),
+            "until_ms": until if clip else 0,
+        }
+
     def get_orb_snapshot(self) -> dict[str, Any]:
         with self._lock:
             audio_spectrum_url = (
@@ -1622,6 +1698,7 @@ class PreviewRuntime:
                 if (self._last_audio_url and self._last_audio_url.startswith("/api/audio/"))
                 else None
             )
+            pet_anim = self._pet_anim_payload_locked()
             return {
                 "orb_state": self._orb_state.value,
                 "subtitle": self._subtitle,
@@ -1642,6 +1719,7 @@ class PreviewRuntime:
                 "thinking_started_at_ms": self._thinking_started_at_ms,
                 "expression": self._effective_expression_locked(),
                 "expression_explicit": self._explicit_expression_locked(),
+                "pet_anim": pet_anim,
                 "turn_complete": self._turn_complete,
                 "turn_complete_reason": self._turn_complete_reason,
                 "turn_cancel_seq": self._turn_cancel_seq,
@@ -2463,10 +2541,11 @@ class PreviewRuntime:
 
     def _inspect_self_hosted_pet_assets(self) -> dict[str, Any]:
         assets_dir = Path(__file__).resolve().parent / "static" / "dsh-pet-assets" / "webm"
+        expected = list_self_hosted_asset_files()
         present: list[str] = []
         missing: list[str] = []
         total_bytes = 0
-        for name in SELF_HOSTED_ASSET_FILES:
+        for name in expected:
             fp = assets_dir / name
             if fp.is_file():
                 present.append(name)
@@ -2477,7 +2556,7 @@ class PreviewRuntime:
             "version": DSH_PET_ASSETS_VERSION,
             "assets_ready": len(missing) == 0,
             "assets_count": len(present),
-            "expected_count": len(SELF_HOSTED_ASSET_FILES),
+            "expected_count": len(expected),
             "assets_total_bytes": total_bytes,
             "assets_missing": missing,
         }

@@ -61,7 +61,7 @@
 - **官方 PhoneBox 作为待机桌面**：使用官方 [PhoneBox](https://github.com/ersinkoc/phonebox)（常见包名 `net.oxog.phonebox.deskpanel`；需 LX04 升级 System WebView 至 Chromium 83+，详见 `lx04-flash`）承载日常待机与卡片展示，通过其公开接口注册与切换桌面页。
 - **两种可选音箱桌面形象（在向导第 5 步「音箱桌面配置」选择）**：
   - **默认表情球（`laoai-orb`）**：优先加载宿主机 `:8875` 上的 Aora Bot 角色引擎，支持自定义角色、画风、变体、配色与脸型，配合底部自动滚动字幕与真实 5 段 PCM 音频频谱；旧 WebView 环境下自动降级为内置 CSS 表情球。
-  - **自托管桌宠（`laoai-dsh-pet`）**：由宿主机 `:8875` 直接托管，内置 12 段精简 `.webm` 动画子集（素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) v0.4.0，遵循 CC BY-NC-SA 4.0），随待机/聆听/思考/播报自动切换动作，点按可触发互动与 Q 弹反馈，无需额外运行其他进程。详见 [`docs/phonebox-companion.md`](docs/phonebox-companion.md)。
+  - **自托管桌宠（`laoai-dsh-pet`）**：由宿主机 `:8875` 直接托管，内置默认角色全量 `.webm`（素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，CC BY-NC-SA 4.0），随待机/聆听/思考/播报切换，并支持单击/双击/无聊/主动指定片段；无需额外运行其他进程。详见 [`docs/phonebox-companion.md`](docs/phonebox-companion.md)。
 - **音箱端后台服务与降级壳**：[`device/android-webview-kiosk/`](device/android-webview-kiosk/README.md)（包名 `io.github.gundamff.lx04onebot`）负责设备侧 `STREAM_ALARM` TTS 播报、静音门控与 `:8876` 主动播报接口；内置 WebView 界面仅在未装 PhoneBox 或旧 WebView 时作过渡兜底。
 - **配置统一在电脑端完成**：音箱 4 寸屏不承担正式配置录入，在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings` 按向导配置即可（配置仅保存到本机忽略文件 `config/config.local.toml`）。
 - **端口分工**：
@@ -177,7 +177,7 @@ Linux 与 macOS 仍用同一条命令；`--no-tray` 在非 Windows 上会被忽�
 | :--- | :--- | :--- |
 | [ersinkoc/phonebox](https://github.com/ersinkoc/phonebox) | MIT | 作为日常待机桌面与卡片承载方，通过其公开接口注册与切换桌面页。 |
 | [sam70361/aora-bot](https://github.com/sam70361/aora-bot) | MIT（受商标条款约束） | 表情球角色引擎（`@aora-bot/element@0.3.0`，保留 `third_party/aora-bot/` 许可与商标声明，标注 **Powered by Aora Bot**）。 |
-| [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 代码 MIT；默认素材 CC BY-NC-SA 4.0（大肥鱼社区二创） | 可选自托管桌宠页（`laoai-dsh-pet`）仅收录 v0.4.0 默认角色的 12 段 `.webm` 片段子集（见 `src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md`）。 |
+| [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 代码 MIT；默认素材 CC BY-NC-SA 4.0（大肥鱼社区二创） | 可选自托管桌宠页（`laoai-dsh-pet`）收录默认角色全量 `.webm`（catalog 钉 0.4.14；见 `src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md`）。 |
 | [Goldloli/xiaoai-deepseek-lx04](https://github.com/Goldloli/xiaoai-deepseek-lx04) | Apache 2.0 | 早期参考其保留原厂唤醒 + 旁路读取官方 ASR + 临时静音抑制原厂抢答的思路。 |
 | [syu-lk4b/xiaoai-lx04-agent-screen](https://github.com/syu-lk4b/xiaoai-lx04-agent-screen) | MIT | 早期参考 4 寸屏轮播与状态页交互思路。 |
 | [EtherealX2/DroidDeck-LX04](https://github.com/EtherealX2/DroidDeck-LX04) | MIT | 参考 LX04 伴随能力与插件化扩展思路。 |
@@ -219,6 +219,6 @@ lx04-onebot/
 ## 7. 开源致谢与许可证
 
 - **Powered by Aora Bot**：表情角色引擎使用 [sam70361/aora-bot](https://github.com/sam70361/aora-bot) 当前 **MIT** 主线（`@aora-bot/element@0.3.0`）；上游 `LICENSE` 与 `TRADEMARKS.md` 保留在 [`third_party/aora-bot/`](third_party/aora-bot/)。
-- **可选自托管桌宠素材（dsh-pet v0.4.0 子集）**：感谢 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（默认角色动画素材为大肥鱼社区二创，遵循 **CC BY-NC-SA 4.0**，非商用、公开使用与二创须署名并按相同方式共享）；本仓库仅收录 12 段精简 `.webm` 片段子集并附带 [`LICENSE-ASSETS.md`](src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md)。
+- **可选自托管桌宠素材（dsh-pet 默认角色全量 `.webm`）**：感谢 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（默认角色动画素材为大肥鱼社区二创，遵循 **CC BY-NC-SA 4.0**，非商用、公开使用与二创须署名并按相同方式共享）；本仓库收录默认角色全量 `.webm` 并附带 [`LICENSE-ASSETS.md`](src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md) / [`TRIGGER-MATRIX.md`](src/lx04_onebot/web/static/dsh-pet-assets/TRIGGER-MATRIX.md)。
 - **前端组件**：使用 **Swiper** (`swiper@14.5.0`, MIT)、**Chart.js** (`chart.js@4.6.2`, MIT) 与 **Lucide** (`lucide@1.87.0`, ISC)，上游许可文件保留在 [`third_party/`](third_party/README.md)。
 - **本项目许可证：许可待定（License TBD）**。当前阶段暂不添加仓库根目录 `LICENSE` 或 `NOTICE` 文件。

@@ -456,7 +456,7 @@ class PhoneBoxConfig:
     idle_return_seconds: int = 300
     public_base_url: str = ""
     # Optional self-hosted desktop-pet PhoneBox page (served by :8875, NO DSH / NO :3080 required).
-    # Character clips: 12-clip subset from PC2005-cloud/dsh-pet v0.4.0 (CC BY-NC-SA 4.0).
+    # Character clips: default-role .webm pack from PC2005-cloud/dsh-pet (CC BY-NC-SA 4.0).
     dsh_pet_page_id: str = "laoai-dsh-pet"
     dsh_pet_page_title: str = "老爱桌宠"
     dsh_pet_page_icon: str = "🐾"
