@@ -192,10 +192,16 @@ class _MockPhoneBoxAgent:
 
 
 def test_self_hosted_clip_mapping_and_asset_subset_integrity() -> None:
+    from lx04_onebot.phonebox.dsh_pet import (
+        preview_mapping_payload,
+        self_hosted_expression_clips,
+        self_hosted_state_clip_pools,
+    )
+
     assert select_self_hosted_clip("idle") == "待机呼吸休闲.webm"
     assert select_self_hosted_clip("listening") == "工作状态-原地踱步张望.webm"
     assert select_self_hosted_clip("thinking") == "工作状态-思考冒泡.webm"
-    assert select_self_hosted_clip("thinking", thinking_stage="synthesizing") == "工作状态-思考冒泡.webm"
+    assert select_self_hosted_clip("thinking", thinking_stage="synthesizing") == "工作状态-忙碌点按.webm"
     assert select_self_hosted_clip("speaking") == "工作状态-雀跃庆祝.webm"
     assert select_self_hosted_clip("error") == "工作状态-垂头叹气冒汗.webm"
     assert select_self_hosted_clip("unknown_state") == "待机呼吸休闲.webm"
@@ -204,8 +210,24 @@ def test_self_hosted_clip_mapping_and_asset_subset_integrity() -> None:
     click_clips = self_hosted_click_clips()
     double_clips = self_hosted_double_click_clips()
     boredom_clips = self_hosted_boredom_clips()
+    pools = self_hosted_state_clip_pools()
+    expr_map = self_hosted_expression_clips()
+    preview = preview_mapping_payload()
     assert len(asset_files) == 115
     assert set(SELF_HOSTED_STATE_CLIPS.values()) <= set(asset_files)
+    assert len(pools["idle"]) >= 8
+    assert "悠闲哼歌.webm" in pools["idle"]
+    assert "东张西望.webm" in pools["idle"]
+    assert len(pools["listening"]) >= 3
+    assert len(pools["thinking"]) >= 4
+    assert len(pools["speaking"]) >= 3
+    assert len(pools["error"]) >= 3
+    assert len(expr_map) >= 40
+    assert len(set(expr_map.values())) >= 35  # no mass collapse onto 12 clips
+    assert expr_map["sleeping"] == "睡觉-循环.webm"
+    assert expr_map["drowsy"] == "哈欠连天.webm"
+    assert expr_map["humming"] == "悠闲哼歌.webm"
+    assert preview["click"] == list(click_clips)
     assert len(click_clips) >= 7
     assert len(double_clips) == 27
     assert len(boredom_clips) >= 12
@@ -522,6 +544,11 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert st == 200 and catalog["ok"] is True
         assert "玩耍" in {c["id"] for c in catalog["catalog"]["categories"]}
         assert "吃什么" in {c["id"] for c in catalog["catalog"]["categories"]}
+        assert "preview" in catalog
+        assert len(catalog["preview"]["state_pools"]["idle"]) >= 8
+        assert len(catalog["preview"]["expression_clips"]) >= 40
+        assert len(catalog["preview"]["click"]) >= 7
+        assert len(catalog["preview"]["double_click"]) == 27
         st, _, anim = _http_req(
             f"{base}/api/dsh-pet/anim",
             method="POST",
@@ -544,6 +571,10 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert "pet_anim" in pet_page_html
         assert "DOUBLE_CLICK_CLIPS" in pet_page_html
         assert "handleDoublePoke" in pet_page_html
+        assert "STATE_CLIP_POOLS" in pet_page_html
+        assert "悠闲哼歌.webm" in pet_page_html
+        assert "睡觉-循环.webm" in pet_page_html
+        assert "pickFromStatePool" in pet_page_html
 
         # 4) Legacy proxy and sync-state endpoints are OFF by default (never call :3080)
         for method, route, body in (

@@ -896,9 +896,10 @@
                     <button type="button" class="mini-chip" data-dsh-state="speaking">播报</button>
                     <button type="button" class="mini-chip" data-dsh-state="error">出错</button>
                     <button type="button" class="mini-chip" id="pbDshPetPokeBtn">戳一下</button>
+                    <button type="button" class="mini-chip" id="pbDshPetDoublePokeBtn">双击</button>
                   </div>
                   <details class="expr-rich" id="pbDshRichExpr">
-                    <summary>丰富表情动画（按桌宠素材就近映射；也可 POST /api/dsh-pet/anim 指定片段）</summary>
+                    <summary>丰富表情动画（对应全量桌宠片段；也可 POST /api/dsh-pet/anim 指定片段）</summary>
                     <div class="expr-groups" id="pbDshExprGroups" data-expr-target="dsh"></div>
                     <div class="expr-push-row">
                       <button type="button" class="mini-chip" id="pbDshExprPushBtn" title="把当前选中的表情通过 POST /api/orb/expression 推到音箱桌面">推送到音箱</button>
@@ -1207,12 +1208,31 @@
       }
     };
 
-    var DSH_PET_PREVIEW_CLIPS = {
-      idle: { file: "待机呼吸休闲.webm", label: "待机状态" },
-      listening: { file: "工作状态-原地踱步张望.webm", label: "聆听状态" },
-      thinking: { file: "工作状态-思考冒泡.webm", label: "思考状态" },
-      speaking: { file: "工作状态-雀跃庆祝.webm", label: "播报状态" },
-      error: { file: "工作状态-垂头叹气冒汗.webm", label: "出错提示" }
+    var DSH_PET_STATE_LABELS = {
+      idle: "待机状态",
+      listening: "聆听状态",
+      thinking: "思考状态",
+      speaking: "播报状态",
+      error: "出错提示"
+    };
+    var DSH_PET_STATE_POOLS = {
+      idle: [
+        "待机呼吸休闲.webm", "悠闲哼歌.webm", "东张西望.webm", "原地漂浮踏步.webm", "摇扇纳凉.webm",
+        "超大伸懒腰.webm", "哈欠连天.webm", "晨间刷牙.webm", "照镜子.webm", "碎碎念-发呆碎碎念.webm"
+      ],
+      listening: [
+        "工作状态-原地踱步张望.webm", "东张西望.webm", "原地漂浮踏步.webm", "螃蟹走路.webm"
+      ],
+      thinking: [
+        "工作状态-思考冒泡.webm", "工作状态-忙碌点按.webm", "工作状态-清点归档.webm",
+        "写代码.webm", "轻快记录.webm", "深度思考碎碎念.webm"
+      ],
+      speaking: [
+        "工作状态-雀跃庆祝.webm", "点击回应-元气挥手.webm", "开心小跑.webm", "悠闲哼歌.webm"
+      ],
+      error: [
+        "工作状态-垂头叹气冒汗.webm", "碰撞回应-眩晕扶额.webm", "余额-袋空如洗.webm", "点击回应-傲娇生气.webm"
+      ]
     };
     var DSH_PET_POKE_CLIPS = [
       "点击回应-开心跃动.webm",
@@ -1223,12 +1243,18 @@
       "被吓一跳.webm",
       "超大伸懒腰.webm"
     ];
+    var DSH_PET_DOUBLE_POKE_CLIPS = [
+      "玩水枪.webm", "原地专心玩魔方.webm", "可爱宅舞.webm", "优雅女仆舞.webm", "吹气球.webm"
+    ];
 
     var aoraCatalog = DEFAULT_AORA_CATALOG;
     var previewState = "idle";
     var dshPreviewState = "idle";
     var dshPreviewOneShotTimer = null;
+    var dshPreviewStateRotateTimer = null;
+    var dshPreviewStatePoolIdx = {};
     var dshPreviewLastPoke = -1;
+    var dshPreviewLastDouble = -1;
     var aoraPreviewLoaded = false;
     var aoraLoaderStarted = false;
     var currentStepKey = "axes";
@@ -1615,39 +1641,100 @@
       } catch (_) {}
     }
 
-    function syncDshPetPreview() {
-      var info = DSH_PET_PREVIEW_CLIPS[dshPreviewState] || DSH_PET_PREVIEW_CLIPS.idle;
+    function dshStatePool(state) {
+      var st = String(state || "idle");
+      var pool = DSH_PET_STATE_POOLS[st] || DSH_PET_STATE_POOLS.idle || [];
+      return pool.length ? pool : ["待机呼吸休闲.webm"];
+    }
+
+    function pickDshStateClip(state, advance) {
+      var pool = dshStatePool(state);
+      var key = String(state || "idle");
+      var idx = typeof dshPreviewStatePoolIdx[key] === "number" ? dshPreviewStatePoolIdx[key] : -1;
+      if (advance || idx < 0) {
+        idx = (idx + 1) % pool.length;
+        dshPreviewStatePoolIdx[key] = idx;
+      } else if (idx >= pool.length) {
+        idx = 0;
+        dshPreviewStatePoolIdx[key] = 0;
+      }
+      return { clip: pool[idx], idx: idx, total: pool.length };
+    }
+
+    function stopDshStateRotate() {
+      if (dshPreviewStateRotateTimer) {
+        clearInterval(dshPreviewStateRotateTimer);
+        dshPreviewStateRotateTimer = null;
+      }
+    }
+
+    function startDshStateRotate() {
+      stopDshStateRotate();
+      var pool = dshStatePool(dshPreviewState);
+      if (pool.length < 2) return;
+      dshPreviewStateRotateTimer = setInterval(function () {
+        if (dshPreviewExpression) return;
+        if (dshPreviewOneShotTimer) return;
+        syncDshPetPreview({ advance: true });
+      }, 2800);
+    }
+
+    function syncDshPetPreview(opts) {
+      opts = opts || {};
+      var picked = pickDshStateClip(dshPreviewState, !!opts.advance);
+      var label = DSH_PET_STATE_LABELS[dshPreviewState] || "待机状态";
       var titleEl = $("pbDshPetPreviewTitle");
-      if (titleEl) titleEl.textContent = "dsh-pet · " + info.label;
+      if (titleEl) {
+        titleEl.textContent = "dsh-pet · " + label + "（" + (picked.idx + 1) + "/" + picked.total + "）· "
+          + picked.clip.replace(/\.webm$/i, "");
+      }
       var hintEl = $("pbDshPetPreviewHint");
       var stage = $("pbDshPetPreviewStage");
       if (hintEl && (!stage || !stage.classList.contains("is-fallback"))) {
-        hintEl.textContent = "点击下方状态切换动作，或直接点击预览画面测试戳一下互动。";
+        hintEl.textContent = "切换状态会轮播该状态下全部片段；戳一下/双击分别预览单击池与玩耍池。";
       }
-      playDshPreviewClip(info.file, { loop: true });
+      playDshPreviewClip(picked.clip, { loop: true, force: !!opts.force });
+      if (!dshPreviewExpression) startDshStateRotate();
     }
 
-    function pokeDshPetPreview() {
+    function playDshOneShotFromPool(pool, lastIdxRef, titlePrefix) {
+      if (!pool || !pool.length) return;
       var stage = $("pbDshPetPreviewStage");
       if (stage) {
         stage.classList.remove("is-squashing");
         void stage.offsetWidth;
         stage.classList.add("is-squashing");
       }
-      var idx = Math.floor(Math.random() * DSH_PET_POKE_CLIPS.length);
-      if (DSH_PET_POKE_CLIPS.length > 1 && idx === dshPreviewLastPoke) {
-        idx = (idx + 1) % DSH_PET_POKE_CLIPS.length;
+      var idx = Math.floor(Math.random() * pool.length);
+      if (pool.length > 1 && idx === lastIdxRef.value) {
+        idx = (idx + 1) % pool.length;
       }
-      dshPreviewLastPoke = idx;
-      var clip = DSH_PET_POKE_CLIPS[idx];
+      lastIdxRef.value = idx;
+      var clip = pool[idx];
       var titleEl = $("pbDshPetPreviewTitle");
-      if (titleEl) titleEl.textContent = "dsh-pet · 互动：" + clip.replace(/\.webm$/i, "");
+      if (titleEl) {
+        titleEl.textContent = "dsh-pet · " + titlePrefix + "（" + (idx + 1) + "/" + pool.length + "）· "
+          + clip.replace(/\.webm$/i, "");
+      }
+      stopDshStateRotate();
       clearTimeout(dshPreviewOneShotTimer);
       playDshPreviewClip(clip, { loop: false, force: true });
       dshPreviewOneShotTimer = setTimeout(function () {
         dshPreviewOneShotTimer = null;
-        syncDshPetPreview();
-      }, 2800);
+        syncDshPetPreview({ force: true });
+      }, 3200);
+    }
+
+    function pokeDshPetPreview() {
+      playDshOneShotFromPool(DSH_PET_POKE_CLIPS, { get value() { return dshPreviewLastPoke; }, set value(v) { dshPreviewLastPoke = v; } }, "单击");
+    }
+
+    function doublePokeDshPetPreview() {
+      playDshOneShotFromPool(
+        DSH_PET_DOUBLE_POKE_CLIPS.length ? DSH_PET_DOUBLE_POKE_CLIPS : DSH_PET_POKE_CLIPS,
+        { get value() { return dshPreviewLastDouble; }, set value(v) { dshPreviewLastDouble = v; } },
+        "双击"
+      );
     }
 
     if ($("pbDshPetPreviewVideo")) {
@@ -1657,7 +1744,7 @@
         if (dshPreviewOneShotTimer) {
           clearTimeout(dshPreviewOneShotTimer);
           dshPreviewOneShotTimer = null;
-          syncDshPetPreview();
+          syncDshPetPreview({ force: true });
         }
       });
     }
@@ -1670,11 +1757,16 @@
     if ($("pbDshPetPokeBtn")) {
       $("pbDshPetPokeBtn").addEventListener("click", pokeDshPetPreview);
     }
+    if ($("pbDshPetDoublePokeBtn")) {
+      $("pbDshPetDoublePokeBtn").addEventListener("click", doublePokeDshPetPreview);
+    }
     var dshChips = document.querySelectorAll("#pbDshPetStateChips .mini-chip[data-dsh-state]");
     for (var dci = 0; dci < dshChips.length; dci++) {
       dshChips[dci].addEventListener("click", function (e) {
         var btn = e.currentTarget;
-        dshPreviewState = btn.getAttribute("data-dsh-state") || "idle";
+        var next = btn.getAttribute("data-dsh-state") || "idle";
+        var same = next === dshPreviewState;
+        dshPreviewState = next;
         for (var k = 0; k < dshChips.length; k++) {
           dshChips[k].classList.toggle("active", dshChips[k] === btn);
         }
@@ -1682,9 +1774,29 @@
         markExprChips("pbDshExprGroups", "");
         clearTimeout(dshPreviewOneShotTimer);
         dshPreviewOneShotTimer = null;
-        syncDshPetPreview();
+        // New state starts at first clip; re-click advances within the full pool.
+        if (!same) dshPreviewStatePoolIdx[next] = -1;
+        syncDshPetPreview({ advance: true, force: true });
       });
     }
+
+    fetch("/api/dsh-pet/catalog").then(function (r) { return r && r.ok ? r.json() : null; }).then(function (payload) {
+      if (!payload || !payload.ok || !payload.preview) return;
+      var prev = payload.preview;
+      if (prev.state_pools && typeof prev.state_pools === "object") {
+        Object.keys(prev.state_pools).forEach(function (k) {
+          if (Array.isArray(prev.state_pools[k]) && prev.state_pools[k].length) {
+            DSH_PET_STATE_POOLS[k] = prev.state_pools[k].slice();
+          }
+        });
+      }
+      if (Array.isArray(prev.click) && prev.click.length) DSH_PET_POKE_CLIPS = prev.click.slice();
+      if (Array.isArray(prev.double_click) && prev.double_click.length) DSH_PET_DOUBLE_POKE_CLIPS = prev.double_click.slice();
+      if (prev.expression_clips && typeof prev.expression_clips === "object") {
+        DSH_EXPR_CLIPS = prev.expression_clips;
+      }
+      if (!dshPreviewExpression) syncDshPetPreview({ force: true });
+    }).catch(function () {});
 
     /* ==================== Rich expression preview (处理中 / 情绪 / 提示 / 静息) ==================== */
     var EXPR_CATALOG_FALLBACK = [
@@ -1709,25 +1821,24 @@
       { id: "signalling", label: "提示", states: [
         { id: "alerting", label: "警报" }, { id: "notifying", label: "通知" }, { id: "refusing", label: "拒绝" }] }
     ];
-    /* dsh-pet locked 12-clip subset: rich expressions degrade onto the nearest clip (mirrors dsh_pet.py). */
+    /* Full-pack expression map (mirrors dsh_pet.DSH_PET_EXPRESSION_CLIPS); refreshed from /api/dsh-pet/catalog. */
     var DSH_EXPR_CLIPS = {
-      idle: "待机呼吸休闲.webm", listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm",
-      speaking: "工作状态-雀跃庆祝.webm", error: "工作状态-垂头叹气冒汗.webm",
-      sleeping: "待机呼吸休闲.webm", drowsy: "待机呼吸休闲.webm", bored: "超大伸懒腰.webm",
-      waking: "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
-      searching: "工作状态-思考冒泡.webm", reading: "工作状态-思考冒泡.webm", writing: "工作状态-思考冒泡.webm",
-      working: "工作状态-思考冒泡.webm", loading: "工作状态-思考冒泡.webm", progress: "工作状态-思考冒泡.webm",
-      radar: "工作状态-原地踱步张望.webm", orbit: "工作状态-思考冒泡.webm", dictating: "工作状态-雀跃庆祝.webm",
-      uploading: "工作状态-思考冒泡.webm", sending: "工作状态-思考冒泡.webm", receiving: "工作状态-原地踱步张望.webm",
-      messaging: "工作状态-思考冒泡.webm", waiting: "工作状态-思考冒泡.webm", spawning: "待机呼吸休闲.webm",
-      composing: "工作状态-思考冒泡.webm", dragging: "工作状态-原地踱步张望.webm",
-      happy: "工作状态-雀跃庆祝.webm", excited: "工作状态-雀跃庆祝.webm", laughing: "点击回应-挠痒咯咯笑.webm",
-      playful: "点击回应-挠痒咯咯笑.webm", proud: "点击回应-开心跃动.webm", celebrate: "工作状态-雀跃庆祝.webm",
-      bouncing: "点击回应-开心跃动.webm", shy: "点击回应-害羞惊讶.webm", sad: "工作状态-垂头叹气冒汗.webm",
-      angry: "点击回应-傲娇生气.webm", confused: "工作状态-垂头叹气冒汗.webm", suspicious: "工作状态-原地踱步张望.webm",
-      surprised: "被吓一跳.webm", scared: "被吓一跳.webm", curious: "工作状态-原地踱步张望.webm",
-      humming: "点击回应-元气挥手.webm", alerting: "被吓一跳.webm", notifying: "工作状态-原地踱步张望.webm",
-      refusing: "点击回应-傲娇生气.webm"
+      idle: "待机呼吸休闲.webm", sleeping: "睡觉-循环.webm", drowsy: "哈欠连天.webm", bored: "超大伸懒腰.webm",
+      waking: "睡觉-起来.webm", "powering-down": "睡觉-开始.webm",
+      listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm", searching: "东张西望.webm",
+      reading: "轻快记录.webm", writing: "写代码.webm", working: "工作状态-忙碌点按.webm",
+      loading: "工作状态-清点归档.webm", progress: "原地漂浮踏步.webm", radar: "照镜子.webm",
+      orbit: "小幅度原地360度旋转展示.webm", dictating: "工作状态-雀跃庆祝.webm", uploading: "螃蟹走路.webm",
+      sending: "开心小跑.webm", receiving: "期待开饭.webm", messaging: "原地敲击桌面互动.webm",
+      waiting: "碎碎念-发呆碎碎念.webm", spawning: "整体换装试色.webm", composing: "深度思考碎碎念.webm",
+      dragging: "被鼠标拖拽悬空反馈.webm",
+      happy: "点击回应-开心跃动.webm", excited: "侧身急躁跑.webm", laughing: "点击回应-挠痒咯咯笑.webm",
+      playful: "用鲸鱼尾巴拍打地面.webm", proud: "女仆屈膝礼仪.webm", celebrate: "拆礼物.webm",
+      bouncing: "原地重力下蹲压缩.webm", shy: "点击回应-害羞惊讶.webm", sad: "工作状态-垂头叹气冒汗.webm",
+      angry: "点击回应-傲娇生气.webm", confused: "碰撞回应-眩晕扶额.webm", suspicious: "碎碎念-对屏碎碎念.webm",
+      surprised: "被吓一跳.webm", scared: "打瞌睡被惊醒.webm", curious: "偷吃零食被抓住.webm",
+      humming: "悠闲哼歌.webm", alerting: "玩游戏气急败坏.webm", notifying: "点击回应-元气挥手.webm",
+      refusing: "余额-分文不剩.webm"
     };
     var aoraPreviewExpression = "";
     var dshPreviewExpression = "";
@@ -1794,6 +1905,7 @@
         var clip = DSH_EXPR_CLIPS[expr] || DSH_EXPR_CLIPS.idle;
         clearTimeout(dshPreviewOneShotTimer);
         dshPreviewOneShotTimer = null;
+        stopDshStateRotate();
         playDshPreviewClip(clip, { loop: true, force: true });
         var dt = $("pbDshPetPreviewTitle");
         if (dt) dt.textContent = "dsh-pet · 表情：" + label + " (" + expr + ") → " + clip.replace(/\.webm$/i, "");

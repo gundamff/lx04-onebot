@@ -28,23 +28,25 @@
 
 - `GET /api/proactive/capabilities` — 能力清单
 - `POST /api/proactive/announce` — 一次请求组合视觉 + 可选语音
+- `POST /api/proactive/report` — 长任务完成汇报入口（调用方在任务结束时触发；无自动总线）
 
 内部顺序：
 
 1. 写入 `pet_anim` / `expression`（若有）
 2. 若有 `text`/`audio_url` → `SpeakerApkClient.speak`（`:8876`）
-3. 仅有视觉 → `show-orb` 或仅宿主 `play_pet_anim`/`set_expression`
+3. **仅视觉（clip/expression、无语音）** → 宿主保持 `idle`、清空字幕；音箱 `show-orb(idle)` 且 `subtitle/thinking_detail` 为空（**禁止** thinking，避免 APK 默认「准备播报…」）
 4. 若指定了 `clip` 且需要展示 → `goto` 到 `dsh_pet_page_id`，保证片段页可见
+5. `/api/orb/stop` → 清空 subtitle / caption_*，避免停止后残留「准备播报…」
 
 `speak_base_url` 优先参数，否则 `proactive.speak_base_url_hint`。音箱不可达时仍应用宿主视觉，并返回 `speaker_error`（不假装播报成功）。
 
-调度不进本仓库：外部每 2 小时 POST announce 即可。
+调度不进本仓库：外部每 2 小时用 `scripts/proactive_announce.py reminder` 或 `standup_reminder.example.*` 触发。
 
 ## 三场景
 
-1. **定时站起来**：外部 cron/agent → `announce{text, clip?, keep_orb:true, source:reminder}`
-2. **长任务回报**：任务结束 → `announce{text:结果, state:speaking, keep_orb:true, source:task_done}`
-3. **活跃气氛**：`announce{text}` 或 `announce{clip:"玩水枪"}` 或两者一起
+1. **定时站起来**：外部 cron/agent → `announce{text, clip?, keep_orb:true, source:reminder}`（CLI `reminder`）
+2. **长任务回报**：任务结束由调用方 → `POST /api/proactive/report`（**未**自动挂接 OneBot/实时工具完成点）
+3. **活跃气氛**：`announce{text}` 或 `announce{clip:"玩水枪"}` 或两者一起（CLI `atmosphere`）
 
 ## 桌宠表情
 

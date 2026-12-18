@@ -10,7 +10,7 @@
 - 双击：玩耍分类；对话进行中双击仍为停止回合，不播玩耍。
 - 无聊：空闲一段时间后从吃什么/时节/文字/睡眠/白饭玩法/碎碎念等池随机；不打断 listening/thinking/speaking。
 - 主动触发：POST /api/dsh-pet/anim 可指定任意已收录片段名（可带或不带 .webm）。
-- 对话状态循环（idle/listening/thinking/speaking/error）仍使用原工作状态映射，不被玩耍/吃什么覆盖。
+- 对话状态循环（idle/listening/thinking/speaking/error）在对应状态池内轮播（待机含悠闲哼歌/东张西望等空闲片段；聆听/思考/播报/出错各有多段），不被玩耍/吃什么覆盖。
 - 未移植上游拖拽物理与行走路径；drag/moves 片段可通过主动触发作为原地 one-shot 播放。
 
 ## 分类清单

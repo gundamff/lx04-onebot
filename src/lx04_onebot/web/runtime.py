@@ -1361,6 +1361,11 @@ class PreviewRuntime:
             self._thinking_stage = ""
             self._thinking_detail = ""
             self._thinking_started_at_ms = 0
+            # Clear leftover proactive placeholders like「准备播报…」/ source tags.
+            self._subtitle = ""
+            self._caption_user = ""
+            self._caption_ai = ""
+            self._last_turn_source = ""
             self._turn_complete = True
             self._turn_complete_reason = clean_reason
             self._state_seq += 1
@@ -1668,12 +1673,16 @@ class PreviewRuntime:
 
     def get_pet_animation_catalog(self) -> dict[str, Any]:
         """Return the checked-in animation catalog used by the self-hosted pet page."""
+        from lx04_onebot.phonebox.dsh_pet import preview_mapping_payload
+
         cat = load_animation_catalog()
+        preview = preview_mapping_payload()
         return {
             "ok": True,
             "version": DSH_PET_ASSETS_VERSION,
             "assets_prefix": DSH_PET_ASSETS_STATIC_PREFIX,
             "catalog": cat,
+            "preview": preview,
             "assets": self._inspect_self_hosted_pet_assets(),
         }
 
@@ -1685,7 +1694,13 @@ class PreviewRuntime:
             "ok": True,
             "channel": "proactive",
             "scheduling": "external",
-            "scheduling_note": "本仓库不内置 cron；由 AstrBot / 外部定时器在触发时 POST /api/proactive/announce 或直接打 :8876。",
+            "scheduling_note": (
+                "本仓库不内置 cron。用 scripts/proactive_announce.py 或 "
+                "scripts/standup_reminder.example.* 由外部定时器每 2 小时触发。"
+            ),
+            "visual_only_note": (
+                "仅 clip/expression 时停留在 idle、清空字幕，不会进入 thinking/「准备播报…」。"
+            ),
             "apk": {
                 "port": 8876,
                 "speak_base_url_hint": hint,
@@ -1711,6 +1726,7 @@ class PreviewRuntime:
                 "endpoints": [
                     "GET /api/proactive/capabilities",
                     "POST /api/proactive/announce",
+                    "POST /api/proactive/report",
                     "POST /api/dsh-pet/anim",
                     "POST /api/orb/expression",
                     "POST /api/orb/state",
@@ -1720,8 +1736,11 @@ class PreviewRuntime:
                     "named_pet_clip": True,
                     "aora_expression": True,
                     "announce_combined": True,
+                    "task_report": True,
+                    "auto_hook_long_task": False,
                     "schedule": False,
                 },
+                "cli": "python scripts/proactive_announce.py --help",
             },
             "announce": {
                 "path": "/api/proactive/announce",
@@ -1744,33 +1763,75 @@ class PreviewRuntime:
             },
             "scenarios": {
                 "standup_reminder": {
-                    "description": "定时站起来活动：外部每 2 小时触发",
-                    "example": {
-                        "text": "该站起来活动一下了。",
-                        "clip": "超大伸懒腰",
-                        "keep_orb": True,
-                        "source": "reminder",
+                    "description": "定时站起来活动：外部每 2 小时触发 CLI/HTTP",
+                    "http": {
+                        "method": "POST",
+                        "path": "/api/proactive/announce",
+                        "body": {
+                            "text": "该站起来活动一下了。",
+                            "clip": "超大伸懒腰",
+                            "keep_orb": True,
+                            "source": "reminder",
+                        },
                     },
+                    "cli": (
+                        "python scripts/proactive_announce.py reminder "
+                        "--host http://127.0.0.1:8875 "
+                        "--text 该站起来活动一下了。 --clip 超大伸懒腰"
+                    ),
+                    "schedule_examples": [
+                        "scripts/standup_reminder.example.sh",
+                        "scripts/standup_reminder.example.ps1",
+                    ],
                 },
                 "long_task_report": {
-                    "description": "音箱下达的长任务完成后语音汇报",
-                    "example": {
-                        "text": "任务做完了：……",
-                        "state": "speaking",
-                        "keep_orb": True,
-                        "source": "task_done",
+                    "description": (
+                        "长任务完成后语音汇报。本仓库没有自动挂接完成点："
+                        "对话回合走正常 TTS；异步 agent 任务需调用方在结束时 POST /api/proactive/report。"
+                    ),
+                    "auto_hook": False,
+                    "blocker": (
+                        "找不到统一的「音箱下达长任务完成后」总线；"
+                        "OneBot/实时工具结束不会自动 announce。"
+                    ),
+                    "http": {
+                        "method": "POST",
+                        "path": "/api/proactive/report",
+                        "body": {
+                            "text": "任务做完了：报告已生成。",
+                            "keep_orb": True,
+                            "source": "task_done",
+                        },
                     },
+                    "cli": (
+                        "python scripts/proactive_announce.py report "
+                        "--host http://127.0.0.1:8875 "
+                        "--text 任务做完了：报告已生成。"
+                    ),
                 },
                 "atmosphere": {
                     "description": "主动说一句话或播放玩耍表情活跃气氛",
-                    "example_voice": {"text": "嘿嘿，来玩一会儿！", "source": "atmosphere"},
-                    "example_clip": {"clip": "玩水枪", "goto": True, "source": "atmosphere"},
-                    "example_both": {
-                        "text": "来玩水枪！",
-                        "clip": "玩水枪",
-                        "keep_orb": True,
-                        "source": "atmosphere",
+                    "voice": {
+                        "path": "/api/proactive/announce",
+                        "body": {"text": "嘿嘿，来玩一会儿！", "source": "atmosphere"},
                     },
+                    "clip": {
+                        "path": "/api/proactive/announce",
+                        "body": {"clip": "玩水枪", "goto": True, "source": "atmosphere"},
+                    },
+                    "both": {
+                        "path": "/api/proactive/announce",
+                        "body": {
+                            "text": "来玩水枪！",
+                            "clip": "玩水枪",
+                            "keep_orb": True,
+                            "source": "atmosphere",
+                        },
+                    },
+                    "cli_clip": (
+                        "python scripts/proactive_announce.py atmosphere "
+                        "--host http://127.0.0.1:8875 --clip 玩水枪"
+                    ),
                 },
             },
         }
@@ -1792,7 +1853,7 @@ class PreviewRuntime:
         clip: str | None = None,
         expression: str | None = None,
         state: str | None = None,
-        keep_orb: bool = True,
+        keep_orb: bool | None = None,
         goto: bool = True,
         source: str = "proactive",
         subtitle: str | None = None,
@@ -1804,8 +1865,9 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         """Unified proactive channel: combine voice (APK :8876) + orb/pet visuals (host).
 
-        External schedulers / agents should call this (or APK /v1/speak directly for voice-only).
-        Scheduling itself stays outside this repo.
+        Visual-only (clip/expression, no text/audio) stays on idle with empty captions.
+        Never enter thinking /「准备播报…」unless the caller explicitly asks for speech or
+        an explicit non-idle ``state``.
         """
         text_s = str(text or "").strip()
         audio_s = str(audio_url or "").strip() or None
@@ -1813,14 +1875,23 @@ class PreviewRuntime:
         expr_s = str(expression or "").strip() or None
         source_s = str(source or "proactive").strip() or "proactive"
         want_speech = bool(text_s or audio_s)
-        want_visual = bool(clip_s or expr_s or state or keep_orb)
+        visual_only = (not want_speech) and bool(clip_s or expr_s) and not (
+            state and str(state).strip().lower() not in {"", "idle"}
+        )
         if not want_speech and not clip_s and not expr_s and not state:
             raise ValueError("announce requires at least one of: text, audio_url, clip, expression, state")
+
+        # Visual-only defaults: keep page briefly for the one-shot, never sticky "准备播报".
+        if keep_orb is None:
+            keep_orb_eff = True if want_speech else bool(clip_s or expr_s)
+        else:
+            keep_orb_eff = bool(keep_orb)
 
         results: dict[str, Any] = {
             "ok": True,
             "channel": "proactive",
             "source": source_s,
+            "mode": "speech" if want_speech else ("visual" if visual_only else "state"),
             "anim": None,
             "expression": None,
             "speaker": None,
@@ -1829,8 +1900,7 @@ class PreviewRuntime:
             "orb": None,
         }
 
-        # 1) Host visual first so /api/orb snapshot already carries pet_anim/expression
-        #    before APK assist pushes PhoneBox.
+        # 1) Host visual first so /api/orb snapshot already carries pet_anim/expression.
         if clip_s:
             results["anim"] = self.play_pet_anim(
                 clip_s,
@@ -1846,11 +1916,29 @@ class PreviewRuntime:
 
         eff_host = (host_origin or "").strip() or self.resolve_public_base_url()
         speaker_url = self._resolve_speaker_base_url(speak_base_url)
-        orb_state = (state or ("speaking" if want_speech else "thinking")).strip().lower()
-        sub = subtitle if subtitle is not None else (text_s or None)
-        u_text = user_text if user_text is not None else source_s
 
-        # 2) Voice / show-orb via public APK contract when configured
+        if visual_only:
+            # Idle + cleared captions. Do NOT use thinking — APK fills「准备播报…」for thinking.
+            orb_state = "idle"
+            sub = "" if subtitle is None else str(subtitle)
+            u_text = "" if user_text is None else str(user_text)
+            self.set_preview_orb_state(
+                "idle",
+                subtitle=sub,
+                user_text=u_text,
+                clear_captions=True,
+                turn_source="",
+                keep_orb=keep_orb_eff,
+            )
+        else:
+            orb_state = (state or ("speaking" if want_speech else "idle")).strip().lower()
+            if orb_state not in {"idle", "listening", "thinking", "speaking", "error"}:
+                orb_state = "speaking" if want_speech else "idle"
+            sub = subtitle if subtitle is not None else (text_s or None)
+            # Never leak source tags like install_check onto the caption line.
+            u_text = user_text if user_text is not None else (None if want_speech else "")
+
+        # 2) Voice via APK, or idle show-orb only when we need device wake without speech.
         if speaker_url:
             client = SpeakerApkClient(speaker_url, timeout=70.0)
             try:
@@ -1858,47 +1946,68 @@ class PreviewRuntime:
                     results["speaker"] = client.speak(
                         text_s,
                         audio_url=audio_s,
-                        reply_text=sub,
-                        subtitle=sub,
-                        user_text=u_text,
-                        keep_orb=bool(keep_orb),
+                        reply_text=sub if isinstance(sub, str) else text_s,
+                        subtitle=sub if isinstance(sub, str) else text_s,
+                        user_text=u_text if isinstance(u_text, str) else "",
+                        keep_orb=keep_orb_eff,
                         state="speaking" if orb_state not in {"thinking", "speaking"} else orb_state,
                         source=source_s,
                         host_origin=eff_host,
                     )
-                elif want_visual:
+                elif visual_only or orb_state == "idle":
+                    # Wake / hold page on idle — empty captions avoid APK「准备播报…」default.
                     results["speaker"] = client.show_orb(
-                        state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
-                        subtitle=sub,
-                        user_text=u_text,
-                        keep_orb=bool(keep_orb),
+                        state="idle",
+                        subtitle="",
+                        user_text="",
+                        thinking_detail="",
+                        keep_orb=keep_orb_eff,
+                        source=source_s,
+                        host_origin=eff_host,
+                    )
+                else:
+                    results["speaker"] = client.show_orb(
+                        state=orb_state,
+                        subtitle=sub if isinstance(sub, str) else "",
+                        user_text=u_text if isinstance(u_text, str) else "",
+                        keep_orb=keep_orb_eff,
                         source=source_s,
                         host_origin=eff_host,
                     )
             except Exception as exc:  # noqa: BLE001 — report soft failure; still apply host visuals
                 results["speaker_error"] = str(exc)
                 self._log("WARN", f"[主动通道] 音箱 :8876 调用失败：{exc}")
-                # Host-only fallback so captions/keep_orb still update when APK is down.
                 results["host_assist"] = self.assist_apk_orb(
-                    state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
-                    subtitle=sub,
-                    user_text=u_text,
-                    turn_source=source_s,
-                    keep_orb=bool(keep_orb),
+                    state="idle" if visual_only else orb_state,
+                    subtitle="" if visual_only else (sub if isinstance(sub, str) else None),
+                    user_text="" if visual_only else (u_text if isinstance(u_text, str) else None),
+                    turn_source="" if visual_only else source_s,
+                    keep_orb=keep_orb_eff,
                     goto_orb=bool(goto) and not bool(clip_s),
                     agent_url=agent_url,
                 )
-        else:
+        elif want_speech:
             results["speaker_error"] = (
-                "speak_base_url_hint 未配置或仍为占位符；仅应用宿主视觉。"
+                "speak_base_url_hint 未配置或仍为占位符；无法语音播报，仅应用宿主视觉。"
                 "请在 [proactive] speak_base_url_hint 填入 http://<音箱局域网IP>:8876"
             )
+            results["partial"] = True
             results["host_assist"] = self.assist_apk_orb(
-                state=orb_state if orb_state in {"idle", "listening", "thinking", "speaking", "error"} else "thinking",
-                subtitle=sub,
-                user_text=u_text,
+                state=orb_state,
+                subtitle=sub if isinstance(sub, str) else text_s,
+                user_text=u_text if isinstance(u_text, str) else "",
                 turn_source=source_s,
-                keep_orb=bool(keep_orb),
+                keep_orb=keep_orb_eff,
+                goto_orb=bool(goto) and not bool(clip_s),
+                agent_url=agent_url,
+            )
+        elif not visual_only:
+            results["host_assist"] = self.assist_apk_orb(
+                state=orb_state,
+                subtitle=sub if isinstance(sub, str) else "",
+                user_text=u_text if isinstance(u_text, str) else "",
+                turn_source=source_s,
+                keep_orb=keep_orb_eff,
                 goto_orb=bool(goto) and not bool(clip_s),
                 agent_url=agent_url,
             )
@@ -1911,17 +2020,58 @@ class PreviewRuntime:
             except Exception as exc:  # noqa: BLE001
                 results["goto"] = {"ok": False, "error": str(exc)}
 
-        results["orb"] = self.get_orb_snapshot()
-        if results["speaker_error"] and want_speech and not results.get("speaker"):
-            # Voice was requested but never delivered — still ok=True for visual path,
-            # but mark partial so callers can retry speak.
+        # Ensure final snapshot is idle+clean for visual-only (APK may have raced assist).
+        if visual_only:
+            results["orb"] = self.set_preview_orb_state(
+                "idle",
+                subtitle="",
+                user_text="",
+                clear_captions=True,
+                turn_source="",
+                keep_orb=keep_orb_eff,
+            )
+        else:
+            results["orb"] = self.get_orb_snapshot()
+
+        if results.get("speaker_error") and want_speech and not results.get("speaker"):
             results["ok"] = True
             results["partial"] = True
         self._log(
             "INFO",
-            f"[主动通道] source={source_s} speech={want_speech} clip={clip_s or '-'} expr={expr_s or '-'}",
+            f"[主动通道] source={source_s} mode={results['mode']} speech={want_speech} "
+            f"clip={clip_s or '-'} expr={expr_s or '-'}",
         )
         return results
+
+    def proactive_report(
+        self,
+        *,
+        text: str,
+        clip: str | None = None,
+        keep_orb: bool = True,
+        source: str = "task_done",
+        speak_base_url: str | None = None,
+        host_origin: str | None = None,
+        agent_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Long-task completion voice report entry (caller must invoke when the job finishes).
+
+        lx04-onebot has no built-in async job bus that auto-fires this; AstrBot / agent /
+        OneBot plugins should call this (or ``/api/proactive/announce``) with the result text.
+        """
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            raise ValueError("report text is required")
+        return self.proactive_announce(
+            text=cleaned,
+            clip=clip,
+            state="speaking",
+            keep_orb=keep_orb,
+            source=str(source or "task_done").strip() or "task_done",
+            speak_base_url=speak_base_url,
+            host_origin=host_origin,
+            agent_url=agent_url,
+        )
 
     def _pet_anim_payload_locked(self) -> dict[str, Any]:
         now_ms = int(time.time() * 1000)

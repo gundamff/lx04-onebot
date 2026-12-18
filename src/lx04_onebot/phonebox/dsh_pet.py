@@ -52,14 +52,54 @@ _ASSETS_DIR = Path(__file__).resolve().parents[1] / "web" / "static" / "dsh-pet-
 _CATALOG_PATH = _ASSETS_DIR / "animation-catalog.json"
 _WEBM_DIR = _ASSETS_DIR / "webm"
 
-# Dialogue-state loops stay on the original work-status mapping (never replaced by play/eat pools).
+# Dialogue-state primary clip (first of each pool). Pools rotate on the pet page / settings preview.
+SELF_HOSTED_STATE_CLIP_POOLS: dict[str, tuple[str, ...]] = {
+    "idle": (
+        "待机呼吸休闲.webm",
+        "悠闲哼歌.webm",
+        "东张西望.webm",
+        "原地漂浮踏步.webm",
+        "摇扇纳凉.webm",
+        "超大伸懒腰.webm",
+        "哈欠连天.webm",
+        "晨间刷牙.webm",
+        "照镜子.webm",
+        "碎碎念-发呆碎碎念.webm",
+    ),
+    "listening": (
+        "工作状态-原地踱步张望.webm",
+        "东张西望.webm",
+        "原地漂浮踏步.webm",
+        "螃蟹走路.webm",
+    ),
+    "thinking": (
+        "工作状态-思考冒泡.webm",
+        "工作状态-忙碌点按.webm",
+        "工作状态-清点归档.webm",
+        "写代码.webm",
+        "轻快记录.webm",
+        "深度思考碎碎念.webm",
+    ),
+    "synthesizing": (
+        "工作状态-忙碌点按.webm",
+        "工作状态-思考冒泡.webm",
+        "轻快记录.webm",
+    ),
+    "speaking": (
+        "工作状态-雀跃庆祝.webm",
+        "点击回应-元气挥手.webm",
+        "开心小跑.webm",
+        "悠闲哼歌.webm",
+    ),
+    "error": (
+        "工作状态-垂头叹气冒汗.webm",
+        "碰撞回应-眩晕扶额.webm",
+        "余额-袋空如洗.webm",
+        "点击回应-傲娇生气.webm",
+    ),
+}
 SELF_HOSTED_STATE_CLIPS: dict[str, str] = {
-    "idle": "待机呼吸休闲.webm",
-    "listening": "工作状态-原地踱步张望.webm",
-    "thinking": "工作状态-思考冒泡.webm",
-    "synthesizing": "工作状态-思考冒泡.webm",
-    "speaking": "工作状态-雀跃庆祝.webm",
-    "error": "工作状态-垂头叹气冒汗.webm",
+    key: clips[0] for key, clips in SELF_HOSTED_STATE_CLIP_POOLS.items() if clips
 }
 
 
@@ -166,60 +206,98 @@ def __getattr__(name: str) -> Any:
         return self_hosted_boredom_clips()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# Rich expression -> locked clip (mirrors EXPRESSION_CLIPS in build_custom_html_dsh_pet_widget_snippet).
+# Rich aora expression id -> real default-role clip (NOT the old 12-clip nearest-neighbor collapse).
 DSH_PET_EXPRESSION_CLIPS: dict[str, str] = {
-    "sleeping": "待机呼吸休闲.webm",
-    "drowsy": "待机呼吸休闲.webm",
+    "idle": "待机呼吸休闲.webm",
+    "sleeping": "睡觉-循环.webm",
+    "drowsy": "哈欠连天.webm",
     "bored": "超大伸懒腰.webm",
-    "waking": "待机呼吸休闲.webm",
-    "powering-down": "待机呼吸休闲.webm",
-    "searching": "工作状态-思考冒泡.webm",
-    "reading": "工作状态-思考冒泡.webm",
-    "writing": "工作状态-思考冒泡.webm",
-    "working": "工作状态-思考冒泡.webm",
-    "loading": "工作状态-思考冒泡.webm",
-    "progress": "工作状态-思考冒泡.webm",
-    "radar": "工作状态-原地踱步张望.webm",
-    "orbit": "工作状态-思考冒泡.webm",
+    "waking": "睡觉-起来.webm",
+    "powering-down": "睡觉-开始.webm",
+    "listening": "工作状态-原地踱步张望.webm",
+    "thinking": "工作状态-思考冒泡.webm",
+    "searching": "东张西望.webm",
+    "reading": "轻快记录.webm",
+    "writing": "写代码.webm",
+    "working": "工作状态-忙碌点按.webm",
+    "loading": "工作状态-清点归档.webm",
+    "progress": "原地漂浮踏步.webm",
+    "radar": "照镜子.webm",
+    "orbit": "小幅度原地360度旋转展示.webm",
     "dictating": "工作状态-雀跃庆祝.webm",
-    "uploading": "工作状态-思考冒泡.webm",
-    "sending": "工作状态-思考冒泡.webm",
-    "receiving": "工作状态-原地踱步张望.webm",
-    "messaging": "工作状态-思考冒泡.webm",
-    "waiting": "工作状态-思考冒泡.webm",
-    "spawning": "待机呼吸休闲.webm",
-    "composing": "工作状态-思考冒泡.webm",
-    "dragging": "工作状态-原地踱步张望.webm",
-    "happy": "工作状态-雀跃庆祝.webm",
-    "excited": "工作状态-雀跃庆祝.webm",
+    "uploading": "螃蟹走路.webm",
+    "sending": "开心小跑.webm",
+    "receiving": "期待开饭.webm",
+    "messaging": "原地敲击桌面互动.webm",
+    "waiting": "碎碎念-发呆碎碎念.webm",
+    "spawning": "整体换装试色.webm",
+    "composing": "深度思考碎碎念.webm",
+    "dragging": "被鼠标拖拽悬空反馈.webm",
+    "happy": "点击回应-开心跃动.webm",
+    "excited": "侧身急躁跑.webm",
     "laughing": "点击回应-挠痒咯咯笑.webm",
-    "playful": "点击回应-挠痒咯咯笑.webm",
-    "proud": "点击回应-开心跃动.webm",
-    "celebrate": "工作状态-雀跃庆祝.webm",
-    "bouncing": "点击回应-开心跃动.webm",
+    "playful": "用鲸鱼尾巴拍打地面.webm",
+    "proud": "女仆屈膝礼仪.webm",
+    "celebrate": "拆礼物.webm",
+    "bouncing": "原地重力下蹲压缩.webm",
     "shy": "点击回应-害羞惊讶.webm",
     "sad": "工作状态-垂头叹气冒汗.webm",
     "angry": "点击回应-傲娇生气.webm",
-    "confused": "工作状态-垂头叹气冒汗.webm",
-    "suspicious": "工作状态-原地踱步张望.webm",
+    "confused": "碰撞回应-眩晕扶额.webm",
+    "suspicious": "碎碎念-对屏碎碎念.webm",
     "surprised": "被吓一跳.webm",
-    "scared": "被吓一跳.webm",
-    "curious": "工作状态-原地踱步张望.webm",
-    "humming": "点击回应-元气挥手.webm",
-    "alerting": "被吓一跳.webm",
-    "notifying": "工作状态-原地踱步张望.webm",
-    "refusing": "点击回应-傲娇生气.webm",
+    "scared": "打瞌睡被惊醒.webm",
+    "curious": "偷吃零食被抓住.webm",
+    "humming": "悠闲哼歌.webm",
+    "alerting": "玩游戏气急败坏.webm",
+    "notifying": "点击回应-元气挥手.webm",
+    "refusing": "余额-分文不剩.webm",
 }
+
+
+def self_hosted_state_clip_pools() -> dict[str, tuple[str, ...]]:
+    """Orb-state → clip pools (filtered to files that exist on disk)."""
+    available = set(list_self_hosted_asset_files())
+    out: dict[str, tuple[str, ...]] = {}
+    for key, clips in SELF_HOSTED_STATE_CLIP_POOLS.items():
+        kept = tuple(c for c in clips if not available or c in available)
+        if kept:
+            out[key] = kept
+    return out
+
+
+def self_hosted_expression_clips() -> dict[str, str]:
+    """Expression id → clip, dropping entries whose file is missing."""
+    available = set(list_self_hosted_asset_files())
+    out: dict[str, str] = {}
+    for expr, clip in DSH_PET_EXPRESSION_CLIPS.items():
+        if available and clip not in available:
+            continue
+        out[expr] = clip
+    return out
+
+
+def preview_mapping_payload() -> dict[str, Any]:
+    """Payload for settings preview + pet page: state pools, expression map, trigger pools."""
+    return {
+        "state_pools": {k: list(v) for k, v in self_hosted_state_clip_pools().items()},
+        "state_primary": dict(SELF_HOSTED_STATE_CLIPS),
+        "expression_clips": self_hosted_expression_clips(),
+        "click": list(self_hosted_click_clips()),
+        "double_click": list(self_hosted_double_click_clips()),
+        "boredom": list(self_hosted_boredom_clips()),
+    }
 
 
 def distinct_self_hosted_clips_for_group(group_id: str) -> tuple[str, ...]:
     """Distinct .webm clips reachable within one EXPRESSION_GROUPS bucket on dsh-pet."""
     from lx04_onebot.web.expressions import group_expression_states
 
+    expr_map = self_hosted_expression_clips()
     out: list[str] = []
     seen: set[str] = set()
     for state in group_expression_states(group_id):
-        clip = DSH_PET_EXPRESSION_CLIPS.get(state) or SELF_HOSTED_STATE_CLIPS.get(state)
+        clip = expr_map.get(state) or SELF_HOSTED_STATE_CLIPS.get(state)
         if not clip:
             continue
         if clip not in seen:
@@ -229,7 +307,7 @@ def distinct_self_hosted_clips_for_group(group_id: str) -> tuple[str, ...]:
 
 
 def select_self_hosted_clip(orb_state: str, *, thinking_stage: str = "") -> str:
-    """Map an lx04-onebot orb state (+ optional thinking_stage) to a locked self-hosted .webm clip."""
+    """Map an lx04-onebot orb state (+ optional thinking_stage) to the primary self-hosted .webm clip."""
     st = (orb_state or "idle").strip().lower()
     stage = (thinking_stage or "").strip().lower()
     if st == "thinking" and stage == "synthesizing":
@@ -894,6 +972,11 @@ def build_custom_html_dsh_pet_widget_snippet(
     assets_prefix_js = json.dumps(DSH_PET_ASSETS_STATIC_PREFIX)
     catalog_url_js = json.dumps(f"{DSH_PET_ASSETS_ROOT_PREFIX}/animation-catalog.json")
     state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
+    state_pools_js = json.dumps(
+        {k: list(v) for k, v in self_hosted_state_clip_pools().items()},
+        ensure_ascii=False,
+    )
+    expression_clips_js = json.dumps(self_hosted_expression_clips(), ensure_ascii=False)
     click_clips_js = json.dumps(list(self_hosted_click_clips()), ensure_ascii=False)
     double_clips_js = json.dumps(list(self_hosted_double_click_clips()), ensure_ascii=False)
     boredom_clips_js = json.dumps(list(self_hosted_boredom_clips()), ensure_ascii=False)
@@ -978,6 +1061,7 @@ def build_custom_html_dsh_pet_widget_snippet(
   var CATALOG_URL = BASE + {catalog_url_js};
   var BOREDOM_MS = 45000;
   var STATE_CLIPS = {state_clips_js};
+  var STATE_CLIP_POOLS = {state_pools_js};
   var CLICK_CLIPS = {click_clips_js};
   var DOUBLE_CLICK_CLIPS = {double_clips_js};
   var BOREDOM_CLIPS = {boredom_clips_js};
@@ -986,6 +1070,9 @@ def build_custom_html_dsh_pet_widget_snippet(
   var bgCfg = {bg_init_js};
   var hasCustomBg = false;
   var ttsActive = false;
+  var lastStatePoolIdx = {{}};
+  var statePoolRotateTimer = null;
+  var STATE_POOL_ROTATE_MS = 6500;
 
   var wrap = document.getElementById("petWrap");
   var stage = document.getElementById("petStage");
@@ -1043,21 +1130,8 @@ def build_custom_html_dsh_pet_widget_snippet(
     actor.classList.add("is-squashing");
   }}
 
-  /* Rich host expressions degrade onto the locked 12-clip subset (dsh-pet has fewer clips than aora-bot). */
-  var EXPRESSION_CLIPS = {{
-    "idle": "待机呼吸休闲.webm", "listening": "工作状态-原地踱步张望.webm", "thinking": "工作状态-思考冒泡.webm",
-    "thinking:waiting_agent": "工作状态-思考冒泡.webm", "thinking:soft_wait": "工作状态-思考冒泡.webm",
-    "sleeping": "待机呼吸休闲.webm", "drowsy": "待机呼吸休闲.webm", "bored": "超大伸懒腰.webm", "waking": "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
-    "searching": "工作状态-思考冒泡.webm", "reading": "工作状态-思考冒泡.webm", "writing": "工作状态-思考冒泡.webm", "working": "工作状态-思考冒泡.webm",
-    "loading": "工作状态-思考冒泡.webm", "progress": "工作状态-思考冒泡.webm", "radar": "工作状态-原地踱步张望.webm", "orbit": "工作状态-思考冒泡.webm",
-    "dictating": "工作状态-雀跃庆祝.webm", "uploading": "工作状态-思考冒泡.webm", "sending": "工作状态-思考冒泡.webm", "receiving": "工作状态-原地踱步张望.webm",
-    "messaging": "工作状态-思考冒泡.webm", "waiting": "工作状态-思考冒泡.webm", "spawning": "待机呼吸休闲.webm", "composing": "工作状态-思考冒泡.webm", "dragging": "工作状态-原地踱步张望.webm",
-    "happy": "工作状态-雀跃庆祝.webm", "excited": "工作状态-雀跃庆祝.webm", "laughing": "点击回应-挠痒咯咯笑.webm", "playful": "点击回应-挠痒咯咯笑.webm",
-    "proud": "点击回应-开心跃动.webm", "celebrate": "工作状态-雀跃庆祝.webm", "bouncing": "点击回应-开心跃动.webm", "shy": "点击回应-害羞惊讶.webm",
-    "sad": "工作状态-垂头叹气冒汗.webm", "angry": "点击回应-傲娇生气.webm", "confused": "工作状态-垂头叹气冒汗.webm", "suspicious": "工作状态-原地踱步张望.webm",
-    "surprised": "被吓一跳.webm", "scared": "被吓一跳.webm", "curious": "工作状态-原地踱步张望.webm", "humming": "点击回应-元气挥手.webm",
-    "alerting": "被吓一跳.webm", "notifying": "工作状态-原地踱步张望.webm", "refusing": "点击回应-傲娇生气.webm"
-  }};
+  /* Each aora expression id maps to a distinct default-role clip (full pack, not 12-clip collapse). */
+  var EXPRESSION_CLIPS = {expression_clips_js};
   var curExpression = "";
   var curExpressionExplicit = "";
   var lastGroupClip = "";
@@ -1084,6 +1158,31 @@ def build_custom_html_dsh_pet_widget_snippet(
     return "";
   }}
 
+  function poolForState(orbState, thinkingStage) {{
+    var st = String(orbState || "idle").toLowerCase();
+    var tg = String(thinkingStage || "").toLowerCase();
+    if (st === "thinking" && tg === "synthesizing" && STATE_CLIP_POOLS.synthesizing) {{
+      return STATE_CLIP_POOLS.synthesizing;
+    }}
+    return STATE_CLIP_POOLS[st] || STATE_CLIP_POOLS.idle || [];
+  }}
+
+  function pickFromStatePool(orbState, thinkingStage, advance) {{
+    var pool = poolForState(orbState, thinkingStage);
+    if (!pool || !pool.length) return STATE_CLIPS[orbState] || STATE_CLIPS.idle;
+    var key = String(orbState || "idle").toLowerCase();
+    if (String(thinkingStage || "").toLowerCase() === "synthesizing" && key === "thinking") key = "synthesizing";
+    var idx = typeof lastStatePoolIdx[key] === "number" ? lastStatePoolIdx[key] : -1;
+    if (advance || idx < 0) {{
+      idx = (idx + 1) % pool.length;
+      lastStatePoolIdx[key] = idx;
+    }} else if (idx >= pool.length) {{
+      idx = 0;
+      lastStatePoolIdx[key] = 0;
+    }}
+    return pool[idx];
+  }}
+
   function distinctClipsForGroup(groupId) {{
     var ids = EXPRESSION_GROUP_MEMBERS[groupId] || [];
     var seen = {{}}, out = [];
@@ -1103,6 +1202,20 @@ def build_custom_html_dsh_pet_widget_snippet(
     return clips[idx];
   }}
 
+  function restartStatePoolRotateTimer() {{
+    if (statePoolRotateTimer && typeof clearInterval === "function") clearInterval(statePoolRotateTimer);
+    statePoolRotateTimer = null;
+    if (typeof setInterval !== "function") return;
+    statePoolRotateTimer = setInterval(function () {{
+      if (oneShotPlaying || curExpressionExplicit) return;
+      if (curExpression && EXPRESSION_CLIPS[curExpression]) return;
+      var pool = poolForState(curOrbState, curThinkStage);
+      if (!pool || pool.length < 2) return;
+      var clip = pickFromStatePool(curOrbState, curThinkStage, true);
+      if (clip) playClip(clip, {{ loop: true, force: true }});
+    }}, STATE_POOL_ROTATE_MS);
+  }}
+
   function restartClipRotateTimer() {{
     if (exprClipRotateTimer && typeof clearInterval === "function") clearInterval(exprClipRotateTimer);
     exprClipRotateTimer = null;
@@ -1115,6 +1228,7 @@ def build_custom_html_dsh_pet_widget_snippet(
       var clip = pickRandomDistinctGroupClip(gid);
       if (clip) playClip(clip, {{ loop: true, force: true }});
     }}, EXPR_CLIP_ROTATE_MS);
+    restartStatePoolRotateTimer();
   }}
 
   function pickClipForState(orbState, thinkingStage, expression) {{
@@ -1124,14 +1238,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     if (ex && EXPRESSION_CLIPS[ex]) {{
       return EXPRESSION_CLIPS[ex];
     }}
-    var comp = tg ? (st + ":" + tg) : "";
-    if (comp && EXPRESSION_CLIPS[comp]) {{
-      return EXPRESSION_CLIPS[comp];
-    }}
-    if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {{
-      return STATE_CLIPS.synthesizing;
-    }}
-    return STATE_CLIPS[st] || STATE_CLIPS.idle;
+    return pickFromStatePool(st, tg, false);
   }}
 
   function clipUrl(filename) {{
@@ -1562,6 +1669,8 @@ def build_custom_html_dsh_pet_widget_snippet(
     handleDoublePoke: handleDoublePoke,
     stopTurn: stopTurn,
     stateClips: STATE_CLIPS,
+    stateClipPools: STATE_CLIP_POOLS,
+    expressionClips: EXPRESSION_CLIPS,
     clickClips: CLICK_CLIPS,
     doubleClickClips: DOUBLE_CLICK_CLIPS,
     boredomClips: BOREDOM_CLIPS

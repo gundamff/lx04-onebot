@@ -78,13 +78,15 @@
 
 - **性能与 WebView 降级**：页面针对 LX04 512MB 内存做轻量优化，使用双 `<video muted playsinline>` 预加载实现状态切换无缝过渡，静态 `.webm` 返回缓存头减轻重复请求。若目标 WebView 不支持透明 `.webm` 解码或视频加载失败，页面会自动降级为轻量 CSS 表情球占位（仍随 `/api/orb` 状态变色并响应点按 Q 弹）。
 - **署名与许可（CC BY-NC-SA 4.0）**：自托管桌宠页使用的默认角色动画素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（大肥鱼社区二创，catalog 钉 `0.4.14`），遵循 **CC BY-NC-SA 4.0** 许可（公开展示与二创须署名、**禁止商用**、衍生作品须按相同方式共享）；完整片段清单与许可说明见 [`LICENSE-ASSETS.md`](../src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md)。`dsh-pet` 上游代码遵循 MIT 许可，本仓库**未复制**其 JS/运行时源码，也不搬运聊天、碎碎念、待办、余额、通知或 dsh-pet 自带 TTS。
-- **主动通道（推荐）**：宿主机统一编排入口，把语音播报 + 表情球/指定桌宠片段组合起来（**不改 APK、不写密钥**）：
+- **主动通道（推荐）**：宿主机统一编排入口，把语音播报 + 表情球/指定桌宠片段组合起来（**不改 APK、不写密钥**）。完整说明见 [`docs/proactive-channel.md`](proactive-channel.md)。
   - `GET /api/proactive/capabilities` — 能力与三场景示例
   - `POST /api/proactive/announce` — body 例：
     ```json
     {"text":"该站起来活动一下了。","clip":"超大伸懒腰","keep_orb":true,"source":"reminder"}
     ```
-    内部：先写 `pet_anim`/`expression`，再调音箱 `:8876 /v1/speak`（或仅视觉时 `/v1/show-orb`）；`clip` 存在时切到 `laoai-dsh-pet`。
+    内部：先写 `pet_anim`/`expression`，再调音箱 `:8876 /v1/speak`；**仅 clip/expression 时**走 `show-orb(idle)` 并清空字幕，**不会**进入 thinking /「准备播报…」。`clip` 存在时切到 `laoai-dsh-pet`。
+  - `POST /api/proactive/report` — 长任务完成后由调用方汇报（本仓库无自动挂接完成点）
+  - CLI：`python scripts/proactive_announce.py reminder|report|atmosphere …`；定时示例 `scripts/standup_reminder.example.sh` / `.ps1`（需自行安装，不会自动写计划任务）
   - 仅指定片段仍可用：`POST /api/dsh-pet/anim` `{"clip":"玩水枪","hold_ms":8000,"goto":true}`
   - APK `:8876 /v1/show-orb` 仍只能传会话 `state`，不能点名片段；定时调度由外部 agent/cron 触发 announce，本仓库不内置 cron。
   - 需在 `[proactive] speak_base_url_hint` 配置 `http://<音箱局域网IP>:8876`。

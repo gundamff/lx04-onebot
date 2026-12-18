@@ -119,7 +119,14 @@ def test_runtime_explicit_expression_not_rotated(tmp_path: Path, monkeypatch: An
 
 def test_dsh_pet_distinct_resting_clips() -> None:
     clips = distinct_self_hosted_clips_for_group("resting")
-    assert set(clips) == {"待机呼吸休闲.webm", "超大伸懒腰.webm"}
+    # Full-pack mapping: each resting expression id gets its own clip (no 12-clip collapse).
+    assert len(clips) >= 6
+    assert "待机呼吸休闲.webm" in clips
+    assert "睡觉-循环.webm" in clips
+    assert "哈欠连天.webm" in clips
+    assert "超大伸懒腰.webm" in clips
+    assert "睡觉-起来.webm" in clips
+    assert "睡觉-开始.webm" in clips
 
 
 def test_runtime_expression_override_and_clear(tmp_path: Path) -> None:
