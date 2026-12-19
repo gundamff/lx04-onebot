@@ -14,7 +14,8 @@ host (or a preview) drive the richer aora-bot animation set:
 
 Desktop skins map the expression according to their own capability:
 * aora-bot renders every expression directly.
-* dsh-pet only ships a locked 12-clip subset, so expressions degrade onto the nearest clip.
+* dsh-pet maps each expression id onto a distinct default-role `.webm` clip
+  (see ``DSH_PET_EXPRESSION_CLIPS``); session states also rotate through clip pools.
 """
 
 from __future__ import annotations

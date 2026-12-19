@@ -259,6 +259,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, rt.get_dsh_pet_status(request_host=req_host))
             return
 
+        if path in {"/api/dsh-pet/catalog", "/api/dsh-pet/catalog/"}:
+            self._send_json(HTTPStatus.OK, rt.get_pet_animation_catalog())
+            return
+
+        if path in {"/api/proactive/capabilities", "/api/proactive/capabilities/"}:
+            self._send_json(HTTPStatus.OK, rt.get_proactive_capabilities())
+            return
+
         if path == "/api/dsh-pet/proxy" or path.startswith("/api/dsh-pet/proxy/"):
             self._handle_dsh_pet_proxy("GET", path, parsed.query)
             return
@@ -654,6 +662,83 @@ class _RequestHandler(BaseHTTPRequestHandler):
                     thinking_detail=body.get("thinking_detail") if isinstance(body.get("thinking_detail"), str) else None,
                     force=bool(body.get("force", True)),
                 )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in {"/api/dsh-pet/anim", "/api/dsh-pet/anim/"}:
+                clip = body.get("clip") or body.get("name") or body.get("anim") or ""
+                hold_ms = body.get("hold_ms")
+                goto_pet = bool(body.get("goto") or body.get("goto_pet") or False)
+                agent_url = body.get("agent_url")
+                try:
+                    res = rt.play_pet_anim(
+                        str(clip or ""),
+                        hold_ms=int(hold_ms) if isinstance(hold_ms, (int, float)) else None,
+                        goto_pet=goto_pet,
+                        agent_url=agent_url if isinstance(agent_url, str) else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in {"/api/proactive/announce", "/api/proactive/announce/"}:
+                hold_ms = body.get("hold_ms")
+                keep_orb_raw = body.get("keep_orb")
+                try:
+                    res = rt.proactive_announce(
+                        text=str(body.get("text") or ""),
+                        audio_url=body.get("audio_url") if isinstance(body.get("audio_url"), str) else None,
+                        clip=(
+                            str(body.get("clip") or body.get("anim") or body.get("name") or "").strip() or None
+                        ),
+                        expression=(
+                            str(body.get("expression") or "").strip() or None
+                        ),
+                        state=(str(body.get("state") or "").strip() or None),
+                        keep_orb=bool(keep_orb_raw) if isinstance(keep_orb_raw, bool) else None,
+                        goto=bool(body["goto"]) if isinstance(body.get("goto"), bool) else True,
+                        source=str(body.get("source") or "proactive"),
+                        subtitle=body.get("subtitle") if isinstance(body.get("subtitle"), str) else None,
+                        user_text=body.get("user_text") if isinstance(body.get("user_text"), str) else None,
+                        hold_ms=int(hold_ms) if isinstance(hold_ms, (int, float)) else None,
+                        speak_base_url=(
+                            body.get("speak_base_url")
+                            if isinstance(body.get("speak_base_url"), str)
+                            else None
+                        ),
+                        host_origin=(
+                            body.get("host_origin") if isinstance(body.get("host_origin"), str) else None
+                        ),
+                        agent_url=body.get("agent_url") if isinstance(body.get("agent_url"), str) else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in {"/api/proactive/report", "/api/proactive/report/"}:
+                try:
+                    res = rt.proactive_report(
+                        text=str(body.get("text") or body.get("message") or body.get("result") or ""),
+                        clip=(str(body.get("clip") or "").strip() or None),
+                        keep_orb=bool(body["keep_orb"]) if isinstance(body.get("keep_orb"), bool) else True,
+                        source=str(body.get("source") or "task_done"),
+                        speak_base_url=(
+                            body.get("speak_base_url")
+                            if isinstance(body.get("speak_base_url"), str)
+                            else None
+                        ),
+                        host_origin=(
+                            body.get("host_origin") if isinstance(body.get("host_origin"), str) else None
+                        ),
+                        agent_url=body.get("agent_url") if isinstance(body.get("agent_url"), str) else None,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
                 self._send_json(HTTPStatus.OK, res)
                 return
 

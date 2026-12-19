@@ -617,14 +617,39 @@
     var IDLE_MS = Math.max(1200, Number(qs("return_ms")) || 2500);
 
     var ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
+    var CATALOG_URL = "/static/dsh-pet-assets/animation-catalog.json";
+    var BOREDOM_MS = Math.max(8000, Number(qs("boredom_ms")) || 45000);
     var STATE_CLIPS = {
       idle: "待机呼吸休闲.webm",
       listening: "工作状态-原地踱步张望.webm",
       thinking: "工作状态-思考冒泡.webm",
-      synthesizing: "工作状态-思考冒泡.webm",
+      synthesizing: "工作状态-忙碌点按.webm",
       speaking: "工作状态-雀跃庆祝.webm",
       error: "工作状态-垂头叹气冒汗.webm"
     };
+    var STATE_CLIP_POOLS = {
+      idle: [
+        "待机呼吸休闲.webm", "悠闲哼歌.webm", "东张西望.webm", "原地漂浮踏步.webm", "摇扇纳凉.webm",
+        "超大伸懒腰.webm", "哈欠连天.webm", "晨间刷牙.webm", "照镜子.webm", "碎碎念-发呆碎碎念.webm"
+      ],
+      listening: [
+        "工作状态-原地踱步张望.webm", "东张西望.webm", "原地漂浮踏步.webm", "螃蟹走路.webm"
+      ],
+      thinking: [
+        "工作状态-思考冒泡.webm", "工作状态-忙碌点按.webm", "工作状态-清点归档.webm",
+        "写代码.webm", "轻快记录.webm", "深度思考碎碎念.webm"
+      ],
+      synthesizing: [
+        "工作状态-忙碌点按.webm", "工作状态-思考冒泡.webm", "轻快记录.webm"
+      ],
+      speaking: [
+        "工作状态-雀跃庆祝.webm", "点击回应-元气挥手.webm", "开心小跑.webm", "悠闲哼歌.webm"
+      ],
+      error: [
+        "工作状态-垂头叹气冒汗.webm", "碰撞回应-眩晕扶额.webm", "余额-袋空如洗.webm", "点击回应-傲娇生气.webm"
+      ]
+    };
+    /* Fallback pools until catalog loads; catalog expands click/double/boredom. */
     var CLICK_CLIPS = [
       "点击回应-开心跃动.webm",
       "点击回应-挠痒咯咯笑.webm",
@@ -634,6 +659,16 @@
       "被吓一跳.webm",
       "超大伸懒腰.webm"
     ];
+    var DOUBLE_CLICK_CLIPS = [];
+    var BOREDOM_CLIPS = ["超大伸懒腰.webm"];
+    var lastPetAnimSeq = 0;
+    var boredomTimer = null;
+    var lastInteractAt = Date.now();
+    var lastDoubleClickIdx = -1;
+    var lastBoredomIdx = -1;
+    var lastStatePoolIdx = {};
+    var statePoolRotateTimer = null;
+    var STATE_POOL_ROTATE_MS = 6500;
     var STATE_LABELS = {
       idle: "待机中",
       listening: "聆听中…",
@@ -648,17 +683,22 @@
       signalling: ["alerting","notifying","refusing"]
     };
     var EXPRESSION_CLIPS = {
-      idle: "待机呼吸休闲.webm", listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm",
-      sleeping: "待机呼吸休闲.webm", drowsy: "待机呼吸休闲.webm", bored: "超大伸懒腰.webm", waking: "待机呼吸休闲.webm", "powering-down": "待机呼吸休闲.webm",
-      searching: "工作状态-思考冒泡.webm", reading: "工作状态-思考冒泡.webm", writing: "工作状态-思考冒泡.webm", working: "工作状态-思考冒泡.webm",
-      loading: "工作状态-思考冒泡.webm", progress: "工作状态-思考冒泡.webm", radar: "工作状态-原地踱步张望.webm", orbit: "工作状态-思考冒泡.webm",
-      dictating: "工作状态-雀跃庆祝.webm", uploading: "工作状态-思考冒泡.webm", sending: "工作状态-思考冒泡.webm", receiving: "工作状态-原地踱步张望.webm",
-      messaging: "工作状态-思考冒泡.webm", waiting: "工作状态-思考冒泡.webm", spawning: "待机呼吸休闲.webm", composing: "工作状态-思考冒泡.webm", dragging: "工作状态-原地踱步张望.webm",
-      happy: "工作状态-雀跃庆祝.webm", excited: "工作状态-雀跃庆祝.webm", laughing: "点击回应-挠痒咯咯笑.webm", playful: "点击回应-挠痒咯咯笑.webm",
-      proud: "点击回应-开心跃动.webm", celebrate: "工作状态-雀跃庆祝.webm", bouncing: "点击回应-开心跃动.webm", shy: "点击回应-害羞惊讶.webm",
-      sad: "工作状态-垂头叹气冒汗.webm", angry: "点击回应-傲娇生气.webm", confused: "工作状态-垂头叹气冒汗.webm", suspicious: "工作状态-原地踱步张望.webm",
-      surprised: "被吓一跳.webm", scared: "被吓一跳.webm", curious: "工作状态-原地踱步张望.webm", humming: "点击回应-元气挥手.webm",
-      alerting: "被吓一跳.webm", notifying: "工作状态-原地踱步张望.webm", refusing: "点击回应-傲娇生气.webm"
+      idle: "待机呼吸休闲.webm", sleeping: "睡觉-循环.webm", drowsy: "哈欠连天.webm", bored: "超大伸懒腰.webm",
+      waking: "睡觉-起来.webm", "powering-down": "睡觉-开始.webm",
+      listening: "工作状态-原地踱步张望.webm", thinking: "工作状态-思考冒泡.webm", searching: "东张西望.webm",
+      reading: "轻快记录.webm", writing: "写代码.webm", working: "工作状态-忙碌点按.webm",
+      loading: "工作状态-清点归档.webm", progress: "原地漂浮踏步.webm", radar: "照镜子.webm",
+      orbit: "小幅度原地360度旋转展示.webm", dictating: "工作状态-雀跃庆祝.webm", uploading: "螃蟹走路.webm",
+      sending: "开心小跑.webm", receiving: "期待开饭.webm", messaging: "原地敲击桌面互动.webm",
+      waiting: "碎碎念-发呆碎碎念.webm", spawning: "整体换装试色.webm", composing: "深度思考碎碎念.webm",
+      dragging: "被鼠标拖拽悬空反馈.webm",
+      happy: "点击回应-开心跃动.webm", excited: "侧身急躁跑.webm", laughing: "点击回应-挠痒咯咯笑.webm",
+      playful: "用鲸鱼尾巴拍打地面.webm", proud: "女仆屈膝礼仪.webm", celebrate: "拆礼物.webm",
+      bouncing: "原地重力下蹲压缩.webm", shy: "点击回应-害羞惊讶.webm", sad: "工作状态-垂头叹气冒汗.webm",
+      angry: "点击回应-傲娇生气.webm", confused: "碰撞回应-眩晕扶额.webm", suspicious: "碎碎念-对屏碎碎念.webm",
+      surprised: "被吓一跳.webm", scared: "打瞌睡被惊醒.webm", curious: "偷吃零食被抓住.webm",
+      humming: "悠闲哼歌.webm", alerting: "玩游戏气急败坏.webm", notifying: "点击回应-元气挥手.webm",
+      refusing: "余额-分文不剩.webm"
     };
     var curExpression = "";
     var curExpressionExplicit = "";
@@ -804,12 +844,33 @@
     function clipForExpressionId(expr) {
       var ex = String(expr || "").toLowerCase();
       if (ex && EXPRESSION_CLIPS[ex]) return EXPRESSION_CLIPS[ex];
-      if (ex && Shell && typeof Shell.resolvePluginState === "function") {
-        var r = Shell.resolvePluginState("dsh-pet", ex, "");
-        if (r && r.value && r.value.clip) return r.value.clip;
-      }
       if (ex === "idle") return STATE_CLIPS.idle;
       return "";
+    }
+
+    function poolForState(orbState, thinkingStage) {
+      var st = String(orbState || "idle").toLowerCase();
+      var tg = String(thinkingStage || "").toLowerCase();
+      if (st === "thinking" && tg === "synthesizing" && STATE_CLIP_POOLS.synthesizing) {
+        return STATE_CLIP_POOLS.synthesizing;
+      }
+      return STATE_CLIP_POOLS[st] || STATE_CLIP_POOLS.idle || [];
+    }
+
+    function pickFromStatePool(orbState, thinkingStage, advance) {
+      var pool = poolForState(orbState, thinkingStage);
+      if (!pool || !pool.length) return STATE_CLIPS[orbState] || STATE_CLIPS.idle;
+      var key = String(orbState || "idle").toLowerCase();
+      if (String(thinkingStage || "").toLowerCase() === "synthesizing" && key === "thinking") key = "synthesizing";
+      var idx = typeof lastStatePoolIdx[key] === "number" ? lastStatePoolIdx[key] : -1;
+      if (advance || idx < 0) {
+        idx = (idx + 1) % pool.length;
+        lastStatePoolIdx[key] = idx;
+      } else if (idx >= pool.length) {
+        idx = 0;
+        lastStatePoolIdx[key] = 0;
+      }
+      return pool[idx];
     }
 
     function distinctClipsForGroup(groupId) {
@@ -831,38 +892,35 @@
       return clips[idx];
     }
 
+    function restartStatePoolRotateTimer() {
+      if (statePoolRotateTimer && typeof clearInterval === "function") clearInterval(statePoolRotateTimer);
+      statePoolRotateTimer = null;
+      if (typeof setInterval !== "function") return;
+      statePoolRotateTimer = setInterval(function () {
+        // Auto host expression must NOT block standby/state pools; only explicit wins.
+        if (oneShotPlaying || curExpressionExplicit) return;
+        var pool = poolForState(curOrbState, curThinkStage);
+        if (!pool || pool.length < 2) return;
+        var clip = pickFromStatePool(curOrbState, curThinkStage, true);
+        if (clip) playClip(clip, { loop: true, force: true });
+      }, STATE_POOL_ROTATE_MS);
+    }
+
     function restartClipRotateTimer() {
       if (exprClipRotateTimer && typeof clearInterval === "function") clearInterval(exprClipRotateTimer);
       exprClipRotateTimer = null;
-      if (typeof setInterval !== "function") return;
-      exprClipRotateTimer = setInterval(function () {
-        if (oneShotPlaying || curExpressionExplicit) return;
-        var gid = expressionGroupId(curExpression);
-        if (!gid) return;
-        if (distinctClipsForGroup(gid).length < 2) return;
-        var clip = pickRandomDistinctGroupClip(gid);
-        if (clip) playClip(clip, { loop: true, force: true });
-      }, EXPR_CLIP_ROTATE_MS);
+      // Non-explicit resting rotation is owned by STATE_CLIP_POOLS, not host auto-expression.
+      restartStatePoolRotateTimer();
     }
 
-    function pickClipForState(orbState, thinkingStage, expression) {
-      var ex = String(expression || "").toLowerCase();
-      if (ex) {
-        var c = clipForExpressionId(ex);
+    function pickClipForState(orbState, thinkingStage, expression, expressionExplicit) {
+      var explicit = String(expressionExplicit || "").toLowerCase();
+      if (explicit) {
+        var c = clipForExpressionId(explicit);
         if (c) return c;
       }
-      if (Shell && typeof Shell.resolvePluginState === "function") {
-        var resolved = Shell.resolvePluginState("dsh-pet", orbState, thinkingStage);
-        if (resolved && resolved.value && resolved.value.clip) {
-          return resolved.value.clip;
-        }
-      }
-      var st = String(orbState || "idle").toLowerCase();
-      var tg = String(thinkingStage || "").toLowerCase();
-      if (st === "thinking" && tg === "synthesizing" && STATE_CLIPS.synthesizing) {
-        return STATE_CLIPS.synthesizing;
-      }
-      return STATE_CLIPS[st] || STATE_CLIPS.idle;
+      // Ignore automatic snapshot.expression — otherwise idle never reaches the state pool.
+      return pickFromStatePool(orbState, thinkingStage, false);
     }
 
     function syncPageClasses() {
@@ -1212,7 +1270,7 @@
       }
       if (!oneShotPlaying) return;
       oneShotPlaying = false;
-      playClip(pickClipForState(curOrbState, curThinkStage, curExpression), { loop: true });
+      playClip(pickClipForState(curOrbState, curThinkStage, curExpression, curExpressionExplicit), { loop: true });
     }
 
     videoEls.forEach(function (vid) {
@@ -1247,22 +1305,150 @@
       });
     });
 
+    function toClipFile(name) {
+      var n = String(name || "").replace(/^\s+|\s+$/g, "");
+      if (!n) return "";
+      return n.indexOf(".webm", n.length - 5) >= 0 ? n : (n + ".webm");
+    }
+
+    function applyCatalog(cat) {
+      if (!cat || typeof cat !== "object") return;
+      var trig = cat.triggers || {};
+      var preview = cat.preview || null;
+      function mapPool(arr, fallback) {
+        var out = [];
+        var seen = {};
+        var src = Array.isArray(arr) ? arr : [];
+        for (var i = 0; i < src.length; i++) {
+          var f = toClipFile(src[i]);
+          if (!f || seen[f]) continue;
+          seen[f] = true;
+          out.push(f);
+        }
+        return out.length ? out : (fallback || []);
+      }
+      CLICK_CLIPS = mapPool(trig.click, CLICK_CLIPS);
+      DOUBLE_CLICK_CLIPS = mapPool(trig.double_click, DOUBLE_CLICK_CLIPS);
+      BOREDOM_CLIPS = mapPool(trig.boredom, BOREDOM_CLIPS);
+      if (preview && typeof preview === "object") {
+        if (preview.state_pools && typeof preview.state_pools === "object") {
+          Object.keys(preview.state_pools).forEach(function (k) {
+            var mapped = mapPool(preview.state_pools[k], STATE_CLIP_POOLS[k] || []);
+            if (mapped.length) STATE_CLIP_POOLS[k] = mapped;
+          });
+        }
+        if (preview.expression_clips && typeof preview.expression_clips === "object") {
+          Object.keys(preview.expression_clips).forEach(function (k) {
+            var f = toClipFile(preview.expression_clips[k]);
+            if (f) EXPRESSION_CLIPS[k] = f;
+          });
+        }
+        if (Array.isArray(preview.click) && preview.click.length) {
+          CLICK_CLIPS = mapPool(preview.click, CLICK_CLIPS);
+        }
+        if (Array.isArray(preview.double_click) && preview.double_click.length) {
+          DOUBLE_CLICK_CLIPS = mapPool(preview.double_click, DOUBLE_CLICK_CLIPS);
+        }
+        if (Array.isArray(preview.boredom) && preview.boredom.length) {
+          BOREDOM_CLIPS = mapPool(preview.boredom, BOREDOM_CLIPS);
+        }
+      }
+      if (window.Lx04StandalonePet) {
+        window.Lx04StandalonePet.clickClips = CLICK_CLIPS;
+        window.Lx04StandalonePet.doubleClickClips = DOUBLE_CLICK_CLIPS;
+        window.Lx04StandalonePet.boredomClips = BOREDOM_CLIPS;
+        window.Lx04StandalonePet.stateClipPools = STATE_CLIP_POOLS;
+        window.Lx04StandalonePet.expressionClips = EXPRESSION_CLIPS;
+      }
+    }
+
+    function markInteracted() {
+      lastInteractAt = Date.now();
+      scheduleBoredom();
+    }
+
+    function playOneShotFromPool(pool, lastIdxRefName) {
+      if (!pool || !pool.length) return false;
+      var idx = Math.floor(Math.random() * pool.length);
+      if (pool.length > 1) {
+        var lastIdx = lastIdxRefName === "double" ? lastDoubleClickIdx
+          : (lastIdxRefName === "boredom" ? lastBoredomIdx : lastClickIdx);
+        if (idx === lastIdx) idx = (idx + 1) % pool.length;
+      }
+      if (lastIdxRefName === "double") lastDoubleClickIdx = idx;
+      else if (lastIdxRefName === "boredom") lastBoredomIdx = idx;
+      else lastClickIdx = idx;
+      var clip = pool[idx];
+      if (!clip) return false;
+      oneShotPlaying = true;
+      if (oneShotTimer) clearTimeout(oneShotTimer);
+      oneShotTimer = setTimeout(finishOneShot, 12000);
+      playClip(clip, { loop: false, force: true });
+      return true;
+    }
+
+    function playNamedOneShot(clipName) {
+      var clip = toClipFile(clipName);
+      if (!clip) return false;
+      oneShotPlaying = true;
+      if (oneShotTimer) clearTimeout(oneShotTimer);
+      oneShotTimer = setTimeout(finishOneShot, 16000);
+      playClip(clip, { loop: false, force: true });
+      return true;
+    }
+
     function handlePoke() {
       pokeCount += 1;
+      markInteracted();
       triggerSquash();
-      if (!CLICK_CLIPS.length) return;
-      var idx = Math.floor(Math.random() * CLICK_CLIPS.length);
-      if (CLICK_CLIPS.length > 1 && idx === lastClickIdx) {
-        idx = (idx + 1) % CLICK_CLIPS.length;
+      playOneShotFromPool(CLICK_CLIPS, "click");
+    }
+
+    function handleDoublePoke() {
+      pokeCount += 1;
+      markInteracted();
+      triggerSquash();
+      if (!playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) {
+        playOneShotFromPool(CLICK_CLIPS, "click");
       }
-      lastClickIdx = idx;
-      var clip = CLICK_CLIPS[idx];
-      if (clip) {
-        oneShotPlaying = true;
-        if (oneShotTimer) clearTimeout(oneShotTimer);
-        oneShotTimer = setTimeout(finishOneShot, 8000);
-        playClip(clip, { loop: false, force: true });
+    }
+
+    function scheduleBoredom() {
+      if (boredomTimer) {
+        clearTimeout(boredomTimer);
+        boredomTimer = null;
       }
+      boredomTimer = setTimeout(function () {
+        boredomTimer = null;
+        maybePlayBoredom();
+      }, BOREDOM_MS);
+    }
+
+    function maybePlayBoredom() {
+      if (isProcessingNow()) {
+        scheduleBoredom();
+        return;
+      }
+      if (curOrbState !== "idle") {
+        scheduleBoredom();
+        return;
+      }
+      if (oneShotPlaying) {
+        scheduleBoredom();
+        return;
+      }
+      if (returnTimer) {
+        scheduleBoredom();
+        return;
+      }
+      if ((Date.now() - lastInteractAt) < (BOREDOM_MS - 500)) {
+        scheduleBoredom();
+        return;
+      }
+      if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) {
+        markInteracted();
+      }
+      scheduleBoredom();
     }
 
     if (stageEl) {
@@ -1270,6 +1456,7 @@
         Shell.bindStageInteractions(stageEl, {
           isProcessing: isProcessingNow,
           onPoke: handlePoke,
+          onDoublePoke: handleDoublePoke,
           onStop: stopTurn
         });
       } else {
@@ -1282,6 +1469,24 @@
         });
       }
     }
+
+    fetch("/api/dsh-pet/catalog")
+      .then(function (r) { return r && r.ok ? r.json() : null; })
+      .then(function (payload) {
+        if (payload && payload.ok) {
+          applyCatalog({
+            triggers: (payload.catalog && payload.catalog.triggers) || {},
+            preview: payload.preview || null
+          });
+          return;
+        }
+        return fetch(CATALOG_URL).then(function (r2) { return r2 && r2.ok ? r2.json() : null; }).then(applyCatalog);
+      })
+      .catch(function () {
+        fetch(CATALOG_URL).then(function (r) { return r && r.ok ? r.json() : null; }).then(applyCatalog).catch(function () {});
+      });
+    scheduleBoredom();
+    restartClipRotateTimer();
 
     function goHome() {
       clearTimeout(returnTimer);
@@ -1553,8 +1758,16 @@
       }
       if (petStatusEl) petStatusEl.textContent = badgeLbl;
 
-      if (!oneShotPlaying) {
-        playClip(pickClipForState(st, tg, curExpression), { loop: true, force: !!curExpressionExplicit });
+      var petAnim = (s.pet_anim && typeof s.pet_anim === "object") ? s.pet_anim : null;
+      var petSeq = petAnim ? (Number(petAnim.seq) || 0) : 0;
+      var petClip = petAnim ? String(petAnim.clip || "") : "";
+      if (petSeq > 0 && petSeq !== lastPetAnimSeq && petClip) {
+        lastPetAnimSeq = petSeq;
+        markInteracted();
+        triggerSquash();
+        playNamedOneShot(petClip);
+      } else if (!oneShotPlaying) {
+        playClip(pickClipForState(st, tg, curExpression, curExpressionExplicit), { loop: true, force: !!curExpressionExplicit });
       }
       restartClipRotateTimer();
 
@@ -1618,11 +1831,14 @@
       applySnap: applySnap,
       pickClipForState: pickClipForState,
       handlePoke: handlePoke,
+      handleDoublePoke: handleDoublePoke,
       stopTurn: stopTurn,
       goHome: goHome,
       mdToPlain: mdToPlain,
       stateClips: STATE_CLIPS,
       clickClips: CLICK_CLIPS,
+      doubleClickClips: DOUBLE_CLICK_CLIPS,
+      boredomClips: BOREDOM_CLIPS,
       getStatus: function () {
         return {
           pluginId: "dsh-pet",
@@ -1635,6 +1851,7 @@
           hasCustomBg: hasCustomBg,
           pokeCount: pokeCount,
           stopCount: stopCount,
+          lastPetAnimSeq: lastPetAnimSeq,
           questionCollapsed: cqEl ? (cqEl.hasAttribute("hidden") || cqEl.classList.contains("is-collapsed")) : true,
           scrollable: caboxEl ? caboxEl.classList.contains("is-scrollable") : false,
           scrollTop: caboxEl ? caboxEl.scrollTop : 0
@@ -1653,7 +1870,7 @@
         .catch(function () {});
     }
 
-    playClip(pickClipForState(curOrbState, curThinkStage, curExpression), { loop: true, force: true });
+    playClip(pickClipForState(curOrbState, curThinkStage, curExpression, curExpressionExplicit), { loop: true, force: true });
     restartClipRotateTimer();
     pollOrb();
     setInterval(pollOrb, POLL_MS);

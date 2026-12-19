@@ -2,9 +2,9 @@
 
 Covers:
 - Default wake page remains laoai-orb; optional laoai-dsh-pet is self-hosted on :8875 without DSH/:3080.
-- Locked 12-clip v0.4.0 .webm asset subset served directly from /static/dsh-pet-assets/webm/ + LICENSE-ASSETS.md.
+- Full default-role .webm pack under /static/dsh-pet-assets/webm/ + LICENSE-ASSETS.md / TRIGGER-MATRIX.md.
 - Cohesive /phonebox/dsh-pet page & Custom HTML widget: <video muted playsinline>, /api/orb polling,
-  local click+squash (NO drag), CSS fallback, zero /api/dsh-pet/proxy or :3080 calls.
+  single/double tap + boredom + active pet_anim push (NO drag), CSS fallback, zero proxy/:3080 by default.
 - Legacy proxy & upstream work-status sync are isolated and disabled by default.
 - Non-destructive registration of laoai-orb and laoai-dsh-pet (preserves user pages/shortcuts).
 - Selectable wake target via phonebox.orb_page_id / LX04_PHONEBOX_ORB_PAGE in runtime & wake bridge.
@@ -43,13 +43,17 @@ from lx04_onebot.phonebox import (
     DSH_PET_ASSETS_VERSION,
     DSH_PET_REPO_URL,
     PhoneBoxClient,
-    SELF_HOSTED_ASSET_FILES,
-    SELF_HOSTED_CLICK_CLIPS,
     SELF_HOSTED_STATE_CLIPS,
     is_allowed_dsh_pet_proxy_path,
+    list_self_hosted_asset_files,
+    load_animation_catalog,
     map_orb_state_to_dsh_pet,
+    normalize_pet_clip_name,
     sanitize_dsh_pet_payload,
     select_self_hosted_clip,
+    self_hosted_boredom_clips,
+    self_hosted_click_clips,
+    self_hosted_double_click_clips,
     trim_work_status_task,
 )
 from lx04_onebot.web.runtime import PreviewRuntime
@@ -183,30 +187,67 @@ class _MockPhoneBoxAgent:
 
 
 # ---------------------------------------------------------------------------
-# 1. Self-hosted clip mapping, locked 12-clip asset subset, and legacy helper tests
+# 1. Self-hosted clip mapping, full asset pack, and legacy helper tests
 # ---------------------------------------------------------------------------
 
 
 def test_self_hosted_clip_mapping_and_asset_subset_integrity() -> None:
+    from lx04_onebot.phonebox.dsh_pet import (
+        preview_mapping_payload,
+        self_hosted_expression_clips,
+        self_hosted_state_clip_pools,
+    )
+
     assert select_self_hosted_clip("idle") == "待机呼吸休闲.webm"
     assert select_self_hosted_clip("listening") == "工作状态-原地踱步张望.webm"
     assert select_self_hosted_clip("thinking") == "工作状态-思考冒泡.webm"
-    assert select_self_hosted_clip("thinking", thinking_stage="synthesizing") == "工作状态-思考冒泡.webm"
+    assert select_self_hosted_clip("thinking", thinking_stage="synthesizing") == "工作状态-忙碌点按.webm"
     assert select_self_hosted_clip("speaking") == "工作状态-雀跃庆祝.webm"
     assert select_self_hosted_clip("error") == "工作状态-垂头叹气冒汗.webm"
     assert select_self_hosted_clip("unknown_state") == "待机呼吸休闲.webm"
 
-    assert len(SELF_HOSTED_CLICK_CLIPS) == 7
-    assert len(SELF_HOSTED_ASSET_FILES) == 12
-    assert set(SELF_HOSTED_STATE_CLIPS.values()) <= set(SELF_HOSTED_ASSET_FILES)
+    asset_files = list_self_hosted_asset_files()
+    click_clips = self_hosted_click_clips()
+    double_clips = self_hosted_double_click_clips()
+    boredom_clips = self_hosted_boredom_clips()
+    pools = self_hosted_state_clip_pools()
+    expr_map = self_hosted_expression_clips()
+    preview = preview_mapping_payload()
+    assert len(asset_files) == 115
+    assert set(SELF_HOSTED_STATE_CLIPS.values()) <= set(asset_files)
+    assert len(pools["idle"]) >= 8
+    assert "悠闲哼歌.webm" in pools["idle"]
+    assert "东张西望.webm" in pools["idle"]
+    assert len(pools["listening"]) >= 3
+    assert len(pools["thinking"]) >= 4
+    assert len(pools["speaking"]) >= 3
+    assert len(pools["error"]) >= 3
+    assert len(expr_map) >= 40
+    assert len(set(expr_map.values())) >= 35  # no mass collapse onto 12 clips
+    assert expr_map["sleeping"] == "睡觉-循环.webm"
+    assert expr_map["drowsy"] == "哈欠连天.webm"
+    assert expr_map["humming"] == "悠闲哼歌.webm"
+    assert preview["click"] == list(click_clips)
+    assert len(click_clips) >= 7
+    assert len(double_clips) == 27
+    assert len(boredom_clips) >= 12
+    assert "玩水枪.webm" in double_clips
+    assert "吃白饭.webm" in boredom_clips
+    assert normalize_pet_clip_name("玩水枪") == "玩水枪.webm"
+    assert normalize_pet_clip_name("no-such-clip") is None
+    catalog = load_animation_catalog()
+    assert any(c.get("id") == "玩耍" for c in catalog.get("categories", []))
+    assert any(c.get("id") == "吃什么" for c in catalog.get("categories", []))
+    assert (ASSETS_ROOT / "TRIGGER-MATRIX.md").is_file()
+    assert (ASSETS_ROOT / "animation-catalog.json").is_file()
 
     webm_dir = ASSETS_ROOT / "webm"
     assert webm_dir.is_dir()
     actual_webms = sorted(p.name for p in webm_dir.glob("*.webm"))
-    assert actual_webms == sorted(SELF_HOSTED_ASSET_FILES)
+    assert actual_webms == sorted(asset_files)
 
-    total_bytes = sum((webm_dir / name).stat().st_size for name in SELF_HOSTED_ASSET_FILES)
-    assert 4_000_000 < total_bytes < 6_000_000  # slim ~5MB subset (never the 52.7MB full pack)
+    total_bytes = sum((webm_dir / name).stat().st_size for name in asset_files)
+    assert 45_000_000 < total_bytes < 70_000_000  # full default-role pack (~56MB)
 
     # Zero dsh-pet JS/runtime files copied into assets dir or third_party/dsh-pet
     assert list(ASSETS_ROOT.rglob("*.js")) == []
@@ -473,8 +514,14 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
             assert "<form" not in html_doc.lower()
             assert "/api/dsh-pet/proxy" not in html_doc
 
-        # 2) All 12 static .webm clips are served directly from :8875 with video/webm + cache header
-        for clip_name in SELF_HOSTED_ASSET_FILES:
+        # 2) Spot-check key clips + one from 玩耍/吃什么 are served as video/webm
+        sample_clips = [
+            "待机呼吸休闲.webm",
+            "玩水枪.webm",
+            "吃白饭.webm",
+            "点击回应-开心跃动.webm",
+        ]
+        for clip_name in sample_clips:
             encoded = urllib.parse.quote(clip_name, safe="")
             st, hdrs, raw_bytes = _http_req(f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}/{encoded}")
             assert st == 200, f"Failed to serve {clip_name}"
@@ -488,9 +535,50 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert dsh_status["mode"] == "self_hosted"
         assert dsh_status["bridge_enabled"] is False
         assert dsh_status["assets"]["assets_ready"] is True
-        assert dsh_status["assets"]["assets_count"] == 12
+        assert dsh_status["assets"]["assets_count"] == 115
         assert dsh_status["probe"]["reachable"] is True
         assert dsh_status["probe"]["mode"] == "self_hosted"
+
+        # 3b) Catalog + active anim push can name a specific clip
+        st, _, catalog = _http_req(f"{base}/api/dsh-pet/catalog")
+        assert st == 200 and catalog["ok"] is True
+        assert "玩耍" in {c["id"] for c in catalog["catalog"]["categories"]}
+        assert "吃什么" in {c["id"] for c in catalog["catalog"]["categories"]}
+        assert "preview" in catalog
+        assert len(catalog["preview"]["state_pools"]["idle"]) >= 8
+        assert len(catalog["preview"]["expression_clips"]) >= 40
+        assert len(catalog["preview"]["click"]) >= 7
+        assert len(catalog["preview"]["double_click"]) == 27
+        st, _, anim = _http_req(
+            f"{base}/api/dsh-pet/anim",
+            method="POST",
+            payload={"clip": "玩水枪", "hold_ms": 5000},
+        )
+        assert st == 200 and anim["ok"] is True
+        assert anim["clip"] == "玩水枪.webm"
+        assert anim["orb"]["pet_anim"]["clip"] == "玩水枪.webm"
+        assert anim["orb"]["pet_anim"]["seq"] >= 1
+        st, _, bad = _http_req(
+            f"{base}/api/dsh-pet/anim",
+            method="POST",
+            payload={"clip": "不存在的片段"},
+        )
+        assert st == 400 and bad["ok"] is False
+
+        # Page distinguishes single vs double poke and schedules boredom.
+        assert "onDoublePoke" in pet_page_html
+        assert "BOREDOM_MS" in pet_page_html or "boredom_ms" in pet_page_html
+        assert "pet_anim" in pet_page_html
+        assert "DOUBLE_CLICK_CLIPS" in pet_page_html
+        assert "handleDoublePoke" in pet_page_html
+        assert "STATE_CLIP_POOLS" in pet_page_html
+        assert "悠闲哼歌.webm" in pet_page_html
+        assert "睡觉-循环.webm" in pet_page_html
+        assert "pickFromStatePool" in pet_page_html
+        assert "expressionExplicit" in pet_page_html or "expression_explicit" in pet_page_html
+        # Non-explicit auto expression must not block idle state-pool rotation.
+        assert "Ignore automatic snapshot.expression" in pet_page_html
+        assert "only explicit wins" in pet_page_html
 
         # 4) Legacy proxy and sync-state endpoints are OFF by default (never call :3080)
         for method, route, body in (

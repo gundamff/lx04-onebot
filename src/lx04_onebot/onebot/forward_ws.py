@@ -18,6 +18,7 @@ from lx04_onebot import __version__
 from lx04_onebot.config import OneBotConfig
 from lx04_onebot.models import AgentReply, AsrTranscript
 from lx04_onebot.onebot.base import AgentGateway
+from lx04_onebot.onebot.proactive_actions import is_proactive_action
 from lx04_onebot.onebot.protocol import (
     OneBotApiRequest,
     build_api_response,
@@ -48,6 +49,10 @@ class OneBotForwardWSServer(AgentGateway):
         self._config = config
         self._on_thinking = on_thinking
         self._on_turn_complete = on_turn_complete
+        self._on_unsolicited_reply: Callable[[AgentReply], Awaitable[None]] | None = None
+        self._on_proactive_action: (
+            Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]] | None
+        ) = None
         self._require_turn_complete = bool(require_turn_complete)
         self._server: StdlibWebSocketServer | None = None
         self._clients: set[StdlibWebSocketConnection] = set()
@@ -147,6 +152,18 @@ class OneBotForwardWSServer(AgentGateway):
     ) -> None:
         self._on_turn_complete = callback
 
+    def set_unsolicited_reply_handler(
+        self,
+        callback: Callable[[AgentReply], Awaitable[None]] | None,
+    ) -> None:
+        self._on_unsolicited_reply = callback
+
+    def set_proactive_action_handler(
+        self,
+        callback: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]] | None,
+    ) -> None:
+        self._on_proactive_action = callback
+
     async def _emit_thinking(self, text: str, stage: str = "thinking_stream") -> None:
         cleaned = (text or "").strip()
         if not cleaned or self._on_thinking is None:
@@ -235,6 +252,61 @@ class OneBotForwardWSServer(AgentGateway):
                 await self._emit_thinking(thought, stage)
             return
 
+        if is_proactive_action(req.action):
+            if self._on_proactive_action is None:
+                await conn.send(
+                    json.dumps(
+                        build_api_response(
+                            None,
+                            echo=req.echo,
+                            status="failed",
+                            retcode=1404,
+                            message=(
+                                f"Proactive action {req.action!r} is not wired on this host "
+                                "(no PreviewRuntime proactive handler)."
+                            ),
+                        ),
+                        ensure_ascii=False,
+                    )
+                )
+                return
+            try:
+                result = self._on_proactive_action(req.action, dict(req.params or {}))
+                if asyncio.iscoroutine(result):
+                    result = await result
+                if not isinstance(result, dict):
+                    result = {"ok": True, "result": result}
+                await conn.send(
+                    json.dumps(build_api_response(result, echo=req.echo), ensure_ascii=False)
+                )
+            except ValueError as exc:
+                await conn.send(
+                    json.dumps(
+                        build_api_response(
+                            None,
+                            echo=req.echo,
+                            status="failed",
+                            retcode=1400,
+                            message=str(exc),
+                        ),
+                        ensure_ascii=False,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                await conn.send(
+                    json.dumps(
+                        build_api_response(
+                            None,
+                            echo=req.echo,
+                            status="failed",
+                            retcode=1500,
+                            message=str(exc) or exc.__class__.__name__,
+                        ),
+                        ensure_ascii=False,
+                    )
+                )
+            return
+
         if req.action in {"send_private_msg", "send_group_msg", "send_msg"}:
             raw_message = req.params.get("message", "")
             raw_text = extract_plain_text(raw_message)
@@ -285,6 +357,8 @@ class OneBotForwardWSServer(AgentGateway):
             self._pending_buffered_reply = ""
             if self._pending_reply and not self._pending_reply.done():
                 self._pending_reply.set_result(reply)
+            elif self._on_unsolicited_reply and reply_text:
+                await self._on_unsolicited_reply(reply)
             if turn_complete_flag is True:
                 await self._emit_turn_complete(
                     {"action": req.action, "reason": "message_turn_complete", "text": reply_text}

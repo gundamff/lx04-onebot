@@ -46,21 +46,24 @@
 ### 工作方式与静态素材子集
 
 - **直接轮询 `/api/orb`**：页面/组件直接轮询宿主机现有的 `/api/orb` 状态快照（并兼容 PhoneBox push），把对话状态映射为对应的本地 `.webm` 片段，静音循环播放（`<video muted playsinline autoplay>`，绝不与音箱自有 TTS 冲突）。
-- **精简 12 段素材子集（约 5.0 MB）**：仅收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0` 默认角色的 12 个 `.webm` 片段，托管于 `src/lx04_onebot/web/static/dsh-pet-assets/webm/`（对外路径 `/static/dsh-pet-assets/webm/`），**不整包搬运约 52.7 MB 全量素材，也不复制任何 `dsh-pet` JS/运行时源码**。
+- **默认角色全量 `.webm` 包（约 56 MB，115 段）**：收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 默认角色动画（catalog 钉在 npm `dsh-pet@0.4.14`），托管于 `src/lx04_onebot/web/static/dsh-pet-assets/webm/`（对外路径 `/static/dsh-pet-assets/webm/`），**不复制任何 `dsh-pet` JS/运行时源码**。分类与触发对照见 [`TRIGGER-MATRIX.md`](../src/lx04_onebot/web/static/dsh-pet-assets/TRIGGER-MATRIX.md)。
 
-| `lx04-onebot` `/api/orb` 状态 | 播放片段（`/static/dsh-pet-assets/webm/`） | 播放方式 |
+| `lx04-onebot` `/api/orb` 状态 / 触发 | 播放片段（`/static/dsh-pet-assets/webm/`） | 播放方式 |
 | :--- | :--- | :--- |
 | `idle` | `待机呼吸休闲.webm` | 循环 |
 | `listening`（唤醒/等待） | `工作状态-原地踱步张望.webm` | 循环 |
 | `thinking` / `synthesizing` | `工作状态-思考冒泡.webm` | 循环 |
 | `speaking` | `工作状态-雀跃庆祝.webm` | 播报期间循环（仅视觉，音箱走自有 TTS） |
 | `error` | `工作状态-垂头叹气冒汗.webm` | 循环 |
-| 本地点按互动（click / poke） | 随机抽取：`点击回应-开心跃动.webm`、`点击回应-挠痒咯咯笑.webm`、`点击回应-害羞惊讶.webm`、`点击回应-傲娇生气.webm`、`点击回应-元气挥手.webm`、`被吓一跳.webm`、`超大伸懒腰.webm` | 单次播放 + Q 弹缩放（v1 仅点击缩放，**不支持拖拽**），播完回到当前状态动画 |
+| 单击屏幕 | `clicks` +「小动作」池随机 | 单次 + Q 弹（**不支持拖拽**） |
+| 双击屏幕（空闲） | 「玩耍」池随机；对话中双击仍为停止回合 | 单次 |
+| 无聊（空闲约 45s） | 「吃什么」/「时节」/「文字」/睡眠等池 | 单次 |
+| 主动推送 `POST /api/dsh-pet/anim` | 任意已收录片段名（可带/不带 `.webm`） | 写入 `pet_anim`，页轮询播放 |
 
 ### 如何在宿主机设置页切换唤醒页（默认仍为 `laoai-orb`）
 
 1. 在电脑浏览器打开 `http://127.0.0.1:8875/phonebox/settings`，进入第 5 步「音箱桌面配置」。
-2. 点选「自托管桌宠」（`laoai-dsh-pet`），可按需点「检查桌宠素材」确认 12/12 本地动画就绪，然后点击「写入音箱桌面」即可自动保存唤醒目标并将桌宠页写入 PhoneBox（保留 `laoai-orb` 及用户已有页面）。
+2. 点选「自托管桌宠」（`laoai-dsh-pet`），可按需点「检查桌宠素材」确认 115/115 本地动画就绪，然后点击「写入音箱桌面」即可自动保存唤醒目标并将桌宠页写入 PhoneBox（保留 `laoai-orb` 及用户已有页面）。
 3. 随时可点选「表情球」（`laoai-orb`）调整角色/画风/变体/配色/脸型并切回默认表情球；预留的外部 DSH 桥接开关（`dsh_pet_bridge_enabled`）**默认关闭**。
 
 ### 12×6 网格布局与可导入示例
@@ -74,7 +77,18 @@
 ### WebView 透明 `.webm` 降级与署名许可
 
 - **性能与 WebView 降级**：页面针对 LX04 512MB 内存做轻量优化，使用双 `<video muted playsinline>` 预加载实现状态切换无缝过渡，静态 `.webm` 返回缓存头减轻重复请求。若目标 WebView 不支持透明 `.webm` 解码或视频加载失败，页面会自动降级为轻量 CSS 表情球占位（仍随 `/api/orb` 状态变色并响应点按 Q 弹）。
-- **署名与许可（CC BY-NC-SA 4.0）**：自托管桌宠页使用的 12 段默认角色动画素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0`（大肥鱼社区二创），遵循 **CC BY-NC-SA 4.0** 许可（公开展示与二创须署名、**禁止商用**、衍生作品须按相同方式共享）；完整片段清单与许可说明见 [`src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md`](../src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md)。`dsh-pet` 上游代码遵循 MIT 许可，本仓库**未复制**其 JS/运行时源码，也不搬运聊天、碎碎念、待办、余额、通知或 dsh-pet 自带 TTS。
+- **署名与许可（CC BY-NC-SA 4.0）**：自托管桌宠页使用的默认角色动画素材源自 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（大肥鱼社区二创，catalog 钉 `0.4.14`），遵循 **CC BY-NC-SA 4.0** 许可（公开展示与二创须署名、**禁止商用**、衍生作品须按相同方式共享）；完整片段清单与许可说明见 [`LICENSE-ASSETS.md`](../src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md)。`dsh-pet` 上游代码遵循 MIT 许可，本仓库**未复制**其 JS/运行时源码，也不搬运聊天、碎碎念、待办、余额、通知或 dsh-pet 自带 TTS。
+- **主动通道（后端无关）**：宿主只编排「说话 / 桌宠片段 / 表情 / 组合」；**业务触发由 agent 后端拥有**（如 DSH 上的 `@goodandready/dsh-cron` HTTP 任务）。完整说明见 [`docs/proactive-channel.md`](proactive-channel.md)。
+  - `GET /api/proactive/capabilities` — 能力与调用方示例
+  - `POST /api/proactive/announce` — body 例：
+    ```json
+    {"text":"该站起来活动一下了。","clip":"超大伸懒腰","keep_orb":true,"source":"backend"}
+    ```
+    内部：先写 `pet_anim`/`expression`，再调音箱 `:8876 /v1/speak`；**仅 clip/expression 时**走 `show-orb(idle)` 并清空字幕，**不会**进入 thinking /「准备播报…」。
+  - `POST /api/proactive/report` — 长任务完成后由**调用方**汇报（宿主无自动挂接）
+  - OneBot：`lx04_proactive_announce` / `lx04_proactive_report`
+  - CLI：`python scripts/proactive_announce.py announce|report|capabilities …`（调试用，不装 OS 计划任务）
+  - 需在 `[proactive] speak_base_url_hint` 配置 `http://<音箱局域网IP>:8876`。
 
 ---
 

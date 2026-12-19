@@ -14,7 +14,7 @@
   - 不将 DroidDeck-LX04 等外部项目整仓合入本仓库。
 - **开源许可与商标合规**：
   - **Aora Bot**：使用官方 MIT 主线 `@aora-bot/element@0.3.0`，保留 [`third_party/aora-bot/`](third_party/aora-bot/) 中的 `LICENSE` 与 `TRADEMARKS.md`；产品名保持「老爱桌面」，不以 Aora Bot 命名产品，不使用其官方 logo 作产品图标，对外按要求标注 **Powered by Aora Bot**。
-  - **自托管桌宠素材（`dsh-pet`）**：[`src/lx04_onebot/web/static/dsh-pet-assets/`](src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md) 仅收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) `v0.4.0` 默认角色的 12 段精简 `.webm` 子集（遵循 **CC BY-NC-SA 4.0** 非商用共享协议）。不复制 `dsh-pet` JS/运行时源码，不整包 vendor 全量素材。
+  - **自托管桌宠素材（`dsh-pet`）**：[`src/lx04_onebot/web/static/dsh-pet-assets/`](src/lx04_onebot/web/static/dsh-pet-assets/LICENSE-ASSETS.md) 收录 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 默认角色全量 `.webm`（catalog 钉 npm `0.4.14`，**CC BY-NC-SA 4.0**）。不复制 `dsh-pet` JS/运行时源码；触发对照见同目录 `TRIGGER-MATRIX.md`。
   - **根目录许可**：当前阶段仓库根目录暂不添加 `LICENSE` 或 `NOTICE` 文件（由单元测试校验）。
 
 ---

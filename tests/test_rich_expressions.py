@@ -119,7 +119,14 @@ def test_runtime_explicit_expression_not_rotated(tmp_path: Path, monkeypatch: An
 
 def test_dsh_pet_distinct_resting_clips() -> None:
     clips = distinct_self_hosted_clips_for_group("resting")
-    assert set(clips) == {"待机呼吸休闲.webm", "超大伸懒腰.webm"}
+    # Full-pack mapping: each resting expression id gets its own clip (no 12-clip collapse).
+    assert len(clips) >= 6
+    assert "待机呼吸休闲.webm" in clips
+    assert "睡觉-循环.webm" in clips
+    assert "哈欠连天.webm" in clips
+    assert "超大伸懒腰.webm" in clips
+    assert "睡觉-起来.webm" in clips
+    assert "睡觉-开始.webm" in clips
 
 
 def test_runtime_expression_override_and_clear(tmp_path: Path) -> None:
@@ -146,10 +153,11 @@ def test_widgets_consume_snapshot_expression() -> None:
     assert "lastExpression = String(s.expression" in orb
     assert "data-expression-explicit" in orb
     pet = build_dsh_pet_page_config("http://127.0.0.1:8875")["widgets"][0]["options"]["html"]
-    assert "pickClipForState(st, tg, curExpression)" in pet
+    assert "pickClipForState(st, tg, curExpression, curExpressionExplicit)" in pet
     assert "curExpression = String(s.expression" in pet
     assert "curExpressionExplicit" in pet
     assert "restartClipRotateTimer" in pet
+    assert "Ignore automatic snapshot.expression" in pet
     assert '"celebrate"' in pet and '"laughing"' in pet
 
 
