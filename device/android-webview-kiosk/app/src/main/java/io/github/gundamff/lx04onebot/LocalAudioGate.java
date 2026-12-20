@@ -1,9 +1,14 @@
 package io.github.gundamff.lx04onebot;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -33,6 +38,14 @@ public final class LocalAudioGate {
     public static final String ACTION_AUDIO_RESTORE = "io.github.gundamff.lx04onebot.ACTION_AUDIO_RESTORE";
 
     private static final long DEFAULT_WATCHDOG_MS = 90_000L;
+    private static final String PREFS_NAME = "lx04_local_audio_gate";
+    private static final String PREF_RT_MUSIC_BASELINE = "rt_music_baseline";
+    private static final String PREF_RT_SUPPRESSED = "rt_streams_suppressed";
+    private static final String ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION";
+    private static final String EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE";
+    private static final String EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE";
+    private static final String EXTRA_PREV_VOLUME_STREAM_VALUE =
+            "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE";
     private static final Pattern PARCEL = Pattern.compile(
             "Parcel\\(\\s*([0-9a-fA-F]{8})(?:\\s+([0-9a-fA-F]{8}))?",
             Pattern.CASE_INSENSITIVE);
@@ -52,8 +65,45 @@ public final class LocalAudioGate {
     private volatile Context appContext;
     private boolean realtimeStreamsSuppressed = false;
     private final Map<Integer, Integer> realtimeSavedSpeakerVolumes = new LinkedHashMap<>();
+    /** User-facing STREAM_MUSIC target while suppressed (survives re-clamp to mute stock prompts). */
+    private int realtimeUserMusicVolume = -1;
+    private boolean realtimeVolumeReceiverRegistered = false;
+    /** Pending (oldHw,newHw) from our own setStreamVolume; VOLUME_CHANGED is async. */
+    private int realtimePendingSelfOldVol = -1;
+    private int realtimePendingSelfNewVol = -1;
+    private long realtimePendingSelfUntilUptimeMs = 0L;
+    private long realtimeLastProviderAdjustUptimeMs = 0L;
+    private BroadcastReceiver realtimeVolumeReceiver;
+    private RealtimeVolumeKeySession realtimeVolumeKeySession;
 
-    private LocalAudioGate() {}
+    private LocalAudioGate() {
+        realtimeVolumeKeySession =
+                new RealtimeVolumeKeySession(
+                        new RealtimeVolumeKeySession.Listener() {
+                            @Override
+                            public void onVolumeKeyDirection(int direction) {
+                                io.execute(() -> handleRealtimeVolumeKeyDirection(direction));
+                            }
+
+                            @Override
+                            public int getUserMusicTarget() {
+                                synchronized (lock) {
+                                    return realtimeUserMusicVolume > 0 ? realtimeUserMusicVolume : 1;
+                                }
+                            }
+
+                            @Override
+                            public int getUserMusicMax() {
+                                Context ctx = appContext;
+                                AudioManager am =
+                                        ctx != null
+                                                ? (AudioManager)
+                                                        ctx.getSystemService(Context.AUDIO_SERVICE)
+                                                : null;
+                                return RealtimeVolumeKeySession.resolveMusicMaxVolume(am);
+                            }
+                        });
+    }
 
     public static LocalAudioGate get() {
         return INSTANCE;
@@ -65,6 +115,7 @@ public final class LocalAudioGate {
         }
         Context app = context.getApplicationContext();
         appContext = app != null ? app : context;
+        recoverStaleRealtimeStreamSuppressLocked();
     }
 
     public boolean isMuted() {
@@ -131,10 +182,16 @@ public final class LocalAudioGate {
                             + " reason=" + reason + " " + t);
                 }
             }
+            Integer savedMusic = realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC);
+            realtimeUserMusicVolume = savedMusic != null ? savedMusic : -1;
+            persistRealtimeSuppressStateLocked();
             realtimeStreamsSuppressed = true;
+            registerRealtimeVolumeListenerLocked();
+            registerRealtimeVolumeKeySessionLocked();
             Log.i(TAG, "realtime non-voice streams suppressed reason=" + reason
                     + " streams=" + realtimeSavedSpeakerVolumes.size()
-                    + " saved=" + realtimeSavedSpeakerVolumes);
+                    + " saved=" + realtimeSavedSpeakerVolumes
+                    + " userMusicTarget=" + realtimeUserMusicVolume);
             return true;
         }
     }
@@ -145,9 +202,15 @@ public final class LocalAudioGate {
         }
     }
 
-    /** Saved user STREAM_MUSIC speaker index while suppressed, for downlink gain scaling. */
+    /**
+     * Effective STREAM_MUSIC speaker index for downlink gain and end-of-session restore.
+     * While suppressed this tracks in-session volume-key adjustments, not the muted hardware level.
+     */
     public int getSavedMusicSpeakerVolume(int fallback) {
         synchronized (lock) {
+            if (realtimeStreamsSuppressed && realtimeUserMusicVolume > 0) {
+                return realtimeUserMusicVolume;
+            }
             Integer saved = realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC);
             return saved != null ? saved : fallback;
         }
@@ -159,28 +222,342 @@ public final class LocalAudioGate {
         }
         Context ctx = appContext;
         AudioManager am = ctx != null ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
+        unregisterRealtimeVolumeListenerLocked();
+        unregisterRealtimeVolumeKeySessionLocked();
+        realtimeLastProviderAdjustUptimeMs = 0L;
         if (am != null) {
             for (Map.Entry<Integer, Integer> entry : realtimeSavedSpeakerVolumes.entrySet()) {
+                int stream = entry.getKey();
+                int baseline = entry.getValue();
+                int restoreIndex = baseline;
+                if (stream == AudioManager.STREAM_MUSIC && realtimeUserMusicVolume > 0) {
+                    restoreIndex = realtimeUserMusicVolume;
+                }
                 try {
-                    am.setStreamVolume(entry.getKey(), entry.getValue(), 0);
+                    int curHw = readSpeakerVolume(am, stream);
+                    if (curHw < 0) {
+                        curHw = am.getStreamVolume(stream);
+                    }
+                    if (curHw >= 0 && curHw != restoreIndex) {
+                        noteSelfInitiatedMusicVolumeWriteLocked(curHw, restoreIndex);
+                    }
+                    am.setStreamVolume(stream, restoreIndex, 0);
                 } catch (Throwable t) {
-                    Log.w(TAG, "realtime stream restore failed stream=" + entry.getKey()
+                    Log.w(TAG, "realtime stream restore failed stream=" + stream
                             + " reason=" + reason + " " + t);
                 }
-            }
-            for (Map.Entry<Integer, Integer> entry : realtimeSavedSpeakerVolumes.entrySet()) {
-                int actual = readSpeakerVolume(am, entry.getKey());
-                if (actual >= 0 && actual != entry.getValue()) {
-                    Log.w(TAG, "realtime stream restore mismatch stream=" + entry.getKey()
-                            + " expected=" + entry.getValue() + " actual=" + actual
-                            + " reason=" + reason);
+                try {
+                    int actual = readSpeakerVolume(am, stream);
+                    if (actual >= 0 && actual != restoreIndex) {
+                        Log.w(TAG, "realtime stream restore mismatch stream=" + stream
+                                + " expected=" + restoreIndex + " baseline=" + baseline
+                                + " actual=" + actual + " reason=" + reason);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         }
         realtimeSavedSpeakerVolumes.clear();
+        realtimeUserMusicVolume = -1;
+        clearSelfInitiatedMusicVolumeWriteLocked();
+        clearRealtimeSuppressPersistLocked();
         realtimeStreamsSuppressed = false;
         Log.i(TAG, "realtime non-voice streams restored reason=" + reason);
         return true;
+    }
+
+    private void registerRealtimeVolumeListenerLocked() {
+        if (realtimeVolumeReceiverRegistered) {
+            return;
+        }
+        Context ctx = appContext;
+        if (ctx == null) {
+            return;
+        }
+        if (realtimeVolumeReceiver == null) {
+            realtimeVolumeReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || !ACTION_VOLUME_CHANGED.equals(intent.getAction())) {
+                        return;
+                    }
+                    int stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1);
+                    if (stream != AudioManager.STREAM_MUSIC) {
+                        return;
+                    }
+                    int newVol = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1);
+                    int oldVol = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1);
+                    if (newVol < 0 || oldVol < 0) {
+                        return;
+                    }
+                    io.execute(() -> handleRealtimeMusicVolumeChanged(newVol, oldVol));
+                }
+            };
+        }
+        try {
+            IntentFilter filter = new IntentFilter(ACTION_VOLUME_CHANGED);
+            ctx.registerReceiver(realtimeVolumeReceiver, filter);
+            realtimeVolumeReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime volume listener register failed " + t);
+        }
+    }
+
+    private void unregisterRealtimeVolumeListenerLocked() {
+        if (!realtimeVolumeReceiverRegistered) {
+            return;
+        }
+        Context ctx = appContext;
+        if (ctx != null && realtimeVolumeReceiver != null) {
+            try {
+                ctx.unregisterReceiver(realtimeVolumeReceiver);
+            } catch (Throwable t) {
+                Log.w(TAG, "realtime volume listener unregister failed " + t);
+            }
+        }
+        realtimeVolumeReceiverRegistered = false;
+    }
+
+    private void registerRealtimeVolumeKeySessionLocked() {
+        Context ctx = appContext;
+        if (ctx == null || realtimeVolumeKeySession == null) {
+            return;
+        }
+        try {
+            realtimeVolumeKeySession.start(ctx);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime volume key session register failed " + t);
+        }
+    }
+
+    private void unregisterRealtimeVolumeKeySessionLocked() {
+        if (realtimeVolumeKeySession == null) {
+            return;
+        }
+        try {
+            realtimeVolumeKeySession.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime volume key session unregister failed " + t);
+        }
+    }
+
+    private void syncRealtimeVolumeKeySessionLocked(AudioManager am) {
+        if (realtimeVolumeKeySession == null || !realtimeStreamsSuppressed) {
+            return;
+        }
+        int max =
+                am != null
+                        ? RealtimeVolumeKeySession.resolveMusicMaxVolume(am)
+                        : 20;
+        int target = realtimeUserMusicVolume > 0 ? realtimeUserMusicVolume : 1;
+        realtimeVolumeKeySession.syncUserTarget(target, max);
+    }
+
+    private void handleRealtimeVolumeKeyDirection(int direction) {
+        synchronized (lock) {
+            if (!realtimeStreamsSuppressed) {
+                return;
+            }
+            Context ctx = appContext;
+            AudioManager am =
+                    ctx != null
+                            ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE)
+                            : null;
+            if (am == null) {
+                return;
+            }
+            int max = RealtimeVolumeKeySession.resolveMusicMaxVolume(am);
+            int minTarget = 1;
+            int prev = realtimeUserMusicVolume;
+            int newTarget =
+                    RealtimeMusicVolumeLogic.applyDirectionDeltaToTarget(
+                            realtimeUserMusicVolume, direction, minTarget, max);
+            if (newTarget == prev) {
+                return;
+            }
+            realtimeLastProviderAdjustUptimeMs = SystemClock.uptimeMillis();
+            realtimeUserMusicVolume = newTarget;
+            persistRealtimeSuppressStateLocked();
+            syncRealtimeVolumeKeySessionLocked(am);
+            Log.i(TAG,
+                    "realtime user music volume key dir=" + direction + " target=" + newTarget);
+            try {
+                reclampMusicStreamToSuppressFloorLocked(am);
+            } catch (Throwable t) {
+                Log.w(TAG, "realtime music re-clamp failed " + t);
+            }
+        }
+    }
+
+    private void handleRealtimeMusicVolumeChanged(int newVol, int oldVol) {
+        synchronized (lock) {
+            if (!realtimeStreamsSuppressed) {
+                return;
+            }
+            if (newVol == oldVol) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAfterProviderAdjust(
+                    now,
+                    realtimeLastProviderAdjustUptimeMs,
+                    RealtimeMusicVolumeLogic.DEFAULT_PROVIDER_COALESCE_WINDOW_MS)) {
+                return;
+            }
+            if (RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAsSelfWrite(
+                    oldVol,
+                    newVol,
+                    realtimePendingSelfOldVol,
+                    realtimePendingSelfNewVol,
+                    now,
+                    realtimePendingSelfUntilUptimeMs)) {
+                realtimePendingSelfUntilUptimeMs =
+                        RealtimeMusicVolumeLogic.pendingAfterSelfWriteBroadcast(
+                                oldVol,
+                                newVol,
+                                realtimePendingSelfOldVol,
+                                realtimePendingSelfNewVol,
+                                now,
+                                realtimePendingSelfUntilUptimeMs);
+                realtimePendingSelfOldVol = -1;
+                realtimePendingSelfNewVol = -1;
+                return;
+            }
+            Context ctx = appContext;
+            AudioManager am = ctx != null
+                    ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
+            if (am == null) {
+                return;
+            }
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) {
+                max = 20;
+            }
+            int minTarget = 1;
+            int newTarget = RealtimeMusicVolumeLogic.applyRelativeHwChangeToTarget(
+                    realtimeUserMusicVolume, oldVol, newVol, minTarget, max);
+            realtimeUserMusicVolume = newTarget;
+            persistRealtimeSuppressStateLocked();
+            syncRealtimeVolumeKeySessionLocked(am);
+            Log.i(TAG, "realtime user music volume adjusted target=" + newTarget
+                    + " hwChange=" + oldVol + "->" + newVol);
+            try {
+                reclampMusicStreamToSuppressFloorLocked(am);
+            } catch (Throwable t) {
+                Log.w(TAG, "realtime music re-clamp failed " + t);
+            }
+        }
+    }
+
+    private void noteSelfInitiatedMusicVolumeWriteLocked(int fromHw, int toHw) {
+        realtimePendingSelfOldVol = fromHw;
+        realtimePendingSelfNewVol = toHw;
+        realtimePendingSelfUntilUptimeMs =
+                SystemClock.uptimeMillis()
+                        + RealtimeMusicVolumeLogic.DEFAULT_SELF_WRITE_IGNORE_WINDOW_MS;
+    }
+
+    private void clearSelfInitiatedMusicVolumeWriteLocked() {
+        realtimePendingSelfOldVol = -1;
+        realtimePendingSelfNewVol = -1;
+        realtimePendingSelfUntilUptimeMs = 0L;
+    }
+
+    private int resolveSuppressFloorHwLocked(AudioManager am) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                return am.getStreamMinVolume(AudioManager.STREAM_MUSIC);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 1;
+    }
+
+    private void reclampMusicStreamToSuppressFloorLocked(AudioManager am) {
+        int hw = readSpeakerVolume(am, AudioManager.STREAM_MUSIC);
+        if (hw < 0) {
+            hw = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        }
+        if (hw > 0) {
+            int floor = resolveSuppressFloorHwLocked(am);
+            noteSelfInitiatedMusicVolumeWriteLocked(hw, floor);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+        }
+    }
+
+    private SharedPreferences prefsLocked() {
+        Context ctx = appContext;
+        return ctx != null ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
+    }
+
+    private void persistRealtimeSuppressStateLocked() {
+        SharedPreferences prefs = prefsLocked();
+        if (prefs == null) {
+            return;
+        }
+        Integer baseline = realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC);
+        int target = realtimeUserMusicVolume > 0 ? realtimeUserMusicVolume
+                : (baseline != null ? baseline : -1);
+        prefs.edit()
+                .putBoolean(PREF_RT_SUPPRESSED, true)
+                .putInt(PREF_RT_MUSIC_BASELINE, baseline != null ? baseline : -1)
+                .putInt("rt_music_user_target", target)
+                .apply();
+    }
+
+    private void clearRealtimeSuppressPersistLocked() {
+        SharedPreferences prefs = prefsLocked();
+        if (prefs == null) {
+            return;
+        }
+        prefs.edit()
+                .remove(PREF_RT_SUPPRESSED)
+                .remove(PREF_RT_MUSIC_BASELINE)
+                .remove("rt_music_user_target")
+                .apply();
+    }
+
+    /**
+     * After process death, lift STREAM_MUSIC off the suppress floor using persisted user/baseline.
+     * Skipped while a suppress session is active ({@link #realtimeStreamsSuppressed}). Does not run
+     * on every {@link #init} when prefs are empty; only stale crash markers trigger a one-shot restore.
+     */
+    private void recoverStaleRealtimeStreamSuppressLocked() {
+        if (realtimeStreamsSuppressed) {
+            return;
+        }
+        SharedPreferences prefs = prefsLocked();
+        if (prefs == null || !prefs.getBoolean(PREF_RT_SUPPRESSED, false)) {
+            return;
+        }
+        int baseline = prefs.getInt(PREF_RT_MUSIC_BASELINE, -1);
+        int userTarget = prefs.getInt("rt_music_user_target", baseline);
+        int restoreIndex = userTarget > 0 ? userTarget : baseline;
+        if (restoreIndex <= 0) {
+            clearRealtimeSuppressPersistLocked();
+            return;
+        }
+        Context ctx = appContext;
+        AudioManager am = ctx != null
+                ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
+        if (am == null) {
+            return;
+        }
+        try {
+            int cur = readSpeakerVolume(am, AudioManager.STREAM_MUSIC);
+            if (cur < 0) {
+                cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            }
+            if (cur >= 0 && cur != restoreIndex) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, restoreIndex, 0);
+                Log.w(TAG, "recovered stale realtime STREAM_MUSIC suppress cur=" + cur
+                        + " restored=" + restoreIndex);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "stale realtime suppress recovery failed " + t);
+        } finally {
+            clearRealtimeSuppressPersistLocked();
+        }
     }
 
     private static int readSpeakerVolume(AudioManager am, int stream) {
