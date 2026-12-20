@@ -69,3 +69,37 @@ def test_boot_does_not_launch_ui_and_host_watch_returns_to_native_xiaomi() -> No
 
     assert "boolean probeHostReachable(String baseUrl, int timeoutMs)" in host_src
     assert 'base + "/api/orb"' in host_src
+    assert "NativeXiaoaiHandoff.orbProbeBodyLooksValid(body)" in host_src
+    assert "code != 200" in host_src
+
+    handoff_src = (APK_JAVA_DIR / "NativeXiaoaiHandoff.java").read_text(encoding="utf-8")
+    assert "PLAY_AUDIO" in handoff_src
+    assert "allowMicolauncherPlayAudioBestEffort" in handoff_src
+    assert "clearAivsLoopbackForStockCloudBestEffort" in handoff_src
+    assert "restoreRealtimeAivsLoopbackBestEffort" in handoff_src
+    assert "restartMicoLauncherBestEffort" in handoff_src
+
+    assert "firstNonEmpty(cfg.hostOrigin, cfg.phoneboxAgentUrl)" in service_src
+    assert "releaseNativeXiaoaiPlaybackBestEffort" in service_src
+    assert "reinforceNativeXiaoaiHandoff" in service_src
+    assert "aivsRelayPassthroughForNativeFallback" in service_src
+    assert "AivsLoopbackRelay" in service_src
+    assert "host_online_restore_aivs_loopback" in service_src
+    assert "applyRestoreRealtimeAivsLoopback" in service_src
+    assert "aivsRelayPassthrough=" in service_src
+    assert "nativeStockCloudHandoffReady" in service_src
+    assert "continues_for_duplex_fallback" not in service_src
+    assert "clearAivsLoopbackViaSuVerified" in handoff_src
+    assert "isAivsPersistManagedByRootGuard" in handoff_src
+    assert "aivsGuardManaged" in service_src
+    assert "skipped=aivs_root_guard" in service_src
+
+    relay_src = (APK_JAVA_DIR / "AivsLoopbackRelay.java").read_text(encoding="utf-8")
+    assert "probeLoopbackBindOk" in relay_src
+    assert "relayBidirectional" in relay_src or "AivsRelay-c2u" in relay_src
+    assert "untrusted_app" in handoff_src or "AivsLoopbackRelay" in handoff_src
+    assert "PASSTHROUGH" in relay_src
+    assert "SINK" in relay_src
+    assert "writePersistAivsIpVerified" in handoff_src
+    assert "enterHostOfflineNativeHandoff" in service_src
+    assert "exitHostOfflineNativeHandoff" in service_src

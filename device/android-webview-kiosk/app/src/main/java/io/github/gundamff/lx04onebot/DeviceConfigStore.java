@@ -130,6 +130,13 @@ final class DeviceConfigStore {
         return val;
     }
 
+    void invalidateAivsIpCache() {
+        synchronized (lock) {
+            cachedAivsIp = null;
+            cachedAivsIpAtMs = 0L;
+        }
+    }
+
     private SpeakerApiContract.SyncedDeviceConfig loadConfigFromPrefs() {
         if (appContext == null) {
             return SpeakerApiContract.SyncedDeviceConfig.empty();

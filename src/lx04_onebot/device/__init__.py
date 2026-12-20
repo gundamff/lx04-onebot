@@ -1,0 +1,1 @@
+"""Device-side helpers (root daemons, deploy contracts)."""
