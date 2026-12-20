@@ -92,8 +92,13 @@ final class LocalWakeStateMachine {
     private int activeLocalRealtimeEpoch = 0;
     private int activeTurnEpoch = 0;
     private Cancellable pendingWakeAckMute;
-    /** While true, logcat wake lines are ignored (PC host offline — native XiaoAI owns the session). */
+    /** While true, logcat wake lines may be ignored (PC host offline handoff). */
     private boolean hostOfflineNativeHandoff = false;
+    /**
+     * When {@link #hostOfflineNativeHandoff} is true and this is true, stock MicoLauncher owns wake
+     * (persist cleared or loopback relay listening). When false, local wake/duplex may answer.
+     */
+    private boolean hostOfflineNativeStockCloudExpected = true;
 
     LocalWakeStateMachine(
             SpeakerApiContract.SyncedDeviceConfig initialConfig,
@@ -191,6 +196,7 @@ final class LocalWakeStateMachine {
     void enterHostOfflineNativeHandoff(String reason) {
         synchronized (lock) {
             hostOfflineNativeHandoff = true;
+            hostOfflineNativeStockCloudExpected = true;
             activeLocalRealtimeEpoch = 0;
             activeTurnEpoch = 0;
             pendingSingleDeviceTriggerMs = 0L;
@@ -205,9 +211,16 @@ final class LocalWakeStateMachine {
         );
     }
 
+    void setHostOfflineNativeStockCloudExpected(boolean expected) {
+        synchronized (lock) {
+            hostOfflineNativeStockCloudExpected = expected;
+        }
+    }
+
     void exitHostOfflineNativeHandoff(String reason) {
         synchronized (lock) {
             hostOfflineNativeHandoff = false;
+            hostOfflineNativeStockCloudExpected = true;
         }
         actions.logTimeline(
                 getCurrentEpoch(),
@@ -250,7 +263,7 @@ final class LocalWakeStateMachine {
     }
 
     String onLogcatLine(String line, long nowMs) {
-        if (isHostOfflineNativeHandoff()) {
+        if (isHostOfflineNativeHandoff() && hostOfflineNativeStockCloudExpected) {
             return "native_handoff_ignored";
         }
         LocalWakeParser.ParsedEvent ev = LocalWakeParser.parse(line);

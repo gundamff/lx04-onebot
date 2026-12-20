@@ -713,6 +713,19 @@ public final class WakeStateMachineHarness {
             check("native_handoff_ignored".equals(rNative), "host offline handoff must ignore wake logcat, got=" + rNative);
             sm.exitHostOfflineNativeHandoff("test_host_online");
 
+            sm.updateConfig(makeRealtimeConfig(SpeakerApiContract.WAKE_POLICY_ARBITRATION_WON));
+            clock.advanceTo(clock.nowMs() + 5000L);
+            sm.enterHostOfflineNativeHandoff("test_host_offline_no_stock");
+            sm.setHostOfflineNativeStockCloudExpected(false);
+            voiceStarted[0] = new CountDownLatch(1);
+            String rDuplex = sm.onLogcatLine(
+                    "12-14 18:03:10.000  1000  1001 I MICO.wake: from(1)=MDSPPECH WAKEUP_NORMAL",
+                    clock.nowMs() + 10_000L
+            );
+            check(!"native_handoff_ignored".equals(rDuplex), "duplex fallback must not ignore wake, got=" + rDuplex);
+            check(voiceStarted[0].await(2, TimeUnit.SECONDS), "duplex fallback must start realtime voice");
+            sm.exitHostOfflineNativeHandoff("test_host_online_duplex");
+
             System.out.println("ALL_JAVA_WAKE_SM_CHECKS_OK");
         } finally {
             voicePool.shutdownNow();

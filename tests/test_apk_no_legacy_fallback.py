@@ -87,8 +87,13 @@ def test_boot_does_not_launch_ui_and_host_watch_returns_to_native_xiaomi() -> No
     assert "host_online_restore_aivs_loopback" in service_src
     assert "applyRestoreRealtimeAivsLoopback" in service_src
     assert "aivsRelayPassthrough=" in service_src
+    assert "nativeStockCloudHandoffReady" in service_src
+    assert "setHostOfflineNativeStockCloudExpected" in service_src
+    assert "clearAivsLoopbackViaSuVerified" in handoff_src
 
     relay_src = (APK_JAVA_DIR / "AivsLoopbackRelay.java").read_text(encoding="utf-8")
+    assert "probeLoopbackBindOk" in relay_src
+    assert "relayBidirectional" in relay_src or "AivsRelay-c2u" in relay_src
     assert "untrusted_app" in handoff_src or "AivsLoopbackRelay" in handoff_src
     assert "PASSTHROUGH" in relay_src
     assert "SINK" in relay_src

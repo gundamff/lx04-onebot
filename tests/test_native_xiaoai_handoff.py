@@ -50,6 +50,13 @@ public final class NativeXiaoaiHandoffHarness {
                 "speech.ai.xiaomi.com");
         String rw = new String(rewritten, java.nio.charset.StandardCharsets.US_ASCII);
         check(rw.contains("Host: speech.ai.xiaomi.com"), "rewrite Host header");
+        byte[] wsPeek =
+                "GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nUpgrade: websocket\\r\\n\\r\\n"
+                        .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        AivsLoopbackRelay.UpstreamEndpoint ep =
+                AivsLoopbackRelay.resolveUpstreamEndpoint(wsPeek, "speech.ai.xiaomi.com");
+        check(ep.tls && ep.port == 443, "websocket upgrade must target tls:443");
+        check(!NativeXiaoaiHandoff.resolveStockAivsUpstreamHost("").isEmpty(), "upstream still resolved");
         System.out.println("ALL_NATIVE_XIAOAI_HANDOFF_CHECKS_OK");
     }
 

@@ -113,6 +113,8 @@ public class KioskKeepAliveService extends Service {
      * {@code 127.0.0.1} on untrusted_app).
      */
     private volatile boolean aivsRelayPassthroughForNativeFallback = false;
+    /** True when persist was cleared or loopback :80 relay is listening — stock native cloud can work. */
+    private volatile boolean nativeStockCloudHandoffReady = false;
     private final AivsLoopbackRelay aivsLoopbackRelay = new AivsLoopbackRelay();
     private static final long HOST_WATCH_INITIAL_DELAY_MS = 800L;
     private static final long HOST_WATCH_INTERVAL_MS = 4000L;
@@ -223,7 +225,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive) {
+                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
                         Log.i(TAG_API, "skip local realtime start: native fallback active");
                         return;
                     }
@@ -291,7 +293,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive) {
+                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
                         return;
                     }
                     try {
@@ -336,7 +338,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive) {
+                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
                         return;
                     }
                     long t0 = SystemClock.elapsedRealtime();
@@ -434,7 +436,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive) {
+                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
                         return;
                     }
                     long t0 = SystemClock.elapsedRealtime();
@@ -497,7 +499,7 @@ public class KioskKeepAliveService extends Service {
 
             @Override
             public void reassertPhoneBoxOnDemand() {
-                if (nativeFallbackActive) {
+                if (nativeFallbackActive && nativeStockCloudHandoffReady) {
                     return;
                 }
                 if (conversationOverlay != null) {
@@ -1172,6 +1174,11 @@ public class KioskKeepAliveService extends Service {
 
     private void onHostReachability(boolean reachable) {
         if (reachable) {
+            aivsRelayPassthroughForNativeFallback = false;
+            try {
+                aivsLoopbackRelay.stop();
+            } catch (Throwable ignored) {
+            }
             boolean firstKnown = !hostReachabilityKnown;
             boolean wasOffline = hostReachabilityKnown && !hostOnline;
             hostReachabilityKnown = true;
@@ -1179,6 +1186,7 @@ public class KioskKeepAliveService extends Service {
             if (firstKnown || wasOffline || nativeFallbackActive) {
                 boolean wasNativeFallback = nativeFallbackActive;
                 nativeFallbackActive = false;
+                nativeStockCloudHandoffReady = false;
                 if (localWakeStateMachine != null) {
                     localWakeStateMachine.exitHostOfflineNativeHandoff("host_online");
                 }
@@ -1219,12 +1227,6 @@ public class KioskKeepAliveService extends Service {
     private void enterNativeXiaomiFallback(String reason) {
         nativeFallbackActive = true;
         try {
-            if (localWakeWatcher != null) {
-                localWakeWatcher.stop();
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
             if (localWakeStateMachine != null) {
                 localWakeStateMachine.enterHostOfflineNativeHandoff(reason);
                 localWakeStateMachine.cancelPendingWakeAckMute("host_offline_native");
@@ -1244,6 +1246,7 @@ public class KioskKeepAliveService extends Service {
         } catch (Throwable ignored) {
         }
         runNativeXiaoaiHandoffPolicyBlocking("host_offline_native");
+        syncHostOfflineWakeWatcherPolicy();
         Log.i(TAG_API, "host unreachable; returning to native Xiaomi Xiaoai launcher");
         DuplexTimelineLogger.log(
                 this,
@@ -1251,10 +1254,27 @@ public class KioskKeepAliveService extends Service {
                 0L,
                 "host_offline_native_fallback",
                 "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
-                        + " localWake=stopped action=launch_mico_launcher+release_playback"
+                        + " nativeStockCloudReady=" + nativeStockCloudHandoffReady
+                        + " localWake="
+                        + (nativeStockCloudHandoffReady ? "stopped" : "continues_for_duplex_fallback")
+                        + " action=launch_mico_launcher+release_playback"
                         + " aivsRelayPassthrough=" + aivsRelayPassthroughForNativeFallback
         );
         launchNativeXiaomiHome();
+    }
+
+    private void syncHostOfflineWakeWatcherPolicy() {
+        try {
+            if (localWakeWatcher == null) {
+                return;
+            }
+            if (nativeFallbackActive && !nativeStockCloudHandoffReady) {
+                localWakeWatcher.start();
+            } else if (nativeFallbackActive) {
+                localWakeWatcher.stop();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void reinforceNativeXiaoaiHandoff(String reason) {
@@ -1327,12 +1347,14 @@ public class KioskKeepAliveService extends Service {
         }
         boolean relayPassthrough = false;
         boolean relayBindOk = false;
+        String relayBindFailure = "";
         if (!propCleared
                 && NativeXiaoaiHandoff.shouldClearAivsLoopbackForStockCloud(aivsBefore)) {
             try {
                 aivsLoopbackRelay.stop();
                 String upstream = resolveStockAivsUpstreamForRelay();
                 relayBindOk = aivsLoopbackRelay.startPassthrough(upstream);
+                relayBindFailure = aivsLoopbackRelay.lastBindFailure();
                 relayPassthrough = relayBindOk;
             } catch (Throwable ignored) {
             }
@@ -1343,6 +1365,10 @@ public class KioskKeepAliveService extends Service {
             }
         }
         aivsRelayPassthroughForNativeFallback = relayPassthrough;
+        nativeStockCloudHandoffReady = propCleared || relayPassthrough;
+        if (localWakeStateMachine != null) {
+            localWakeStateMachine.setHostOfflineNativeStockCloudExpected(nativeStockCloudHandoffReady);
+        }
         if (propCleared) {
             DeviceConfigStore store = deviceConfigStore;
             if (store != null) {
@@ -1358,8 +1384,14 @@ public class KioskKeepAliveService extends Service {
                         + " aivsRelayPassthrough=" + relayPassthrough
                         + " aivsRelayListening=" + aivsLoopbackRelay.isListening()
                         + " aivsRelayBindOk=" + relayBindOk
+                        + " aivsRelayBindFailure=" + relayBindFailure
+                        + " nativeStockCloudReady=" + nativeStockCloudHandoffReady
+                        + " loopbackBindProbeOk=" + AivsLoopbackRelay.probeLoopbackBindOk()
                         + " aivsNow=" + NativeXiaoaiHandoff.readPersistAivsIpBestEffort()
         );
+        if (nativeFallbackActive) {
+            syncHostOfflineWakeWatcherPolicy();
+        }
     }
 
     private String resolveStockAivsUpstreamForRelay() {

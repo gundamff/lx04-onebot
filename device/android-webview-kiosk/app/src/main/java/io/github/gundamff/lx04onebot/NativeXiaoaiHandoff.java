@@ -18,12 +18,20 @@ final class NativeXiaoaiHandoff {
     private static final String[] STOCK_AIVS_UPSTREAM_PROP_KEYS = {
             "persist.mi.aivs.default.ip",
             "persist.mi.aivs.default.host",
+            "persist.mi.aivs.host",
             "ro.mi.aivs.host",
             "ro.miui.aivs.host",
     };
 
+    private static final String[] STOCK_AIVS_UPSTREAM_FALLBACKS = {
+            "access.speech.ai.xiaomi.com",
+            "speech.ai.xiaomi.com",
+    };
+
     /** Last-resort hostname when props/sync hint are absent (stock cloud, not loopback). */
-    static final String STOCK_AIVS_UPSTREAM_FALLBACK = "speech.ai.xiaomi.com";
+    static final String STOCK_AIVS_UPSTREAM_FALLBACK = STOCK_AIVS_UPSTREAM_FALLBACKS[0];
+
+    private static final String[] SU_CANDIDATES = {"/system/xbin/su", "/system/bin/su"};
 
     private static final String MICO_LAUNCHER_ACTIVITY = MICO_LAUNCHER_PACKAGE + "/.Launcher";
 
@@ -117,6 +125,11 @@ final class NativeXiaoaiHandoff {
                 return val;
             }
         }
+        for (String fallback : STOCK_AIVS_UPSTREAM_FALLBACKS) {
+            if (!fallback.isEmpty()) {
+                return fallback;
+            }
+        }
         return STOCK_AIVS_UPSTREAM_FALLBACK;
     }
 
@@ -165,11 +178,34 @@ final class NativeXiaoaiHandoff {
         if (!shouldClearAivsLoopbackForStockCloud(readPersistAivsIpBestEffort())) {
             return false;
         }
-        if (!writePersistAivsIpVerified("")) {
+        boolean cleared = writePersistAivsIpVerified("");
+        if (!cleared) {
+            cleared = clearAivsLoopbackViaSuVerified();
+        }
+        if (!cleared) {
             return false;
         }
         restartMicoLauncherBestEffort(interCommandSleepMs);
         return true;
+    }
+
+    /**
+     * Best-effort {@code su -c setprop} when direct {@code setprop} is blocked for untrusted_app.
+     * Verified via {@code getprop} only — does not assume su works from third-party UID on LX04.
+     */
+    static boolean clearAivsLoopbackViaSuVerified() {
+        String quoted = "setprop " + AIVS_PERSIST_KEY + " ''";
+        for (String su : SU_CANDIDATES) {
+            int code = runProcessBestEffort(new String[]{su, "-c", quoted});
+            if (code != 0) {
+                continue;
+            }
+            String after = readPersistAivsIpBestEffort();
+            if (after.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean restoreRealtimeAivsLoopbackBestEffort(long interCommandSleepMs) {
