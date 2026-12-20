@@ -6,7 +6,7 @@
 |----|-----|
 | 分支 | `fix/native-fallback-after-wake-backend-down` |
 | 首版提交 | `7ea28d8`（PLAY_AUDIO / 探活修正，未解决实机主因） |
-| **复查后提交** | `1ef597b`（`fix-apk-restore-aivs-cloud-on-host-offline-native-handoff`） |
+| **复查后提交** | `1ef597b`（主修复）+ `f8a6e76`（报告提交号校正） |
 | PR | https://github.com/gundamff/lx04-onebot/pull/7 |
 
 ## 现象（实机复查，只读）
