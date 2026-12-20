@@ -36,6 +36,13 @@ public final class NativeXiaoaiHandoffHarness {
         check(!NativeXiaoaiHandoff.orbProbeBodyLooksValid(""), "reject empty");
         String[] cmd = NativeXiaoaiHandoff.buildAllowMicolauncherPlayAudioCommand();
         check(cmd.length == 6 && "allow".equals(cmd[5]), "appops allow command");
+        check(NativeXiaoaiHandoff.shouldClearAivsLoopbackForStockCloud("127.0.0.1"), "clear loopback aivs");
+        check(!NativeXiaoaiHandoff.shouldClearAivsLoopbackForStockCloud(""), "skip clear when already empty");
+        check(NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback("realtime_voice", true), "restore loopback for mode3");
+        check(!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback("onebot", true), "no restore for turn mode");
+        check(!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback("realtime_voice", false), "no restore without handoff flag");
+        String[] setAivs = NativeXiaoaiHandoff.buildSetPersistAivsIpCommand("127.0.0.1");
+        check(setAivs.length == 3 && NativeXiaoaiHandoff.AIVS_PERSIST_KEY.equals(setAivs[1]), "setprop aivs command");
         System.out.println("ALL_NATIVE_XIAOAI_HANDOFF_CHECKS_OK");
     }
 

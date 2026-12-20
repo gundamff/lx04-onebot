@@ -32,9 +32,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Lightweight foreground keep-alive service for 老爱桌面 (io.github.gundamff.lx04onebot).
@@ -106,8 +108,12 @@ public class KioskKeepAliveService extends Service {
     private boolean hostReachabilityKnown = false;
     private boolean hostOnline = false;
     private volatile boolean nativeFallbackActive = false;
+    /** Set when we cleared {@code persist.mi.aivs.ip} loopback for stock cloud during host-offline handoff. */
+    private volatile boolean aivsLoopbackClearedForNativeFallback = false;
     private static final long HOST_WATCH_INITIAL_DELAY_MS = 800L;
     private static final long HOST_WATCH_INTERVAL_MS = 4000L;
+    private static final long NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS = 1000L;
+    private static final long NATIVE_HANDOFF_POLICY_TIMEOUT_MS = 8000L;
 
     private final Runnable heartbeatTask = new Runnable() {
         @Override
@@ -1175,6 +1181,9 @@ public class KioskKeepAliveService extends Service {
                 if (localWakeWatcher != null) {
                     localWakeWatcher.start();
                 }
+                if (wasNativeFallback) {
+                    scheduleRestoreRealtimeNativeSuppression("host_online");
+                }
                 Log.i(TAG_API, "host reachable; local wake resumed and PhoneBox standby requested"
                         + " wasOffline=" + wasOffline
                         + " wasNativeFallback=" + wasNativeFallback);
@@ -1230,7 +1239,7 @@ public class KioskKeepAliveService extends Service {
             WakeSpeechHelper.stopPlaybackOnly(this);
         } catch (Throwable ignored) {
         }
-        releaseNativeXiaoaiPlaybackBestEffort("host_offline_native");
+        runNativeXiaoaiHandoffPolicyBlocking("host_offline_native");
         Log.i(TAG_API, "host unreachable; returning to native Xiaomi Xiaoai launcher");
         DuplexTimelineLogger.log(
                 this,
@@ -1239,6 +1248,7 @@ public class KioskKeepAliveService extends Service {
                 "host_offline_native_fallback",
                 "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
                         + " localWake=stopped action=launch_mico_launcher+release_playback"
+                        + " aivsCleared=" + aivsLoopbackClearedForNativeFallback
         );
         launchNativeXiaomiHome();
     }
@@ -1255,28 +1265,116 @@ public class KioskKeepAliveService extends Service {
     }
 
     /**
-     * Clear master_mute / STREAM_MUSIC suppression and undo micolauncher PLAY_AUDIO=ignore so
-     * stock XiaoAI can complete ASR + NLP + TTS while the PC host is down.
+     * Clear master_mute / STREAM_MUSIC suppression, undo micolauncher PLAY_AUDIO=ignore, and
+     * clear {@code persist.mi.aivs.ip} loopback so stock XiaoAI can reach the cloud while the
+     * PC host is down.
      */
     private void releaseNativeXiaoaiPlaybackBestEffort(final String reason) {
         final String r = reason != null ? reason : "native_handoff";
         ExecutorService exec = localVoiceExecutor;
         if (exec != null && !exec.isShutdown()) {
-            exec.execute(() -> applyNativeXiaoaiPlaybackRelease(r));
+            exec.execute(() -> applyNativeXiaoaiHandoffDevicePolicy(r));
         } else {
-            applyNativeXiaoaiPlaybackRelease(r);
+            applyNativeXiaoaiHandoffDevicePolicy(r);
         }
     }
 
-    private void applyNativeXiaoaiPlaybackRelease(String reason) {
+    private void runNativeXiaoaiHandoffPolicyBlocking(String reason) {
+        ExecutorService exec = localVoiceExecutor;
+        if (exec == null || exec.isShutdown()) {
+            applyNativeXiaoaiHandoffDevicePolicy(reason);
+            return;
+        }
+        try {
+            Future<?> f = exec.submit(() -> applyNativeXiaoaiHandoffDevicePolicy(reason));
+            f.get(NATIVE_HANDOFF_POLICY_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException te) {
+            Log.w(TAG_API, "native handoff device policy timed out reason=" + reason);
+        } catch (Throwable t) {
+            Log.w(TAG_API, "native handoff device policy failed reason=" + reason + " " + t);
+        }
+    }
+
+    private void scheduleRestoreRealtimeNativeSuppression(String reason) {
+        ExecutorService exec = localVoiceExecutor;
+        Runnable task = () -> applyRestoreRealtimeAivsLoopback(reason);
+        if (exec != null && !exec.isShutdown()) {
+            exec.execute(task);
+        } else {
+            task.run();
+        }
+    }
+
+    private void applyNativeXiaoaiHandoffDevicePolicy(String reason) {
         try {
             LocalAudioGate.get().restore(reason);
         } catch (Throwable ignored) {
         }
+        boolean playAudioOk = false;
         try {
-            NativeXiaoaiHandoff.allowMicolauncherPlayAudioBestEffort(reason);
+            playAudioOk = NativeXiaoaiHandoff.allowMicolauncherPlayAudioBestEffort(reason);
         } catch (Throwable ignored) {
         }
+        String aivsBefore = NativeXiaoaiHandoff.readPersistAivsIpBestEffort();
+        boolean cleared = false;
+        try {
+            cleared = NativeXiaoaiHandoff.clearAivsLoopbackForStockCloudBestEffort(
+                    NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS);
+        } catch (Throwable ignored) {
+        }
+        if (cleared) {
+            aivsLoopbackClearedForNativeFallback = true;
+            DeviceConfigStore store = deviceConfigStore;
+            if (store != null) {
+                store.invalidateAivsIpCache();
+            }
+        }
+        Log.i(
+                TAG_API,
+                "native handoff policy reason=" + reason
+                        + " playAudioCmdOk=" + playAudioOk
+                        + " aivsBefore=" + aivsBefore
+                        + " aivsCleared=" + cleared
+                        + " aivsNow=" + NativeXiaoaiHandoff.readPersistAivsIpBestEffort()
+        );
+    }
+
+    private void applyRestoreRealtimeAivsLoopback(String reason) {
+        if (!aivsLoopbackClearedForNativeFallback) {
+            return;
+        }
+        SpeakerApiContract.SyncedDeviceConfig cfg =
+                deviceConfigStore != null ? deviceConfigStore.getConfig() : null;
+        String mode = cfg != null ? cfg.conversationMode : "";
+        if (!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback(mode, true)) {
+            aivsLoopbackClearedForNativeFallback = false;
+            return;
+        }
+        boolean restored = false;
+        try {
+            restored = NativeXiaoaiHandoff.restoreRealtimeAivsLoopbackBestEffort(
+                    NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS);
+        } catch (Throwable ignored) {
+        }
+        aivsLoopbackClearedForNativeFallback = false;
+        DeviceConfigStore store = deviceConfigStore;
+        if (store != null) {
+            store.invalidateAivsIpCache();
+        }
+        Log.i(
+                TAG_API,
+                "host online: restore realtime aivs loopback reason=" + reason
+                        + " ok=" + restored
+                        + " mode=" + mode
+                        + " aivsNow=" + NativeXiaoaiHandoff.readPersistAivsIpBestEffort()
+        );
+        DuplexTimelineLogger.log(
+                this,
+                localWakeStateMachine != null ? localWakeStateMachine.getCurrentEpoch() : 0,
+                0L,
+                "host_online_restore_aivs_loopback",
+                "ok=" + restored + " mode=" + DuplexTimelineLogger.sanitizeToken(mode)
+        );
     }
 
     private void launchNativeXiaomiHome() {
