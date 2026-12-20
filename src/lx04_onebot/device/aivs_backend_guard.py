@@ -77,6 +77,91 @@ def should_restart_micolauncher(previous_aivs: str | None, new_aivs: str | None)
     return (previous_aivs or "").strip() != (new_aivs or "").strip()
 
 
+def normalize_appop_mode(raw: str | None) -> str:
+    """Match device normalize_appop_mode() for cmd appops get output."""
+    text = (raw or "").replace("\r", "").replace("\n", "").strip()
+    if text in ("", "No operations.", "No operations"):
+        return "default"
+    return text
+
+
+def micolauncher_saw_ok_for_guard_mode(mode: GuardMode, saw_mode: str | None) -> bool:
+    """Suppressed requires ignore; native_cloud requires anything except ignore."""
+    norm = normalize_appop_mode(saw_mode)
+    if mode is GuardMode.SUPPRESSED:
+        return norm == "ignore"
+    return norm != "ignore"
+
+
+def micolauncher_play_ok_for_native_cloud(play_mode: str | None) -> bool:
+    """Only used in native_cloud reconciliation; ignore blocks stock TTS."""
+    return normalize_appop_mode(play_mode) != "ignore"
+
+
+def target_mico_saw_appop_set(mode: GuardMode) -> str:
+    if mode is GuardMode.SUPPRESSED:
+        return "ignore"
+    return "default"
+
+
+def should_reconcile_mico_play_audio(mode: GuardMode) -> bool:
+    """While suppressed, host wake_bridge owns PLAY_AUDIO dynamically."""
+    return mode is GuardMode.NATIVE_CLOUD
+
+
+@dataclass(frozen=True)
+class ReconcilePlan:
+    target_aivs: str
+    set_saw: str | None
+    set_play_audio: str | None
+    restart_micolauncher: bool
+
+
+def plan_guard_reconcile(
+    mode: GuardMode,
+    *,
+    current_aivs: str | None,
+    current_saw: str | None,
+    current_play_audio: str | None,
+) -> ReconcilePlan:
+    target_aivs = aivs_ip_for_mode(mode)
+    prev = (current_aivs or "").replace("\r", "").strip()
+    restart = prev != target_aivs
+
+    set_saw: str | None = None
+    if not micolauncher_saw_ok_for_guard_mode(mode, current_saw):
+        set_saw = target_mico_saw_appop_set(mode)
+
+    set_play: str | None = None
+    if should_reconcile_mico_play_audio(mode) and not micolauncher_play_ok_for_native_cloud(
+        current_play_audio
+    ):
+        set_play = "default"
+
+    return ReconcilePlan(
+        target_aivs=target_aivs,
+        set_saw=set_saw,
+        set_play_audio=set_play,
+        restart_micolauncher=restart,
+    )
+
+
+def appop_restore_command(pkg: str, op: str, snapshot_value: str | None) -> str:
+    """Build cmd appops set from deploy snapshot text."""
+    raw = (snapshot_value or "").strip()
+    if raw in ("", "No operations.", "No operations"):
+        mode = "default"
+    elif raw.lower() == "allow":
+        mode = "allow"
+    elif raw.lower() == "ignore":
+        mode = "ignore"
+    elif raw.lower() == "default":
+        mode = "default"
+    else:
+        mode = "default"
+    return f"cmd appops set {pkg} {op} {mode}"
+
+
 def guard_mode_from_aivs_ip(current_aivs: str | None) -> GuardMode:
     """Match device guard-loop startup: loopback => suppressed, else native_cloud."""
     cur = (current_aivs or "").replace("\r", "").strip()

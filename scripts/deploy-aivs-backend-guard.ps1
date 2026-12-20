@@ -70,15 +70,29 @@ Write-Host "serial: $Serial"
 Write-Host "Safety: does NOT change HOME; does NOT uninstall packages; does NOT touch Nabu."
 
 # --- Pre-state snapshot (rollback aid) ---
+$guardPidSnap = (Invoke-AdbShell "cat /data/local/lx04-onebot/aivs-backend-guard/guard.pid 2>/dev/null").Trim()
+$guardRunning = "unknown"
+if ($guardPidSnap -match '^\d+$') {
+  $alive = (Invoke-AdbShell "kill -0 $guardPidSnap 2>/dev/null && echo alive || echo dead").Trim()
+  $guardRunning = if ($alive -eq "alive") { "running_pid_$guardPidSnap" } else { "stale_pid_$guardPidSnap" }
+} elseif ($guardPidSnap) {
+  $guardRunning = "pid_file_invalid"
+} else {
+  $guardRunning = "not_running"
+}
+
 $prevState = [ordered]@{
-  captured_at        = (Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz")
-  serial             = $Serial
-  persist_mi_aivs_ip = (Invoke-AdbShell "getprop persist.mi.aivs.ip").Trim()
-  guard_enabled      = (Invoke-AdbShell "getprop persist.lx04.onebot.aivs_guard.enabled").Trim()
-  boot_hook          = (Invoke-AdbShell "getprop $BootHookProp").Trim()
-  micolauncher_play  = (Invoke-AdbShell "cmd appops get com.xiaomi.micolauncher PLAY_AUDIO").Trim()
-  vendor_init_rc     = (Invoke-AdbShell "ls -l /vendor/etc/init/lx04-aivs-backend-guard.rc 2>/dev/null").Trim()
-  home               = (Invoke-AdbShell "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME").Trim()
+  captured_at               = (Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz")
+  serial                    = $Serial
+  persist_mi_aivs_ip        = (Invoke-AdbShell "getprop persist.mi.aivs.ip").Trim()
+  guard_enabled             = (Invoke-AdbShell "getprop persist.lx04.onebot.aivs_guard.enabled").Trim()
+  boot_hook                 = (Invoke-AdbShell "getprop $BootHookProp").Trim()
+  micolauncher_play         = (Invoke-AdbShell "cmd appops get com.xiaomi.micolauncher PLAY_AUDIO").Trim()
+  micolauncher_saw          = (Invoke-AdbShell "cmd appops get com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW").Trim()
+  guard_daemon              = $guardRunning
+  guard_pid_file            = $guardPidSnap
+  vendor_init_rc            = (Invoke-AdbShell "ls -l /vendor/etc/init/lx04-aivs-backend-guard.rc 2>/dev/null").Trim()
+  home                      = (Invoke-AdbShell "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME").Trim()
 }
 $prevState | ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile -Encoding UTF8
 Write-Host "Saved pre-deploy snapshot -> $StateFile"

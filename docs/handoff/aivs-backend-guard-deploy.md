@@ -21,6 +21,7 @@ APK 在 `persist.lx04.onebot.aivs_guard.enabled=1` 时 **不再** 尝试 `setpro
 getprop persist.mi.aivs.ip
 getprop persist.lx04.onebot.aivs_guard.enabled
 cmd appops get com.xiaomi.micolauncher PLAY_AUDIO
+cmd appops get com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW
 cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
 pm list packages | grep -E 'lx04onebot|micolauncher|herald|phonebox'
 pidof com.xiaomi.micolauncher; pidof io.github.gundamff.lx04onebot

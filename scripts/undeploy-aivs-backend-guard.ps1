@@ -42,6 +42,24 @@ Invoke-AdbShell "mount -o remount,rw /vendor 2>/dev/null" | Out-Null
 Invoke-AdbShell "rm -f ${rcRemote}" | Out-Null
 Invoke-AdbShell "mount -o remount,ro /vendor 2>/dev/null" | Out-Null
 
+function Restore-MicoAppopFromSnapshot([string]$Op, [string]$SnapshotValue) {
+  $raw = ($SnapshotValue | Out-String).Trim()
+  if ($raw -in @("", "No operations.", "No operations")) {
+    $mode = "default"
+  } elseif ($raw -match '^(?i)allow$') {
+    $mode = "allow"
+  } elseif ($raw -match '^(?i)ignore$') {
+    $mode = "ignore"
+  } elseif ($raw -match '^(?i)default$') {
+    $mode = "default"
+  } else {
+    $mode = "default"
+    Write-Warning "Unrecognized snapshot for $Op [$raw]; using default"
+  }
+  Write-Host "Restoring com.xiaomi.micolauncher ${Op} from snapshot -> ${mode} (raw=[$raw])"
+  Invoke-AdbShell "cmd appops set com.xiaomi.micolauncher ${Op} ${mode}" | Out-Null
+}
+
 if (Test-Path -LiteralPath $StateFile) {
   $prev = Get-Content -Raw -Path $StateFile | ConvertFrom-Json
   $aivs = [string]$prev.persist_mi_aivs_ip
@@ -51,8 +69,16 @@ if (Test-Path -LiteralPath $StateFile) {
   } else {
     Invoke-AdbShell "setprop persist.mi.aivs.ip ''" | Out-Null
   }
+  if ($null -ne $prev.PSObject.Properties['micolauncher_saw']) {
+    Restore-MicoAppopFromSnapshot -Op "SYSTEM_ALERT_WINDOW" -SnapshotValue ([string]$prev.micolauncher_saw)
+  } else {
+    Write-Warning "Snapshot has no micolauncher_saw; run mode1-restore.ps1 if native overlay still wrong."
+  }
+  if ($null -ne $prev.PSObject.Properties['micolauncher_play']) {
+    Restore-MicoAppopFromSnapshot -Op "PLAY_AUDIO" -SnapshotValue ([string]$prev.micolauncher_play)
+  }
 } else {
-  Write-Warning "State file missing ($StateFile); leaving aivs unchanged. Set manually or run mode3-realtime-enable.ps1."
+  Write-Warning "State file missing ($StateFile); leaving aivs/appops unchanged. Run mode1-restore.ps1 or mode3-realtime-enable.ps1."
 }
 
 Invoke-AdbShell "am force-stop com.xiaomi.micolauncher" | Out-Null

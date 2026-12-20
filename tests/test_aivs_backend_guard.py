@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,15 +16,22 @@ from lx04_onebot.device.aivs_backend_guard import (
     GuardCounters,
     GuardMode,
     aivs_ip_for_mode,
+    appop_restore_command,
     guard_mode_from_aivs_ip,
     http_body_from_raw_response,
     lan_link_ready,
+    micolauncher_play_ok_for_native_cloud,
+    micolauncher_saw_ok_for_guard_mode,
+    normalize_appop_mode,
     normalize_host_origin,
     normalize_unix_lf,
     orb_probe_body_looks_valid,
     orb_probe_path,
     orb_probe_raw_looks_valid,
+    plan_guard_reconcile,
+    should_reconcile_mico_play_audio,
     should_restart_micolauncher,
+    target_mico_saw_appop_set,
     tick_guard,
 )
 
@@ -175,6 +184,67 @@ def test_aivs_mapping_and_micolauncher_restart_gate() -> None:
     assert not should_restart_micolauncher("127.0.0.1", "127.0.0.1")
 
 
+def test_appop_normalize_and_reconcile_plan() -> None:
+    assert normalize_appop_mode("No operations.") == "default"
+    assert normalize_appop_mode("allow") == "allow"
+    assert micolauncher_saw_ok_for_guard_mode(GuardMode.SUPPRESSED, "ignore")
+    assert not micolauncher_saw_ok_for_guard_mode(GuardMode.SUPPRESSED, "allow")
+    assert micolauncher_saw_ok_for_guard_mode(GuardMode.NATIVE_CLOUD, "allow")
+    assert not micolauncher_saw_ok_for_guard_mode(GuardMode.NATIVE_CLOUD, "ignore")
+    assert target_mico_saw_appop_set(GuardMode.SUPPRESSED) == "ignore"
+    assert target_mico_saw_appop_set(GuardMode.NATIVE_CLOUD) == "default"
+    assert not should_reconcile_mico_play_audio(GuardMode.SUPPRESSED)
+
+    plan = plan_guard_reconcile(
+        GuardMode.SUPPRESSED,
+        current_aivs="127.0.0.1",
+        current_saw="allow",
+        current_play_audio="ignore",
+    )
+    assert plan.set_saw == "ignore"
+    assert plan.set_play_audio is None
+    assert not plan.restart_micolauncher
+
+    plan2 = plan_guard_reconcile(
+        GuardMode.NATIVE_CLOUD,
+        current_aivs="127.0.0.1",
+        current_saw="ignore",
+        current_play_audio="ignore",
+    )
+    assert plan2.set_saw == "default"
+    assert plan2.set_play_audio == "default"
+    assert plan2.restart_micolauncher
+
+    assert "default" in appop_restore_command("com.xiaomi.micolauncher", "PLAY_AUDIO", "No operations.")
+
+
+def test_guard_reconcile_mock_shell() -> None:
+    bash_candidates = [
+        Path(r"D:\Program Files\Git\bin\bash.exe"),
+        Path(r"C:\Program Files\Git\bin\bash.exe"),
+    ]
+    bash = shutil.which("bash")
+    bash_norm = (bash or "").lower()
+    if bash and "windowsapps" not in bash_norm and "system32" not in bash_norm:
+        bash_candidates.insert(0, Path(bash))
+    bash_path = next((p for p in bash_candidates if p.is_file()), None)
+    if bash_path is None:
+        pytest.skip("Git Bash not available")
+    bash = str(bash_path)
+    script = REPO_ROOT / "tests" / "device" / "guard_reconcile_mock_test.sh"
+    proc = subprocess.run(
+        [bash, str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    assert proc.returncode == 0, out
+
+
 def test_deploy_scripts_reference_device_paths() -> None:
     deploy = (REPO_ROOT / "scripts" / "deploy-aivs-backend-guard.ps1").read_text(encoding="utf-8")
     undeploy = (REPO_ROOT / "scripts" / "undeploy-aivs-backend-guard.ps1").read_text(encoding="utf-8")
@@ -192,12 +262,16 @@ def test_deploy_scripts_reference_device_paths() -> None:
     assert "http_body_from_response" in rc or "probe_host_orb" in rc
     assert "guard_mode_from_aivs" in rc
     assert "FAIL_THRESHOLD" in rc
-    assert "persist.mi.aivs.ip" in rc
+    assert "reconcile_guard_targets" in rc
     common_sh = (REPO_ROOT / "scripts" / "device" / "aivs-backend-guard" / "lib" / "common.sh").read_text(
         encoding="utf-8"
     )
+    assert "reconcile_guard_targets" in common_sh
+    assert "micolauncher_saw_ok_for_guard_mode" in common_sh
     assert "| awk" not in common_sh
     assert "command -v awk" not in common_sh
+    assert "micolauncher_saw" in deploy
+    assert "SYSTEM_ALERT_WINDOW" in undeploy
 
 
 def test_apk_coordination_skips_aivs_when_guard_enabled() -> None:

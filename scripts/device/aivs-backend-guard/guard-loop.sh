@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Root daemon: probe lx04-onebot host /api/orb and toggle persist.mi.aivs.ip.
+# Root daemon: probe lx04-onebot host /api/orb and reconcile aivs + native wake UI ops.
 
 GUARD_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
@@ -22,16 +22,19 @@ if [ "${persist_enabled}" != "1" ]; then
   exit 0
 fi
 
-current_aivs="$(read_aivs_ip)"
-GUARD_MODE="$(guard_mode_from_aivs "${current_aivs}")"
-log_line "boot sync mode=${GUARD_MODE} aivs=${current_aivs:-<empty>}"
-
+GUARD_MODE="${MODE_SUPPRESSED}"
 if [ -f "${GUARD_STATE}" ]; then
+  _gm="$(grep '^GUARD_MODE=' "${GUARD_STATE}" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r')"
   _cf="$(grep '^CONSEC_FAIL=' "${GUARD_STATE}" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r')"
   _co="$(grep '^CONSEC_OK=' "${GUARD_STATE}" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r')"
+  [ -n "${_gm}" ] && GUARD_MODE="${_gm}"
   [ -n "${_cf}" ] && CONSEC_FAIL="${_cf}"
   [ -n "${_co}" ] && CONSEC_OK="${_co}"
+else
+  GUARD_MODE="$(guard_mode_from_aivs "$(read_aivs_ip)")"
 fi
+
+log_line "boot mode=${GUARD_MODE} aivs=$(read_aivs_ip) CONSEC_FAIL=${CONSEC_FAIL} CONSEC_OK=${CONSEC_OK}"
 
 while true; do
   load_kv_file "${GUARD_CONF}" || true
@@ -45,15 +48,6 @@ while true; do
     sleep "${PROBE_INTERVAL_SEC}" 2>/dev/null || sleep 12
     continue
   }
-
-  current_aivs="$(read_aivs_ip)"
-  synced_mode="$(guard_mode_from_aivs "${current_aivs}")"
-  if [ "${synced_mode}" != "${GUARD_MODE}" ]; then
-    log_line "resync internal mode ${GUARD_MODE} -> ${synced_mode} (aivs=${current_aivs:-<empty>})"
-    GUARD_MODE="${synced_mode}"
-    CONSEC_FAIL=0
-    CONSEC_OK=0
-  fi
 
   if ! network_ready; then
     log_line "network not ready; hold counters"
@@ -73,40 +67,21 @@ while true; do
   fi
 
   mode_changed=0
-  target_aivs=""
-
   if [ "${probe_ok}" -eq 0 ] && [ "${CONSEC_FAIL}" -ge "${FAIL_THRESHOLD}" ] && [ "${GUARD_MODE}" = "${MODE_SUPPRESSED}" ]; then
     GUARD_MODE="${MODE_NATIVE}"
-    target_aivs=""
     mode_changed=1
     CONSEC_FAIL=0
     CONSEC_OK=0
+    log_line "probe hysteresis -> mode=${GUARD_MODE} (host unreachable)"
   elif [ "${probe_ok}" -eq 1 ] && [ "${CONSEC_OK}" -ge "${OK_THRESHOLD}" ] && [ "${GUARD_MODE}" = "${MODE_NATIVE}" ]; then
     GUARD_MODE="${MODE_SUPPRESSED}"
-    target_aivs="${LOOPBACK}"
     mode_changed=1
     CONSEC_FAIL=0
     CONSEC_OK=0
+    log_line "probe hysteresis -> mode=${GUARD_MODE} (host reachable)"
   fi
 
   if [ "${mode_changed}" -eq 1 ]; then
-    prev="${current_aivs}"
-    if [ "${GUARD_MODE}" = "${MODE_NATIVE}" ] && [ "${prev}" = "${LOOPBACK}" ]; then
-      set_aivs_ip "${target_aivs}"
-    elif [ "${GUARD_MODE}" = "${MODE_SUPPRESSED}" ] && [ "${prev}" != "${LOOPBACK}" ]; then
-      set_aivs_ip "${target_aivs}"
-    else
-      log_line "mode=${GUARD_MODE} aivs already matches target; skip setprop"
-    fi
-    after="$(read_aivs_ip)"
-    if [ "${target_aivs}" != "${after}" ] && [ "${mode_changed}" -eq 1 ]; then
-      log_line "setprop verify mismatch want=[${target_aivs}] got=[${after}]"
-    elif [ "${prev}" != "${after}" ]; then
-      log_line "mode=${GUARD_MODE} aivs ${prev:-<empty>} -> ${after:-<empty>}; restart MicoLauncher"
-      restart_micolauncher
-    elif [ "${mode_changed}" -eq 1 ]; then
-      log_line "mode=${GUARD_MODE} aivs unchanged; skip MicoLauncher restart"
-    fi
     {
       echo "GUARD_MODE=${GUARD_MODE}"
       echo "CONSEC_FAIL=${CONSEC_FAIL}"
@@ -114,6 +89,8 @@ while true; do
       echo "LAST_CHANGE=$(date '+%s' 2>/dev/null || echo 0)"
     } >"${GUARD_STATE}" 2>/dev/null
   fi
+
+  reconcile_guard_targets "${GUARD_MODE}"
 
   sleep "${PROBE_INTERVAL_SEC}" 2>/dev/null || sleep 12
 done
