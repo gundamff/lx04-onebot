@@ -679,6 +679,34 @@
                 <p class="hint">云端实时对话功能即将推出；保存仅记录在本机配置中。</p>
               </div>
             </div>
+
+            <div id="dialogueLocalAgentPanel" class="nested">
+              <h3>实时语音 · 本地电脑 Agent</h3>
+              <p class="hint">开启后，实时语音中查询电脑状态、磁盘空间、运行安全任务等请求会交给本机 Agent（通常经 OneBot/DSH）执行，结果回到音箱朗读。</p>
+              <label class="field">
+                <span>交给本地 Agent</span>
+                <select id="rlaEnabled">
+                  <option value="0">关闭（仅云端实时语音，不调用电脑）</option>
+                  <option value="1">开启</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>执行方式</span>
+                <select id="rlaMode">
+                  <option value="onebot">OneBot（推荐 · 经本机助手后端）</option>
+                  <option value="stub">占位回显（调试，不真正执行）</option>
+                  <option value="subprocess">子进程（需在配置文件中填写命令）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>向音箱声明本地工具</span>
+                <select id="rlaDeclareTools">
+                  <option value="1">是（模型可调用 run_local_agent_task）</option>
+                  <option value="0">否（关闭工具声明）</option>
+                </select>
+              </label>
+              <p class="hint">保存后会同步到音箱；关闭「交给本地 Agent」或「声明本地工具」时，音箱侧不会再携带本地工具列表。</p>
+            </div>
           </section>
 
           <!-- Step: backend (only when axBackend === onebot) -->
@@ -2339,6 +2367,12 @@
           $("rtEndpoint").value = s.realtime.endpoint_url || "";
           $("rtKeyHint").textContent = s.realtime.has_api_key ? "本机已保存实时服务密钥。" : "尚未保存实时服务密钥。";
         }
+        if (s.realtime_local_agent) {
+          var rla = s.realtime_local_agent;
+          $("rlaEnabled").value = rla.enabled ? "1" : "0";
+          $("rlaMode").value = rla.mode || "stub";
+          $("rlaDeclareTools").value = rla.declare_tools !== false ? "1" : "0";
+        }
 
         populateAoraControls(s.display || {});
         populateSubtitleControls(s.display || {});
@@ -2561,6 +2595,11 @@
           provider: $("rtProvider").value,
           endpoint_url: $("rtEndpoint").value.trim(),
           api_key: $("rtKey").value.trim()
+        },
+        realtime_local_agent: {
+          enabled: $("rlaEnabled").value === "1",
+          mode: $("rlaMode").value,
+          declare_tools: $("rlaDeclareTools").value === "1"
         },
         proactive: { mode: $("axProactive").value },
         phonebox: {

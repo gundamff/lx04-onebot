@@ -43,6 +43,7 @@ from lx04_onebot.config import (
     save_config_toml,
     save_local_secrets,
     validate_config,
+    SUPPORTED_REALTIME_LOCAL_AGENT_MODES,
 )
 from lx04_onebot.early_feedback import (
     FillerAudioCache,
@@ -908,6 +909,25 @@ class PreviewRuntime:
                     ef_in.get("realtime_speak_filler", cfg.early_feedback.realtime_speak_filler)
                 ),
             )
+            rla_in = payload.get("realtime_local_agent", {})
+            if not isinstance(rla_in, dict):
+                rla_in = {}
+            raw_rla_mode = rla_in.get("mode", cfg.realtime_local_agent.mode)
+            new_rla_mode = str(raw_rla_mode).strip().lower() or cfg.realtime_local_agent.mode
+            if new_rla_mode not in SUPPORTED_REALTIME_LOCAL_AGENT_MODES:
+                raise ConfigError(
+                    f"Unknown realtime_local_agent.mode: {raw_rla_mode!r} "
+                    f"(supported: {', '.join(SUPPORTED_REALTIME_LOCAL_AGENT_MODES)})."
+                )
+            new_realtime_local_agent = replace(
+                cfg.realtime_local_agent,
+                enabled=bool(rla_in.get("enabled", cfg.realtime_local_agent.enabled)),
+                mode=new_rla_mode,
+                declare_tools=bool(
+                    rla_in.get("declare_tools", cfg.realtime_local_agent.declare_tools)
+                ),
+            )
+
             rr_in = payload.get("reply_router", {})
             if not isinstance(rr_in, dict):
                 rr_in = {}
@@ -1062,6 +1082,7 @@ class PreviewRuntime:
                     ),
                 ),
                 daily_management_bridge=cfg.daily_management_bridge,
+                realtime_local_agent=new_realtime_local_agent,
             )
             validate_config(new_cfg)
             save_config_toml(new_cfg, self.local_config_path)
@@ -1098,6 +1119,11 @@ class PreviewRuntime:
             self.config = new_cfg
             if self._reply_router is not None:
                 self._reply_router.update_config(new_cfg.reply_router)
+            if (
+                new_cfg.realtime_local_agent != cfg.realtime_local_agent
+                or new_cfg.onebot != cfg.onebot
+            ):
+                self._refresh_realtime_local_agent_executor()
             if new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value or new_cfg.realtime != cfg.realtime:
                 self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()

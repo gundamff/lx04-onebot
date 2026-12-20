@@ -21,6 +21,7 @@ SUPPORTED_WAKE_TRIGGER_POLICIES = ("arbitration_won", "local_vpm_single_device")
 SUPPORTED_DIALOGUE_PIPELINES = ("turn", "realtime")
 SUPPORTED_BACKEND_KINDS = ("stock", "onebot", "realtime_adapter")
 SUPPORTED_PROACTIVE_MODES = ("turn", "realtime")
+SUPPORTED_REALTIME_LOCAL_AGENT_MODES = ("stub", "onebot", "subprocess")
 LIVE_COMBOS = {
     ("native_xiaoai", "turn", "onebot", "turn"),
 }
@@ -715,6 +716,13 @@ def validate_config(cfg: AppConfig) -> None:
             "Only 'stub' placeholder exists before the bridge is implemented."
         )
 
+    rla_mode = (cfg.realtime_local_agent.mode or "stub").strip().lower()
+    if rla_mode not in SUPPORTED_REALTIME_LOCAL_AGENT_MODES:
+        raise ConfigError(
+            f"Unknown realtime_local_agent.mode: {cfg.realtime_local_agent.mode!r} "
+            f"(supported: {', '.join(SUPPORTED_REALTIME_LOCAL_AGENT_MODES)})."
+        )
+
 
 def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
     """Build and validate an AppConfig from a parsed dict."""
@@ -1300,6 +1308,11 @@ def config_to_basic_settings_dict(
             "system_prompt": cfg.realtime.system_prompt,
             "handoff_after_xiaoai_wake": cfg.realtime.handoff_after_xiaoai_wake,
             "auto_reconnect": cfg.realtime.auto_reconnect,
+        },
+        "realtime_local_agent": {
+            "enabled": cfg.realtime_local_agent.enabled,
+            "mode": (cfg.realtime_local_agent.mode or "stub").strip().lower(),
+            "declare_tools": cfg.realtime_local_agent.declare_tools,
         },
         "connection": {
             "mode": cfg.onebot.mode,
