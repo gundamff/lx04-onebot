@@ -1001,6 +1001,7 @@ public class KioskKeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         promoteToForeground();
+        NativeXiaoaiHandoff.ensureAivsBackendGuardRunningBestEffort();
         String action = intent != null ? intent.getAction() : null;
         // Log before any lock or HTTP-server work. The capture thread logs
         // "realtime_mic start" as soon as it runs; a blocked AudioRecord.stop

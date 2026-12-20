@@ -23,6 +23,7 @@ load_kv_file() {
   file="$1"
   [ -f "${file}" ] || return 1
   while IFS= read -r line || [ -n "${line}" ]; do
+    line="$(printf '%s' "${line}" | tr -d '\r')"
     case "${line}" in
       ''|'#'*) continue ;;
       *=*) export "${line}" ;;
@@ -31,9 +32,12 @@ load_kv_file() {
 }
 
 network_ready() {
-  ip="$(getprop dhcp.wlan0.ipaddress 2>/dev/null)"
-  [ -n "${ip}" ] || ip="$(ip -4 route show table main 2>/dev/null | awk '/default/ {print $3; exit}')"
-  [ -n "${ip}" ]
+  ip="$(getprop dhcp.wlan0.ipaddress 2>/dev/null | tr -d '\r')"
+  [ -n "${ip}" ] && return 0
+  ip -4 route show table main 2>/dev/null | grep -q 'default ' && return 0
+  ip -4 route show table main 2>/dev/null | grep -q 'dev wlan0' && return 0
+  ip -4 addr show wlan0 2>/dev/null | grep -q 'inet ' && return 0
+  return 1
 }
 
 read_aivs_ip() {
@@ -52,6 +56,11 @@ restart_micolauncher() {
   /system/bin/am start -n "${MICO_ACT}" 2>/dev/null
 }
 
+http_body_from_response() {
+  # LX04 has no awk binary; toybox sed strips headers through the first blank line.
+  printf '%s' "$1" | sed 's/\r$//' | sed '1,/^$/d'
+}
+
 probe_host_orb() {
   origin="$1"
   connect_host="$2"
@@ -62,20 +71,32 @@ probe_host_orb() {
     return 1
   fi
   if command -v wget >/dev/null 2>&1; then
-    body="$(wget -q -T "${timeout_s}" -O - "${origin}/api/orb" 2>/dev/null)"
+    body="$(wget -q -T "${timeout_s}" -O - "${origin}/api/orb" 2>/dev/null | tr -d '\r')"
     echo "${body}" | grep -q '"orb_state"' && return 0
     return 1
   fi
   raw="$(printf 'GET /api/orb HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept: application/json\r\n\r\n' "${host_hdr}" \
     | /system/bin/timeout "${timeout_s}" toybox nc "${connect_host}" "${port}" 2>/dev/null)"
-  body="$(printf '%s' "${raw}" | awk 'BEGIN{body=0} /^\r$/ {body=1; next} body{print}')"
-  echo "${body}" | grep -q '"orb_state"' && return 0
+  body="$(http_body_from_response "${raw}")"
+  if [ -z "${body}" ]; then
+    body="${raw}"
+  fi
+  echo "${body}" | tr -d '\r' | grep -q '"orb_state"' && return 0
   return 1
+}
+
+guard_mode_from_aivs() {
+  cur="$(printf '%s' "$1" | tr -d '\r')"
+  if [ "${cur}" = "${LOOPBACK}" ]; then
+    echo "suppressed"
+  else
+    echo "native_cloud"
+  fi
 }
 
 parse_host_origin() {
   # Sets HOST_ORIGIN, PROBE_HOST, PROBE_PORT from config.
-  origin="$(echo "${HOST_ORIGIN}" | tr -d '\r' )"
+  origin="$(echo "${HOST_ORIGIN}" | tr -d '\r')"
   origin="${origin%/}"
   case "${origin}" in
     http://*) scheme=http ;;

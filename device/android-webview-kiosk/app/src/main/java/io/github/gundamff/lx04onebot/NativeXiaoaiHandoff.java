@@ -18,6 +18,9 @@ final class NativeXiaoaiHandoff {
     static final String AIVS_PERSIST_KEY = "persist.mi.aivs.ip";
     /** Set to {@code 1} when the root aivs-backend-guard sidecar owns {@link #AIVS_PERSIST_KEY}. */
     static final String AIVS_GUARD_ENABLED_PROP = "persist.lx04.onebot.aivs_guard.enabled";
+    static final String AIVS_GUARD_BOOT_HOOK_PROP = "persist.lx04.onebot.aivs_guard.boot_hook";
+    static final String AIVS_GUARD_START_SCRIPT =
+            "/data/local/lx04-onebot/aivs-backend-guard/start-guard-daemon.sh";
     static final String AIVS_REALTIME_LOOPBACK = "127.0.0.1";
 
     private static final String[] STOCK_AIVS_UPSTREAM_PROP_KEYS = {
@@ -46,6 +49,26 @@ final class NativeXiaoaiHandoff {
     static boolean isAivsPersistManagedByRootGuard() {
         String v = readSystemPropBestEffort(AIVS_GUARD_ENABLED_PROP);
         return "1".equals(v != null ? v.trim() : "");
+    }
+
+    /**
+     * Idempotent start for the root-deployed guard loop (via {@code su}).
+     * Used after reboot when vendor init RC is missing ({@code boot_hook=apk_boot}) and after APK boot.
+     */
+    static void ensureAivsBackendGuardRunningBestEffort() {
+        if (!isAivsPersistManagedByRootGuard()) {
+            return;
+        }
+        for (String su : SU_CANDIDATES) {
+            int code = runProcessBestEffort(new String[]{su, "0", "sh", AIVS_GUARD_START_SCRIPT});
+            if (code == 0) {
+                return;
+            }
+            code = runProcessBestEffort(new String[]{su, "-c", "sh " + AIVS_GUARD_START_SCRIPT});
+            if (code == 0) {
+                return;
+            }
+        }
     }
 
     /**

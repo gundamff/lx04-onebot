@@ -77,6 +77,63 @@ def should_restart_micolauncher(previous_aivs: str | None, new_aivs: str | None)
     return (previous_aivs or "").strip() != (new_aivs or "").strip()
 
 
+def guard_mode_from_aivs_ip(current_aivs: str | None) -> GuardMode:
+    """Match device guard-loop startup: loopback => suppressed, else native_cloud."""
+    cur = (current_aivs or "").replace("\r", "").strip()
+    if cur == "127.0.0.1":
+        return GuardMode.SUPPRESSED
+    return GuardMode.NATIVE_CLOUD
+
+
+def lan_link_ready(
+    *,
+    dhcp_wlan0_ip: str | None = None,
+    route_table_main: str | None = None,
+    wlan0_inet_addrs: str | None = None,
+) -> bool:
+    """Mirror device network_ready() for static-LAN LX04 (no default route, empty dhcp prop)."""
+    dhcp = (dhcp_wlan0_ip or "").strip()
+    if dhcp:
+        return True
+    routes = route_table_main or ""
+    if "default " in routes:
+        return True
+    if "dev wlan0" in routes:
+        return True
+    addrs = wlan0_inet_addrs or ""
+    if " inet " in addrs or addrs.lstrip().startswith("inet "):
+        return True
+    return False
+
+
+def http_body_from_raw_response(raw: str | None) -> str:
+    """Extract HTTP body without awk (toybox sed equivalent: drop headers through first blank line)."""
+    if raw is None:
+        return ""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    parts = text.split("\n\n", 1)
+    if len(parts) == 2:
+        return parts[1]
+    return text
+
+
+def orb_probe_raw_looks_valid(raw: str | None) -> bool:
+    if orb_probe_body_looks_valid(http_body_from_raw_response(raw)):
+        return True
+    if not raw or '"orb_state"' not in raw:
+        return False
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return False
+    return orb_probe_body_looks_valid(raw[start : end + 1])
+
+
+def normalize_unix_lf(text: str) -> str:
+    """Deploy pushes must be LF-only for /system/bin/sh on device."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 @dataclass
 class GuardConfig:
     host_origin: str

@@ -37,20 +37,28 @@ curl -s -m 3 http://<pc-lan>:8875/api/orb
 ## 开机自启依据（无 Magisk、未改 boot 分区）
 
 - **不修改** `/system` 或 boot 镜像；守护程序与配置落在 **`/data/local/lx04-onebot/`**（可写、可整目录删除回退）。
-- **开机钩子**：部署脚本在 **`/vendor` 可 remount rw** 时推送 `vendor-init/lx04-aivs-backend-guard.rc` 到 `/vendor/etc/init/lx04-aivs-backend-guard.rc`。该文件由 Android `init` 在启动阶段解析（与 AOSP 8.x `import /vendor/etc/init/*.rc` 行为一致），在 `sys.boot_completed=1` 且 `persist.lx04.onebot.aivs_guard.enabled=1` 时 **oneshot** 执行 `start-guard-daemon.sh`。
-- **适用条件**：多数 **userdebug / test-keys LX04** 可通过 `adb root` + `mount -o remount,rw /vendor` 写入上述 rc；**dm-verity 仍可为 enforcing**，仅 vendor 分区临时 rw，**不写 boot**。
-- **若 vendor remount 失败**：部署会警告；守护可当场启动，但 **重启后不会自启**，需修复 remount 或审查后改用已验证的厂商 post-boot 钩子（部署脚本不得静默假定）。
-- **回退**：`undeploy` 删除 vendor rc、清 `persist.lx04.onebot.aivs_guard.enabled`、删除 `/data/local/lx04-onebot/aivs-backend-guard/`，并按部署快照恢复 `persist.mi.aivs.ip`。
+- **首选：`/vendor/etc/init` rc**（`BOOT_AUTOSTART=VENDOR_INIT`）  
+  在 **`adb root` 且 `/vendor` 可 remount rw** 时，部署推送 `vendor-init/lx04-aivs-backend-guard.rc`。AOSP 8.x `init` 在启动时 `import /vendor/etc/init/*.rc`，在 `sys.boot_completed=1` 且 `persist.lx04.onebot.aivs_guard.enabled=1` 时 **oneshot** 以 root 执行 `start-guard-daemon.sh`。  
+  **dm-verity enforcing** 通常校验 **boot/system**，vendor 分区在 userdebug 上常可临时 rw；**不写 boot**，`undeploy` 删 rc 即可回退。  
+  **SELinux**：该 service 由 `init` 以 root 启动，执行 `/data/local/lx04-onebot/...` 下脚本在实机 LX04 上为惯例做法（与 adb shell root 同类）；若 ROM 拒绝，会体现在 `guard.log` 无 `guard-loop started`。
+- **回退：`BOOT_AUTOSTART=APK_BOOT_FALLBACK`**（vendor 写失败时自动设置 `persist.lx04.onebot.aivs_guard.boot_hook=apk_boot`）  
+  `io.github.gundamff.lx04onebot` 的 `BootReceiver` 拉起 `KioskKeepAliveService` 后，通过 **`su 0 sh .../start-guard-daemon.sh`** 再次启动守护（幂等）。依赖 APK 能收 `BOOT_COMPLETED` / 包更新广播；**不改 vendor**，仅多一条 persist 属性，清 guard 属性即停。
+- 部署结束必须查看 **`BOOT_AUTOSTART=`** 行：`VENDOR_INIT` / `APK_BOOT_FALLBACK` / `SKIPPED`（`-SkipBootHook`）。不会把「仅警告」当成已装 vendor 自启。
+- **推送脚本一律 LF**：仓库 `scripts/device/aivs-backend-guard/**` 为 `eol=lf`；部署时再次做 CRLF→LF，并在设备上 `sh -n` 语法检查（CRLF 会导致 `syntax error: unmatched 'if'`）。
 
 **故意不采用**：向 `/system/bin/install-recovery.sh` 写文件（实机缺失且需改 system）、Magisk `service.d`、一次性部署清空 aivs（后端在线时原生会抢话）。
 
 ## 部署步骤（PC 已 adb root，审查通过后）
 
 ```powershell
-$serial = "<adb-serial>"
+# 序列号含斜杠时请加引号，例如实机：'21065/A9NJ92919'
+$env:LX04_ADB = "C:\Users\zhang\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\platform-tools\adb.exe"  # 可选
+$serial = '21065/A9NJ92919'
 $hostOrigin = "http://<pc-lan>:8875"   # 与 APK host_origin 一致，无密钥
 .\scripts\deploy-aivs-backend-guard.ps1 -Serial $serial -HostOrigin $hostOrigin
 ```
+
+未设置 `LX04_ADB` 时，脚本依次尝试 `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` 与 WinGet 版 Platform Tools；均不存在则报错并提示设置 `LX04_ADB`。
 
 可选：`-SkipBootHook`（仅推送并启动，不装 vendor init）、`-FailThreshold` / `-OkThreshold` / `-ProbeIntervalSec` 调抖动。
 
@@ -81,7 +89,7 @@ $hostOrigin = "http://<pc-lan>:8875"   # 与 APK host_origin 一致，无密钥
 |------|----------|-----|
 | 后端离线 | 清空 aivs（达失败阈值）、按需重启 MicoLauncher | 停 local wake、释放播放抑制、拉起原生桌面 |
 | 后端在线 | 写回 127.0.0.1、按需重启 MicoLauncher | 恢复 local wake、PhoneBox 前台；**不**写 aivs |
-| Wi‑Fi 未就绪 | 不计入失败计数 | 探活同样失败但不驱动 aivs（守护也不切） |
+| 链路未就绪（无 IP / 无 wlan0 路由） | 不计入失败计数 | 静态 IP、无 default 路由但有 `dev wlan0` 子网路由时 **视为就绪** |
 
 ## 已知风险
 
