@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -67,7 +68,10 @@ public final class LocalAudioGate {
     /** User-facing STREAM_MUSIC target while suppressed (survives re-clamp to mute stock prompts). */
     private int realtimeUserMusicVolume = -1;
     private boolean realtimeVolumeReceiverRegistered = false;
-    private boolean realtimeReclampInProgress = false;
+    /** Pending (oldHw,newHw) from our own setStreamVolume; VOLUME_CHANGED is async. */
+    private int realtimePendingSelfOldVol = -1;
+    private int realtimePendingSelfNewVol = -1;
+    private long realtimePendingSelfUntilUptimeMs = 0L;
     private BroadcastReceiver realtimeVolumeReceiver;
 
     private LocalAudioGate() {}
@@ -198,13 +202,17 @@ public final class LocalAudioGate {
                     restoreIndex = realtimeUserMusicVolume;
                 }
                 try {
-                    realtimeReclampInProgress = true;
+                    int curHw = readSpeakerVolume(am, stream);
+                    if (curHw < 0) {
+                        curHw = am.getStreamVolume(stream);
+                    }
+                    if (curHw >= 0 && curHw != restoreIndex) {
+                        noteSelfInitiatedMusicVolumeWriteLocked(curHw, restoreIndex);
+                    }
                     am.setStreamVolume(stream, restoreIndex, 0);
                 } catch (Throwable t) {
                     Log.w(TAG, "realtime stream restore failed stream=" + stream
                             + " reason=" + reason + " " + t);
-                } finally {
-                    realtimeReclampInProgress = false;
                 }
                 try {
                     int actual = readSpeakerVolume(am, stream);
@@ -219,6 +227,7 @@ public final class LocalAudioGate {
         }
         realtimeSavedSpeakerVolumes.clear();
         realtimeUserMusicVolume = -1;
+        clearSelfInitiatedMusicVolumeWriteLocked();
         clearRealtimeSuppressPersistLocked();
         realtimeStreamsSuppressed = false;
         Log.i(TAG, "realtime non-voice streams restored reason=" + reason);
@@ -279,10 +288,30 @@ public final class LocalAudioGate {
 
     private void handleRealtimeMusicVolumeChanged(int newVol, int oldVol) {
         synchronized (lock) {
-            if (!realtimeStreamsSuppressed || realtimeReclampInProgress) {
+            if (!realtimeStreamsSuppressed) {
                 return;
             }
             if (newVol == oldVol) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAsSelfWrite(
+                    oldVol,
+                    newVol,
+                    realtimePendingSelfOldVol,
+                    realtimePendingSelfNewVol,
+                    now,
+                    realtimePendingSelfUntilUptimeMs)) {
+                realtimePendingSelfUntilUptimeMs =
+                        RealtimeMusicVolumeLogic.pendingAfterSelfWriteBroadcast(
+                                oldVol,
+                                newVol,
+                                realtimePendingSelfOldVol,
+                                realtimePendingSelfNewVol,
+                                now,
+                                realtimePendingSelfUntilUptimeMs);
+                realtimePendingSelfOldVol = -1;
+                realtimePendingSelfNewVol = -1;
                 return;
             }
             Context ctx = appContext;
@@ -295,25 +324,54 @@ public final class LocalAudioGate {
             if (max <= 0) {
                 max = 20;
             }
-            int clamped = Math.max(0, Math.min(max, newVol));
-            realtimeUserMusicVolume = clamped;
+            int minTarget = 1;
+            int newTarget = RealtimeMusicVolumeLogic.applyRelativeHwChangeToTarget(
+                    realtimeUserMusicVolume, oldVol, newVol, minTarget, max);
+            realtimeUserMusicVolume = newTarget;
             persistRealtimeSuppressStateLocked();
-            Log.i(TAG, "realtime user music volume adjusted target=" + clamped
+            Log.i(TAG, "realtime user music volume adjusted target=" + newTarget
                     + " hwChange=" + oldVol + "->" + newVol);
             try {
-                realtimeReclampInProgress = true;
-                int hw = readSpeakerVolume(am, AudioManager.STREAM_MUSIC);
-                if (hw < 0) {
-                    hw = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                }
-                if (hw > 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
-                }
+                reclampMusicStreamToSuppressFloorLocked(am);
             } catch (Throwable t) {
                 Log.w(TAG, "realtime music re-clamp failed " + t);
-            } finally {
-                realtimeReclampInProgress = false;
             }
+        }
+    }
+
+    private void noteSelfInitiatedMusicVolumeWriteLocked(int fromHw, int toHw) {
+        realtimePendingSelfOldVol = fromHw;
+        realtimePendingSelfNewVol = toHw;
+        realtimePendingSelfUntilUptimeMs =
+                SystemClock.uptimeMillis()
+                        + RealtimeMusicVolumeLogic.DEFAULT_SELF_WRITE_IGNORE_WINDOW_MS;
+    }
+
+    private void clearSelfInitiatedMusicVolumeWriteLocked() {
+        realtimePendingSelfOldVol = -1;
+        realtimePendingSelfNewVol = -1;
+        realtimePendingSelfUntilUptimeMs = 0L;
+    }
+
+    private int resolveSuppressFloorHwLocked(AudioManager am) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                return am.getStreamMinVolume(AudioManager.STREAM_MUSIC);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 1;
+    }
+
+    private void reclampMusicStreamToSuppressFloorLocked(AudioManager am) {
+        int hw = readSpeakerVolume(am, AudioManager.STREAM_MUSIC);
+        if (hw < 0) {
+            hw = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        }
+        if (hw > 0) {
+            int floor = resolveSuppressFloorHwLocked(am);
+            noteSelfInitiatedMusicVolumeWriteLocked(hw, floor);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
         }
     }
 
@@ -349,7 +407,11 @@ public final class LocalAudioGate {
                 .apply();
     }
 
-    /** After process death, lift STREAM_MUSIC off the suppress floor using persisted user/baseline. */
+    /**
+     * After process death, lift STREAM_MUSIC off the suppress floor using persisted user/baseline.
+     * Skipped while a suppress session is active ({@link #realtimeStreamsSuppressed}). Does not run
+     * on every {@link #init} when prefs are empty; only stale crash markers trigger a one-shot restore.
+     */
     private void recoverStaleRealtimeStreamSuppressLocked() {
         if (realtimeStreamsSuppressed) {
             return;

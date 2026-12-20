@@ -216,7 +216,8 @@ def test_local_audio_gate_persists_realtime_suppress_for_crash_recovery() -> Non
     assert "recoverStaleRealtimeStreamSuppressLocked" in src
     assert "PREF_RT_SUPPRESSED" in src
     assert "persistRealtimeSuppressStateLocked" in src
-    assert "re-clamp" in src or "reclamp" in src.lower()
+    assert "reclampMusicStreamToSuppressFloorLocked" in src
+    assert "RealtimeMusicVolumeLogic" in src
 
 
 def test_local_audio_gate_restore_prefers_in_session_user_music_volume() -> None:
