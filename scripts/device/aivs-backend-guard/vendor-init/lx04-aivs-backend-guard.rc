@@ -1,0 +1,12 @@
+# Installed to /vendor/etc/init/lx04-aivs-backend-guard.rc by deploy-aivs-backend-guard.ps1
+# when /vendor remount rw is available (userdebug LX04). Removed on undeploy.
+
+service lx04_aivs_guard /system/bin/sh /data/local/lx04-onebot/aivs-backend-guard/start-guard-daemon.sh
+    class late_start
+    user root
+    group root
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1 && property:persist.lx04.onebot.aivs_guard.enabled=1
+    start lx04_aivs_guard

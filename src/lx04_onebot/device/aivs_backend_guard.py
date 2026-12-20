@@ -1,0 +1,203 @@
+"""LX04 root sidecar: probe PC host /api/orb and toggle persist.mi.aivs.ip with hysteresis.
+
+Device-side shell loop mirrors this logic; tests lock behavior without a speaker attached.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+from urllib.parse import urlparse
+
+
+class GuardMode(str, Enum):
+    """Device policy states (maps to persist.mi.aivs.ip)."""
+
+    SUPPRESSED = "suppressed"  # backend online -> 127.0.0.1 loopback (Mode 3)
+    NATIVE_CLOUD = "native_cloud"  # backend offline -> cleared aivs, stock cloud
+
+
+ORB_STATE_RE = re.compile(r'"orb_state"\s*:\s*"([^"]+)"')
+
+
+def orb_probe_body_looks_valid(body: str | None) -> bool:
+    """Match NativeXiaoaiHandoff.orbProbeBodyLooksValid (JSON with non-empty orb_state)."""
+    if body is None or not body.strip():
+        return False
+    trimmed = body.strip()
+    if not trimmed.startswith("{") or '"orb_state"' not in trimmed:
+        return False
+    try:
+        parsed: dict[str, Any] = json.loads(trimmed)
+    except json.JSONDecodeError:
+        return False
+    state = str(parsed.get("orb_state") or "").strip()
+    return bool(state)
+
+
+def normalize_host_origin(raw: str | None) -> str:
+    origin = (raw or "").strip().rstrip("/")
+    if not origin:
+        return ""
+    parsed = urlparse(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def host_origin_host_header(host_origin: str) -> str:
+    parsed = urlparse(host_origin)
+    if parsed.port and parsed.port not in (80, 443):
+        return f"{parsed.hostname}:{parsed.port}"
+    return parsed.hostname or ""
+
+
+def orb_probe_path(host_origin: str) -> str:
+    return f"{normalize_host_origin(host_origin)}/api/orb"
+
+
+def aivs_ip_for_mode(mode: GuardMode) -> str:
+    if mode is GuardMode.SUPPRESSED:
+        return "127.0.0.1"
+    return ""
+
+
+def should_clear_aivs_for_native(current_aivs: str | None) -> bool:
+    return (current_aivs or "").strip() == "127.0.0.1"
+
+
+def should_set_loopback_suppressed(current_aivs: str | None) -> bool:
+    return (current_aivs or "").strip() != "127.0.0.1"
+
+
+def should_restart_micolauncher(previous_aivs: str | None, new_aivs: str | None) -> bool:
+    return (previous_aivs or "").strip() != (new_aivs or "").strip()
+
+
+@dataclass
+class GuardConfig:
+    host_origin: str
+    probe_interval_sec: float = 12.0
+    fail_threshold: int = 3
+    ok_threshold: int = 2
+    mico_restart_sleep_sec: float = 2.0
+    guard_enabled: bool = True
+
+    def normalized(self) -> GuardConfig:
+        return GuardConfig(
+            host_origin=normalize_host_origin(self.host_origin),
+            probe_interval_sec=max(3.0, float(self.probe_interval_sec)),
+            fail_threshold=max(1, int(self.fail_threshold)),
+            ok_threshold=max(1, int(self.ok_threshold)),
+            mico_restart_sleep_sec=max(0.5, float(self.mico_restart_sleep_sec)),
+            guard_enabled=bool(self.guard_enabled),
+        )
+
+
+@dataclass
+class GuardCounters:
+    consecutive_fail: int = 0
+    consecutive_ok: int = 0
+    mode: GuardMode = GuardMode.SUPPRESSED
+
+    def snapshot(self) -> GuardCounters:
+        return GuardCounters(
+            consecutive_fail=self.consecutive_fail,
+            consecutive_ok=self.consecutive_ok,
+            mode=self.mode,
+        )
+
+
+@dataclass(frozen=True)
+class GuardTickResult:
+    counters: GuardCounters
+    mode_changed: bool
+    new_mode: GuardMode | None
+    previous_aivs: str | None
+    target_aivs: str | None
+    skip_reason: str | None = None
+
+
+def tick_guard(
+    counters: GuardCounters,
+    *,
+    cfg: GuardConfig,
+    network_ready: bool,
+    host_probe_ok: bool,
+    current_aivs: str | None,
+) -> GuardTickResult:
+    """Advance hysteresis counters and decide whether to change guard mode."""
+    cfg = cfg.normalized()
+    prev = counters.snapshot()
+    skip_reason: str | None = None
+
+    if not cfg.guard_enabled:
+        return GuardTickResult(prev, False, None, current_aivs, None, "guard_disabled")
+
+    if not cfg.host_origin:
+        return GuardTickResult(prev, False, None, current_aivs, None, "missing_host_origin")
+
+    if not network_ready:
+        # Wi-Fi not up yet: do not treat probe failures as backend down.
+        drained = GuardCounters(
+            consecutive_fail=0,
+            consecutive_ok=prev.consecutive_ok,
+            mode=prev.mode,
+        )
+        return GuardTickResult(drained, False, None, current_aivs, None, "network_not_ready")
+
+    if host_probe_ok:
+        consecutive_ok = prev.consecutive_ok + 1
+        consecutive_fail = 0
+    else:
+        consecutive_fail = prev.consecutive_fail + 1
+        consecutive_ok = 0
+
+    mode = prev.mode
+    mode_changed = False
+    new_mode: GuardMode | None = None
+    target_aivs: str | None = None
+
+    if consecutive_fail >= cfg.fail_threshold and mode is GuardMode.SUPPRESSED:
+        mode = GuardMode.NATIVE_CLOUD
+        mode_changed = True
+        new_mode = mode
+        target_aivs = aivs_ip_for_mode(mode)
+        consecutive_fail = 0
+        consecutive_ok = 0
+    elif consecutive_ok >= cfg.ok_threshold and mode is GuardMode.NATIVE_CLOUD:
+        mode = GuardMode.SUPPRESSED
+        mode_changed = True
+        new_mode = mode
+        target_aivs = aivs_ip_for_mode(mode)
+        consecutive_fail = 0
+        consecutive_ok = 0
+
+    next_counters = GuardCounters(
+        consecutive_fail=consecutive_fail,
+        consecutive_ok=consecutive_ok,
+        mode=mode,
+    )
+
+    if mode_changed and target_aivs is not None:
+        if mode is GuardMode.NATIVE_CLOUD and not should_clear_aivs_for_native(current_aivs):
+            return GuardTickResult(next_counters, False, None, current_aivs, None, "aivs_already_native")
+        if mode is GuardMode.SUPPRESSED and not should_set_loopback_suppressed(current_aivs):
+            return GuardTickResult(next_counters, False, None, current_aivs, None, "aivs_already_suppressed")
+
+    return GuardTickResult(
+        next_counters,
+        mode_changed,
+        new_mode,
+        current_aivs,
+        target_aivs if mode_changed else None,
+        skip_reason,
+    )
+
+
+GUARD_ENABLED_PROP = "persist.lx04.onebot.aivs_guard.enabled"
+GUARD_DIR_DEVICE = "/data/local/lx04-onebot/aivs-backend-guard"
+VENDOR_INIT_RC = "/vendor/etc/init/lx04-aivs-backend-guard.rc"

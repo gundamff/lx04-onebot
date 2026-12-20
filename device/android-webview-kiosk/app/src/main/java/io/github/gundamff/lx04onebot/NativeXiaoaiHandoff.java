@@ -9,12 +9,15 @@ package io.github.gundamff.lx04onebot;
  * binding {@code 127.0.0.1:80} are not available without root/shell (verified on-device,
  * 2025-12-20). {@link AivsLoopbackRelay} and verified {@code setprop}/{@code su} paths are
  * attempted on host-offline handoff but typically fail on stock LX04; restoring stock cloud
- * while {@code persist.mi.aivs.ip=127.0.0.1} requires a privileged sidecar (root adb deploy or
- * listener on :80 outside this APK). The APK does not substitute Doubao duplex for native reply.
+ * while {@code persist.mi.aivs.ip=127.0.0.1} requires a privileged sidecar (root-deployed
+ * {@code scripts/deploy-aivs-backend-guard.ps1} or listener on :80 outside this APK).
+ * The APK does not substitute Doubao duplex for native reply.
  */
 final class NativeXiaoaiHandoff {
     static final String MICO_LAUNCHER_PACKAGE = "com.xiaomi.micolauncher";
     static final String AIVS_PERSIST_KEY = "persist.mi.aivs.ip";
+    /** Set to {@code 1} when the root aivs-backend-guard sidecar owns {@link #AIVS_PERSIST_KEY}. */
+    static final String AIVS_GUARD_ENABLED_PROP = "persist.lx04.onebot.aivs_guard.enabled";
     static final String AIVS_REALTIME_LOOPBACK = "127.0.0.1";
 
     private static final String[] STOCK_AIVS_UPSTREAM_PROP_KEYS = {
@@ -38,6 +41,12 @@ final class NativeXiaoaiHandoff {
     private static final String MICO_LAUNCHER_ACTIVITY = MICO_LAUNCHER_PACKAGE + "/.Launcher";
 
     private NativeXiaoaiHandoff() {}
+
+    /** True when deploy-aivs-backend-guard sidecar is enabled on device (APK skips setprop/restart). */
+    static boolean isAivsPersistManagedByRootGuard() {
+        String v = readSystemPropBestEffort(AIVS_GUARD_ENABLED_PROP);
+        return "1".equals(v != null ? v.trim() : "");
+    }
 
     /**
      * True when an HTTP body looks like the lx04-onebot {@code GET /api/orb} JSON snapshot
