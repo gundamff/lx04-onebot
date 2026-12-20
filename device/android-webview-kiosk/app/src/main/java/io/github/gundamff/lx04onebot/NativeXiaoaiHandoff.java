@@ -5,10 +5,12 @@ package io.github.gundamff.lx04onebot;
  * and re-apply realtime loopback suppression when the host returns.
  *
  * <p>LX04 ships our APK as {@code u:r:untrusted_app} under SELinux Enforcing: {@code setprop
- * persist.*}, {@code am force-stop} for micolauncher, and {@code cmd appops} for other UIDs are
- * not available without root/shell (verified on-device, 2025-12-20). Primary fix is
- * {@link AivsLoopbackRelay} on {@code 127.0.0.1:80}; shell helpers remain read-after-write verified
- * fast paths only when a deployment grants them.
+ * persist.*}, {@code am force-stop} for micolauncher, {@code cmd appops} for other UIDs, and
+ * binding {@code 127.0.0.1:80} are not available without root/shell (verified on-device,
+ * 2025-12-20). {@link AivsLoopbackRelay} and verified {@code setprop}/{@code su} paths are
+ * attempted on host-offline handoff but typically fail on stock LX04; restoring stock cloud
+ * while {@code persist.mi.aivs.ip=127.0.0.1} requires a privileged sidecar (root adb deploy or
+ * listener on :80 outside this APK). The APK does not substitute Doubao duplex for native reply.
  */
 final class NativeXiaoaiHandoff {
     static final String MICO_LAUNCHER_PACKAGE = "com.xiaomi.micolauncher";

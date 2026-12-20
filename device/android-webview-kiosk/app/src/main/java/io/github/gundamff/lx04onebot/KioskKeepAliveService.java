@@ -225,7 +225,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
+                    if (nativeFallbackActive) {
                         Log.i(TAG_API, "skip local realtime start: native fallback active");
                         return;
                     }
@@ -293,7 +293,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
+                    if (nativeFallbackActive) {
                         return;
                     }
                     try {
@@ -338,7 +338,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
+                    if (nativeFallbackActive) {
                         return;
                     }
                     long t0 = SystemClock.elapsedRealtime();
@@ -436,7 +436,7 @@ public class KioskKeepAliveService extends Service {
                     return;
                 }
                 exec.execute(() -> {
-                    if (nativeFallbackActive && nativeStockCloudHandoffReady) {
+                    if (nativeFallbackActive) {
                         return;
                     }
                     long t0 = SystemClock.elapsedRealtime();
@@ -499,7 +499,7 @@ public class KioskKeepAliveService extends Service {
 
             @Override
             public void reassertPhoneBoxOnDemand() {
-                if (nativeFallbackActive && nativeStockCloudHandoffReady) {
+                if (nativeFallbackActive) {
                     return;
                 }
                 if (conversationOverlay != null) {
@@ -1255,8 +1255,7 @@ public class KioskKeepAliveService extends Service {
                 "host_offline_native_fallback",
                 "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
                         + " nativeStockCloudReady=" + nativeStockCloudHandoffReady
-                        + " localWake="
-                        + (nativeStockCloudHandoffReady ? "stopped" : "continues_for_duplex_fallback")
+                        + " localWake=stopped"
                         + " action=launch_mico_launcher+release_playback"
                         + " aivsRelayPassthrough=" + aivsRelayPassthroughForNativeFallback
         );
@@ -1268,9 +1267,7 @@ public class KioskKeepAliveService extends Service {
             if (localWakeWatcher == null) {
                 return;
             }
-            if (nativeFallbackActive && !nativeStockCloudHandoffReady) {
-                localWakeWatcher.start();
-            } else if (nativeFallbackActive) {
+            if (nativeFallbackActive) {
                 localWakeWatcher.stop();
             }
         } catch (Throwable ignored) {
@@ -1366,9 +1363,6 @@ public class KioskKeepAliveService extends Service {
         }
         aivsRelayPassthroughForNativeFallback = relayPassthrough;
         nativeStockCloudHandoffReady = propCleared || relayPassthrough;
-        if (localWakeStateMachine != null) {
-            localWakeStateMachine.setHostOfflineNativeStockCloudExpected(nativeStockCloudHandoffReady);
-        }
         if (propCleared) {
             DeviceConfigStore store = deviceConfigStore;
             if (store != null) {
