@@ -42,17 +42,27 @@ Invoke-AdbShell "mount -o remount,rw /vendor 2>/dev/null" | Out-Null
 Invoke-AdbShell "rm -f ${rcRemote}" | Out-Null
 Invoke-AdbShell "mount -o remount,ro /vendor 2>/dev/null" | Out-Null
 
+function Get-AppopModeFromSnapshot([string]$SnapshotValue) {
+  $raw = (($SnapshotValue | Out-String).Trim() -replace "`r", "")
+  if ($raw -in @("", "No operations.", "No operations")) {
+    return "default"
+  }
+  if ($raw -match '^(?i)(allow|ignore|default|deny|foreground|background|errored)$') {
+    return $Matches[1].ToLower()
+  }
+  if ($raw -match ':\s*([^;\s]+)') {
+    $parsed = $Matches[1].ToLower()
+    if ($parsed -in @("allow", "ignore", "default", "deny", "foreground", "background", "errored")) {
+      return $parsed
+    }
+  }
+  return $null
+}
+
 function Restore-MicoAppopFromSnapshot([string]$Op, [string]$SnapshotValue) {
   $raw = ($SnapshotValue | Out-String).Trim()
-  if ($raw -in @("", "No operations.", "No operations")) {
-    $mode = "default"
-  } elseif ($raw -match '^(?i)allow$') {
-    $mode = "allow"
-  } elseif ($raw -match '^(?i)ignore$') {
-    $mode = "ignore"
-  } elseif ($raw -match '^(?i)default$') {
-    $mode = "default"
-  } else {
+  $mode = Get-AppopModeFromSnapshot -SnapshotValue $SnapshotValue
+  if (-not $mode) {
     $mode = "default"
     Write-Warning "Unrecognized snapshot for $Op [$raw]; using default"
   }

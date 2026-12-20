@@ -97,18 +97,48 @@ guard_mode_from_aivs() {
 }
 
 normalize_appop_mode() {
-  # LX04: unset appops often print "No operations."; strip noise for comparisons.
-  raw="$(printf '%s' "$1" | tr -d '\r\n' | sed 's/[[:space:]]*$//')"
+  # LX04 cmd appops get: "No operations.", bare mode, or "OP: mode; time=...".
+  raw="$(printf '%s' "$1" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   case "${raw}" in
-    ''|'No operations.'|'No operations') echo "default" ;;
-    *) echo "${raw}" ;;
+    ''|'No operations.'|'No operations') echo "default"; return 0 ;;
+    allow|ignore|default|deny|foreground|background|errored) echo "${raw}"; return 0 ;;
   esac
+  mode="$(printf '%s' "${raw}" | sed 's/^[^:]*:[[:space:]]*//;s/;.*//;s/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "${mode}" in
+    allow|ignore|default|deny|foreground|background|errored) echo "${mode}"; return 0 ;;
+  esac
+  # Non-empty but unparseable: callers must not loop appops set.
+  echo ""
+}
+
+read_mico_appop_raw() {
+  op="$1"
+  ${APPOPS_GET_CMD} "${MICO_PKG}" "${op}" 2>/dev/null | tr -d '\r'
 }
 
 read_mico_appop() {
+  normalize_appop_mode "$(read_mico_appop_raw "$1")"
+}
+
+log_appop_parse_fail_once() {
   op="$1"
-  out="$(${APPOPS_GET_CMD} "${MICO_PKG}" "${op}" 2>/dev/null | tr -d '\r')"
-  normalize_appop_mode "${out}"
+  raw="$2"
+  marker="${GUARD_ROOT}/.appop_parse_warn_${op}"
+  if [ -f "${marker}" ]; then
+    return 0
+  fi
+  log_line "appops get parse failed op=${op} raw=[${raw}] (skipping set until output is readable)"
+  : >"${marker}" 2>/dev/null || true
+  return 0
+}
+
+clear_appop_parse_warn() {
+  op="$1"
+  marker="${GUARD_ROOT}/.appop_parse_warn_${op}"
+  if [ -f "${marker}" ]; then
+    rm -f "${marker}" 2>/dev/null || true
+  fi
+  return 0
 }
 
 set_mico_appop() {
@@ -123,16 +153,24 @@ set_mico_appop() {
 micolauncher_saw_ok_for_guard_mode() {
   guard_mode="$1"
   saw_mode="$(normalize_appop_mode "$2")"
-  if [ "${guard_mode}" = "suppressed" ]; then
-    [ "${saw_mode}" = "ignore" ]
-    return $?
+  if [ -z "${saw_mode}" ]; then
+    return 0
   fi
-  [ "${saw_mode}" != "ignore" ]
+  if [ "${guard_mode}" = "suppressed" ]; then
+    if [ "${saw_mode}" = "ignore" ]; then return 0; fi
+    return 1
+  fi
+  if [ "${saw_mode}" = "ignore" ]; then return 1; fi
+  return 0
 }
 
 micolauncher_play_ok_for_native_cloud() {
   play_mode="$(normalize_appop_mode "$1")"
-  [ "${play_mode}" != "ignore" ]
+  if [ -z "${play_mode}" ]; then
+    return 0
+  fi
+  if [ "${play_mode}" = "ignore" ]; then return 1; fi
+  return 0
 }
 
 target_aivs_for_guard_mode() {
@@ -163,7 +201,13 @@ reconcile_guard_targets() {
     fi
   fi
 
-  cur_saw="$(read_mico_appop SYSTEM_ALERT_WINDOW)"
+  raw_saw="$(read_mico_appop_raw SYSTEM_ALERT_WINDOW)"
+  cur_saw="$(normalize_appop_mode "${raw_saw}")"
+  if [ -n "${raw_saw}" ] && [ -z "${cur_saw}" ]; then
+    log_appop_parse_fail_once SYSTEM_ALERT_WINDOW "${raw_saw}"
+  else
+    clear_appop_parse_warn SYSTEM_ALERT_WINDOW
+  fi
   if ! micolauncher_saw_ok_for_guard_mode "${guard_mode}" "${cur_saw}"; then
     if [ "${guard_mode}" = "suppressed" ]; then
       target_saw="ignore"
@@ -178,7 +222,13 @@ reconcile_guard_targets() {
   fi
 
   if [ "${guard_mode}" = "native_cloud" ]; then
-    cur_play="$(read_mico_appop PLAY_AUDIO)"
+    raw_play="$(read_mico_appop_raw PLAY_AUDIO)"
+    cur_play="$(normalize_appop_mode "${raw_play}")"
+    if [ -n "${raw_play}" ] && [ -z "${cur_play}" ]; then
+      log_appop_parse_fail_once PLAY_AUDIO "${raw_play}"
+    else
+      clear_appop_parse_warn PLAY_AUDIO
+    fi
     if ! micolauncher_play_ok_for_native_cloud "${cur_play}"; then
       if set_mico_appop PLAY_AUDIO "default"; then
         log_line "reconcile mode=${guard_mode} micolauncher PLAY_AUDIO ${cur_play} -> default"

@@ -186,11 +186,22 @@ def test_aivs_mapping_and_micolauncher_restart_gate() -> None:
 
 def test_appop_normalize_and_reconcile_plan() -> None:
     assert normalize_appop_mode("No operations.") == "default"
+    assert normalize_appop_mode("") == "default"
     assert normalize_appop_mode("allow") == "allow"
+    saw_line = (
+        "SYSTEM_ALERT_WINDOW: allow; time=+2m52s559ms ago; duration=+8s765ms"
+    )
+    assert normalize_appop_mode(saw_line) == "allow"
+    assert normalize_appop_mode("SYSTEM_ALERT_WINDOW: ignore\r") == "ignore"
+    assert normalize_appop_mode("garbled: notamode; x=1") == ""
     assert micolauncher_saw_ok_for_guard_mode(GuardMode.SUPPRESSED, "ignore")
+    assert not micolauncher_saw_ok_for_guard_mode(GuardMode.SUPPRESSED, saw_line)
     assert not micolauncher_saw_ok_for_guard_mode(GuardMode.SUPPRESSED, "allow")
-    assert micolauncher_saw_ok_for_guard_mode(GuardMode.NATIVE_CLOUD, "allow")
+    assert micolauncher_saw_ok_for_guard_mode(GuardMode.NATIVE_CLOUD, saw_line)
     assert not micolauncher_saw_ok_for_guard_mode(GuardMode.NATIVE_CLOUD, "ignore")
+    assert micolauncher_saw_ok_for_guard_mode(
+        GuardMode.SUPPRESSED, "garbled: notamode; x=1"
+    )
     assert target_mico_saw_appop_set(GuardMode.SUPPRESSED) == "ignore"
     assert target_mico_saw_appop_set(GuardMode.NATIVE_CLOUD) == "default"
     assert not should_reconcile_mico_play_audio(GuardMode.SUPPRESSED)
@@ -198,24 +209,40 @@ def test_appop_normalize_and_reconcile_plan() -> None:
     plan = plan_guard_reconcile(
         GuardMode.SUPPRESSED,
         current_aivs="127.0.0.1",
-        current_saw="allow",
-        current_play_audio="ignore",
+        current_saw=saw_line,
+        current_play_audio="PLAY_AUDIO: ignore; time=+0s",
     )
     assert plan.set_saw == "ignore"
     assert plan.set_play_audio is None
     assert not plan.restart_micolauncher
 
+    plan_ok = plan_guard_reconcile(
+        GuardMode.SUPPRESSED,
+        current_aivs="127.0.0.1",
+        current_saw="SYSTEM_ALERT_WINDOW: ignore; time=+0s",
+        current_play_audio="PLAY_AUDIO: ignore; time=+0s",
+    )
+    assert plan_ok.set_saw is None
+
     plan2 = plan_guard_reconcile(
         GuardMode.NATIVE_CLOUD,
         current_aivs="127.0.0.1",
-        current_saw="ignore",
-        current_play_audio="ignore",
+        current_saw="SYSTEM_ALERT_WINDOW: ignore; time=+0s",
+        current_play_audio="PLAY_AUDIO: ignore; time=+0s",
     )
     assert plan2.set_saw == "default"
     assert plan2.set_play_audio == "default"
     assert plan2.restart_micolauncher
 
     assert "default" in appop_restore_command("com.xiaomi.micolauncher", "PLAY_AUDIO", "No operations.")
+    assert (
+        appop_restore_command(
+            "com.xiaomi.micolauncher",
+            "SYSTEM_ALERT_WINDOW",
+            saw_line,
+        )
+        == "cmd appops set com.xiaomi.micolauncher SYSTEM_ALERT_WINDOW allow"
+    )
 
 
 def test_guard_reconcile_mock_shell() -> None:

@@ -77,17 +77,33 @@ def should_restart_micolauncher(previous_aivs: str | None, new_aivs: str | None)
     return (previous_aivs or "").strip() != (new_aivs or "").strip()
 
 
+_KNOWN_APPOP_MODES = frozenset(
+    {"allow", "ignore", "default", "deny", "foreground", "background", "errored"}
+)
+
+
 def normalize_appop_mode(raw: str | None) -> str:
     """Match device normalize_appop_mode() for cmd appops get output."""
     text = (raw or "").replace("\r", "").replace("\n", "").strip()
     if text in ("", "No operations.", "No operations"):
         return "default"
-    return text
+    low = text.lower()
+    if low in _KNOWN_APPOP_MODES:
+        return low
+    # Speaker format: SYSTEM_ALERT_WINDOW: allow; time=...
+    if ":" in text:
+        after = text.split(":", 1)[1].strip()
+        mode_part = after.split(";", 1)[0].strip().lower()
+        if mode_part in _KNOWN_APPOP_MODES:
+            return mode_part
+    return ""
 
 
 def micolauncher_saw_ok_for_guard_mode(mode: GuardMode, saw_mode: str | None) -> bool:
     """Suppressed requires ignore; native_cloud requires anything except ignore."""
     norm = normalize_appop_mode(saw_mode)
+    if not norm:
+        return True
     if mode is GuardMode.SUPPRESSED:
         return norm == "ignore"
     return norm != "ignore"
@@ -95,7 +111,10 @@ def micolauncher_saw_ok_for_guard_mode(mode: GuardMode, saw_mode: str | None) ->
 
 def micolauncher_play_ok_for_native_cloud(play_mode: str | None) -> bool:
     """Only used in native_cloud reconciliation; ignore blocks stock TTS."""
-    return normalize_appop_mode(play_mode) != "ignore"
+    norm = normalize_appop_mode(play_mode)
+    if not norm:
+        return True
+    return norm != "ignore"
 
 
 def target_mico_saw_appop_set(mode: GuardMode) -> str:
@@ -148,16 +167,8 @@ def plan_guard_reconcile(
 
 def appop_restore_command(pkg: str, op: str, snapshot_value: str | None) -> str:
     """Build cmd appops set from deploy snapshot text."""
-    raw = (snapshot_value or "").strip()
-    if raw in ("", "No operations.", "No operations"):
-        mode = "default"
-    elif raw.lower() == "allow":
-        mode = "allow"
-    elif raw.lower() == "ignore":
-        mode = "ignore"
-    elif raw.lower() == "default":
-        mode = "default"
-    else:
+    mode = normalize_appop_mode(snapshot_value)
+    if not mode:
         mode = "default"
     return f"cmd appops set {pkg} {op} {mode}"
 
