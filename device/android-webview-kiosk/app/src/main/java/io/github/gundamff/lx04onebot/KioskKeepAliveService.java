@@ -108,8 +108,12 @@ public class KioskKeepAliveService extends Service {
     private boolean hostReachabilityKnown = false;
     private boolean hostOnline = false;
     private volatile boolean nativeFallbackActive = false;
-    /** Set when we cleared {@code persist.mi.aivs.ip} loopback for stock cloud during host-offline handoff. */
-    private volatile boolean aivsLoopbackClearedForNativeFallback = false;
+    /**
+     * Host-offline handoff enabled {@link AivsLoopbackRelay} PASSTHROUGH (persist aivs stays
+     * {@code 127.0.0.1} on untrusted_app).
+     */
+    private volatile boolean aivsRelayPassthroughForNativeFallback = false;
+    private final AivsLoopbackRelay aivsLoopbackRelay = new AivsLoopbackRelay();
     private static final long HOST_WATCH_INITIAL_DELAY_MS = 800L;
     private static final long HOST_WATCH_INTERVAL_MS = 4000L;
     private static final long NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS = 1000L;
@@ -1248,7 +1252,7 @@ public class KioskKeepAliveService extends Service {
                 "host_offline_native_fallback",
                 "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
                         + " localWake=stopped action=launch_mico_launcher+release_playback"
-                        + " aivsCleared=" + aivsLoopbackClearedForNativeFallback
+                        + " aivsRelayPassthrough=" + aivsRelayPassthroughForNativeFallback
         );
         launchNativeXiaomiHome();
     }
@@ -1265,9 +1269,8 @@ public class KioskKeepAliveService extends Service {
     }
 
     /**
-     * Clear master_mute / STREAM_MUSIC suppression, undo micolauncher PLAY_AUDIO=ignore, and
-     * clear {@code persist.mi.aivs.ip} loopback so stock XiaoAI can reach the cloud while the
-     * PC host is down.
+     * Clear master_mute / STREAM_MUSIC suppression, undo micolauncher PLAY_AUDIO=ignore when
+     * allowed, and expose stock AIVS via {@link AivsLoopbackRelay} while the PC host is down.
      */
     private void releaseNativeXiaoaiPlaybackBestEffort(final String reason) {
         final String r = reason != null ? reason : "native_handoff";
@@ -1316,14 +1319,31 @@ public class KioskKeepAliveService extends Service {
         } catch (Throwable ignored) {
         }
         String aivsBefore = NativeXiaoaiHandoff.readPersistAivsIpBestEffort();
-        boolean cleared = false;
+        boolean propCleared = false;
         try {
-            cleared = NativeXiaoaiHandoff.clearAivsLoopbackForStockCloudBestEffort(
+            propCleared = NativeXiaoaiHandoff.clearAivsLoopbackForStockCloudBestEffort(
                     NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS);
         } catch (Throwable ignored) {
         }
-        if (cleared) {
-            aivsLoopbackClearedForNativeFallback = true;
+        boolean relayPassthrough = false;
+        boolean relayBindOk = false;
+        if (!propCleared
+                && NativeXiaoaiHandoff.shouldClearAivsLoopbackForStockCloud(aivsBefore)) {
+            try {
+                aivsLoopbackRelay.stop();
+                String upstream = resolveStockAivsUpstreamForRelay();
+                relayBindOk = aivsLoopbackRelay.startPassthrough(upstream);
+                relayPassthrough = relayBindOk;
+            } catch (Throwable ignored) {
+            }
+        } else if (propCleared) {
+            try {
+                aivsLoopbackRelay.stop();
+            } catch (Throwable ignored) {
+            }
+        }
+        aivsRelayPassthroughForNativeFallback = relayPassthrough;
+        if (propCleared) {
             DeviceConfigStore store = deviceConfigStore;
             if (store != null) {
                 store.invalidateAivsIpCache();
@@ -1334,29 +1354,45 @@ public class KioskKeepAliveService extends Service {
                 "native handoff policy reason=" + reason
                         + " playAudioCmdOk=" + playAudioOk
                         + " aivsBefore=" + aivsBefore
-                        + " aivsCleared=" + cleared
+                        + " aivsPropCleared=" + propCleared
+                        + " aivsRelayPassthrough=" + relayPassthrough
+                        + " aivsRelayListening=" + aivsLoopbackRelay.isListening()
+                        + " aivsRelayBindOk=" + relayBindOk
                         + " aivsNow=" + NativeXiaoaiHandoff.readPersistAivsIpBestEffort()
         );
     }
 
+    private String resolveStockAivsUpstreamForRelay() {
+        return NativeXiaoaiHandoff.resolveStockAivsUpstreamHost("");
+    }
+
     private void applyRestoreRealtimeAivsLoopback(String reason) {
-        if (!aivsLoopbackClearedForNativeFallback) {
-            return;
-        }
+        boolean hadPassthrough = aivsRelayPassthroughForNativeFallback;
         SpeakerApiContract.SyncedDeviceConfig cfg =
                 deviceConfigStore != null ? deviceConfigStore.getConfig() : null;
         String mode = cfg != null ? cfg.conversationMode : "";
-        if (!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback(mode, true)) {
-            aivsLoopbackClearedForNativeFallback = false;
+        if (!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback(mode, hadPassthrough)) {
+            aivsRelayPassthroughForNativeFallback = false;
+            if (hadPassthrough) {
+                aivsLoopbackRelay.stop();
+            }
             return;
         }
-        boolean restored = false;
+        boolean propRestored = false;
+        boolean relaySink = false;
         try {
-            restored = NativeXiaoaiHandoff.restoreRealtimeAivsLoopbackBestEffort(
+            propRestored = NativeXiaoaiHandoff.restoreRealtimeAivsLoopbackBestEffort(
                     NATIVE_HANDOFF_MICO_RESTART_SLEEP_MS);
         } catch (Throwable ignored) {
         }
-        aivsLoopbackClearedForNativeFallback = false;
+        aivsRelayPassthroughForNativeFallback = false;
+        if (!propRestored
+                && NativeXiaoaiHandoff.AIVS_REALTIME_LOOPBACK.equals(
+                        NativeXiaoaiHandoff.readPersistAivsIpBestEffort())) {
+            relaySink = aivsLoopbackRelay.startSink();
+        } else {
+            aivsLoopbackRelay.stop();
+        }
         DeviceConfigStore store = deviceConfigStore;
         if (store != null) {
             store.invalidateAivsIpCache();
@@ -1364,7 +1400,9 @@ public class KioskKeepAliveService extends Service {
         Log.i(
                 TAG_API,
                 "host online: restore realtime aivs loopback reason=" + reason
-                        + " ok=" + restored
+                        + " propRestored=" + propRestored
+                        + " relaySink=" + relaySink
+                        + " relayListening=" + aivsLoopbackRelay.isListening()
                         + " mode=" + mode
                         + " aivsNow=" + NativeXiaoaiHandoff.readPersistAivsIpBestEffort()
         );
@@ -1373,7 +1411,9 @@ public class KioskKeepAliveService extends Service {
                 localWakeStateMachine != null ? localWakeStateMachine.getCurrentEpoch() : 0,
                 0L,
                 "host_online_restore_aivs_loopback",
-                "ok=" + restored + " mode=" + DuplexTimelineLogger.sanitizeToken(mode)
+                "propRestored=" + propRestored
+                        + " relaySink=" + relaySink
+                        + " mode=" + DuplexTimelineLogger.sanitizeToken(mode)
         );
     }
 
@@ -1477,6 +1517,7 @@ public class KioskKeepAliveService extends Service {
         WakeSpeechHelper.stopRealtimeNativeDuplex(0);
         WakeSpeechHelper.stopRealtimeMicUplink();
         stopSpeakerHttpServer();
+        aivsLoopbackRelay.stop();
         sendHeartbeatToWatchdog();
         handler.removeCallbacksAndMessages(null);
         hideReopenBubble();

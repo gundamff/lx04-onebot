@@ -68,3 +68,6 @@ Desktop.ini
 # Local agent prompts / agy logs (do not commit)
 _agent-prompts/
 
+# Cursor session reports (local only)
+_cursor-native-fallback-report.md
+

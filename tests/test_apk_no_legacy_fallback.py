@@ -82,8 +82,16 @@ def test_boot_does_not_launch_ui_and_host_watch_returns_to_native_xiaomi() -> No
     assert "firstNonEmpty(cfg.hostOrigin, cfg.phoneboxAgentUrl)" in service_src
     assert "releaseNativeXiaoaiPlaybackBestEffort" in service_src
     assert "reinforceNativeXiaoaiHandoff" in service_src
-    assert "aivsLoopbackClearedForNativeFallback" in service_src
+    assert "aivsRelayPassthroughForNativeFallback" in service_src
+    assert "AivsLoopbackRelay" in service_src
     assert "host_online_restore_aivs_loopback" in service_src
     assert "applyRestoreRealtimeAivsLoopback" in service_src
+    assert "aivsRelayPassthrough=" in service_src
+
+    relay_src = (APK_JAVA_DIR / "AivsLoopbackRelay.java").read_text(encoding="utf-8")
+    assert "untrusted_app" in handoff_src or "AivsLoopbackRelay" in handoff_src
+    assert "PASSTHROUGH" in relay_src
+    assert "SINK" in relay_src
+    assert "writePersistAivsIpVerified" in handoff_src
     assert "enterHostOfflineNativeHandoff" in service_src
     assert "exitHostOfflineNativeHandoff" in service_src

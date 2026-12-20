@@ -1,17 +1,29 @@
 package io.github.gundamff.lx04onebot;
 
 /**
- * Best-effort release of Mode 3 / Path B device policy so stock XiaoAI can reach the
- * cloud after the PC lx04-onebot host is offline, and re-apply realtime loopback when the
- * host returns.
+ * Release Mode 3 device policy so stock XiaoAI can reach the cloud after the PC host is offline,
+ * and re-apply realtime loopback suppression when the host returns.
  *
- * Pure Java helpers (no Android imports) are JVM-testable for probe validation and policy
- * decisions; shell I/O is best-effort and may fail without ADB/shell privileges (documented).
+ * <p>LX04 ships our APK as {@code u:r:untrusted_app} under SELinux Enforcing: {@code setprop
+ * persist.*}, {@code am force-stop} for micolauncher, and {@code cmd appops} for other UIDs are
+ * not available without root/shell (verified on-device, 2025-12-20). Primary fix is
+ * {@link AivsLoopbackRelay} on {@code 127.0.0.1:80}; shell helpers remain read-after-write verified
+ * fast paths only when a deployment grants them.
  */
 final class NativeXiaoaiHandoff {
     static final String MICO_LAUNCHER_PACKAGE = "com.xiaomi.micolauncher";
     static final String AIVS_PERSIST_KEY = "persist.mi.aivs.ip";
     static final String AIVS_REALTIME_LOOPBACK = "127.0.0.1";
+
+    private static final String[] STOCK_AIVS_UPSTREAM_PROP_KEYS = {
+            "persist.mi.aivs.default.ip",
+            "persist.mi.aivs.default.host",
+            "ro.mi.aivs.host",
+            "ro.miui.aivs.host",
+    };
+
+    /** Last-resort hostname when props/sync hint are absent (stock cloud, not loopback). */
+    static final String STOCK_AIVS_UPSTREAM_FALLBACK = "speech.ai.xiaomi.com";
 
     private static final String MICO_LAUNCHER_ACTIVITY = MICO_LAUNCHER_PACKAGE + "/.Launcher";
 
@@ -86,6 +98,39 @@ final class NativeXiaoaiHandoff {
         return runProcessBestEffort(buildSetPersistAivsIpCommand(value));
     }
 
+    /** {@code true} only when {@code getprop} matches the intended value after {@code setprop}. */
+    static boolean writePersistAivsIpVerified(String value) {
+        writePersistAivsIpBestEffort(value);
+        String intended = value != null ? value.trim() : "";
+        String after = readPersistAivsIpBestEffort();
+        return intended.equals(after);
+    }
+
+    static String resolveStockAivsUpstreamHost(String syncedHint) {
+        String hint = normalizeUpstream(syncedHint);
+        if (!hint.isEmpty()) {
+            return hint;
+        }
+        for (String key : STOCK_AIVS_UPSTREAM_PROP_KEYS) {
+            String val = normalizeUpstream(readSystemPropBestEffort(key));
+            if (!val.isEmpty()) {
+                return val;
+            }
+        }
+        return STOCK_AIVS_UPSTREAM_FALLBACK;
+    }
+
+    private static String normalizeUpstream(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String h = raw.trim();
+        if (h.isEmpty() || AIVS_REALTIME_LOOPBACK.equals(h)) {
+            return "";
+        }
+        return h;
+    }
+
     /**
      * Restore micolauncher PLAY_AUDIO when a previous bridge/script set it to {@code ignore}.
      * Best-effort: non-root APK usually cannot change another package's appops (see project docs).
@@ -113,14 +158,14 @@ final class NativeXiaoaiHandoff {
     }
 
     /**
-     * Clear realtime aivs loopback and restart MicoLauncher. Returns {@code true} when setprop exited 0.
+     * Clear realtime aivs loopback and restart MicoLauncher when {@code setprop} is verified.
+     * Returns {@code false} on typical untrusted_app deployments — use {@link AivsLoopbackRelay}.
      */
     static boolean clearAivsLoopbackForStockCloudBestEffort(long interCommandSleepMs) {
         if (!shouldClearAivsLoopbackForStockCloud(readPersistAivsIpBestEffort())) {
             return false;
         }
-        int set = writePersistAivsIpBestEffort("");
-        if (set != 0) {
+        if (!writePersistAivsIpVerified("")) {
             return false;
         }
         restartMicoLauncherBestEffort(interCommandSleepMs);
@@ -128,8 +173,7 @@ final class NativeXiaoaiHandoff {
     }
 
     static boolean restoreRealtimeAivsLoopbackBestEffort(long interCommandSleepMs) {
-        int set = writePersistAivsIpBestEffort(AIVS_REALTIME_LOOPBACK);
-        if (set != 0) {
+        if (!writePersistAivsIpVerified(AIVS_REALTIME_LOOPBACK)) {
             return false;
         }
         restartMicoLauncherBestEffort(interCommandSleepMs);

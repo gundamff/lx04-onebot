@@ -43,6 +43,13 @@ public final class NativeXiaoaiHandoffHarness {
         check(!NativeXiaoaiHandoff.shouldRestoreRealtimeAivsLoopback("realtime_voice", false), "no restore without handoff flag");
         String[] setAivs = NativeXiaoaiHandoff.buildSetPersistAivsIpCommand("127.0.0.1");
         check(setAivs.length == 3 && NativeXiaoaiHandoff.AIVS_PERSIST_KEY.equals(setAivs[1]), "setprop aivs command");
+        check(!NativeXiaoaiHandoff.resolveStockAivsUpstreamHost("").isEmpty(), "upstream fallback");
+        check(AivsLoopbackRelay.isLoopbackHostToken("127.0.0.1"), "loopback host token");
+        byte[] rewritten = AivsLoopbackRelay.rewriteLoopbackHttpHeaders(
+                "GET / HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                "speech.ai.xiaomi.com");
+        String rw = new String(rewritten, java.nio.charset.StandardCharsets.US_ASCII);
+        check(rw.contains("Host: speech.ai.xiaomi.com"), "rewrite Host header");
         System.out.println("ALL_NATIVE_XIAOAI_HANDOFF_CHECKS_OK");
     }
 
@@ -87,6 +94,7 @@ def test_java_native_xiaoai_handoff_orb_probe_and_appops_command(tmp_path: Path)
     sources = [
         str(APK_JAVA_DIR / "MiniJson.java"),
         str(APK_JAVA_DIR / "NativeXiaoaiHandoff.java"),
+        str(APK_JAVA_DIR / "AivsLoopbackRelay.java"),
         str(harness),
     ]
     res = subprocess.run(
