@@ -1145,7 +1145,8 @@ public class KioskKeepAliveService extends Service {
             SpeakerApiContract.SyncedDeviceConfig cfg = store != null ? store.getConfig() : null;
             String origin = "";
             if (cfg != null) {
-                origin = SpeakerApiContract.firstNonEmpty(cfg.phoneboxAgentUrl, cfg.hostOrigin);
+                // Liveness is the lx04-onebot host orb API, not merely the PhoneBox agent port.
+                origin = SpeakerApiContract.firstNonEmpty(cfg.hostOrigin, cfg.phoneboxAgentUrl);
             }
             if (origin == null || origin.trim().isEmpty()) {
                 origin = SpeakerApiContract.extractOrigin(readPersistedUiUrl());
@@ -1168,6 +1169,9 @@ public class KioskKeepAliveService extends Service {
             if (firstKnown || wasOffline || nativeFallbackActive) {
                 boolean wasNativeFallback = nativeFallbackActive;
                 nativeFallbackActive = false;
+                if (localWakeStateMachine != null) {
+                    localWakeStateMachine.exitHostOfflineNativeHandoff("host_online");
+                }
                 if (localWakeWatcher != null) {
                     localWakeWatcher.start();
                 }
@@ -1194,6 +1198,8 @@ public class KioskKeepAliveService extends Service {
         hostOnline = false;
         if (!nativeFallbackActive) {
             enterNativeXiaomiFallback("host_unreachable");
+        } else {
+            reinforceNativeXiaoaiHandoff("host_still_unreachable");
         }
     }
 
@@ -1207,6 +1213,7 @@ public class KioskKeepAliveService extends Service {
         }
         try {
             if (localWakeStateMachine != null) {
+                localWakeStateMachine.enterHostOfflineNativeHandoff(reason);
                 localWakeStateMachine.cancelPendingWakeAckMute("host_offline_native");
             }
         } catch (Throwable ignored) {
@@ -1223,10 +1230,7 @@ public class KioskKeepAliveService extends Service {
             WakeSpeechHelper.stopPlaybackOnly(this);
         } catch (Throwable ignored) {
         }
-        try {
-            LocalAudioGate.get().restoreAsync("host_offline_native");
-        } catch (Throwable ignored) {
-        }
+        releaseNativeXiaoaiPlaybackBestEffort("host_offline_native");
         Log.i(TAG_API, "host unreachable; returning to native Xiaomi Xiaoai launcher");
         DuplexTimelineLogger.log(
                 this,
@@ -1234,9 +1238,45 @@ public class KioskKeepAliveService extends Service {
                 0L,
                 "host_offline_native_fallback",
                 "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
-                        + " localWake=stopped action=launch_mico_launcher"
+                        + " localWake=stopped action=launch_mico_launcher+release_playback"
         );
         launchNativeXiaomiHome();
+    }
+
+    private void reinforceNativeXiaoaiHandoff(String reason) {
+        releaseNativeXiaoaiPlaybackBestEffort(reason);
+        DuplexTimelineLogger.log(
+                this,
+                localWakeStateMachine != null ? localWakeStateMachine.getCurrentEpoch() : 0,
+                0L,
+                "host_offline_native_reinforce",
+                "reason=" + DuplexTimelineLogger.sanitizeToken(reason)
+        );
+    }
+
+    /**
+     * Clear master_mute / STREAM_MUSIC suppression and undo micolauncher PLAY_AUDIO=ignore so
+     * stock XiaoAI can complete ASR + NLP + TTS while the PC host is down.
+     */
+    private void releaseNativeXiaoaiPlaybackBestEffort(final String reason) {
+        final String r = reason != null ? reason : "native_handoff";
+        ExecutorService exec = localVoiceExecutor;
+        if (exec != null && !exec.isShutdown()) {
+            exec.execute(() -> applyNativeXiaoaiPlaybackRelease(r));
+        } else {
+            applyNativeXiaoaiPlaybackRelease(r);
+        }
+    }
+
+    private void applyNativeXiaoaiPlaybackRelease(String reason) {
+        try {
+            LocalAudioGate.get().restore(reason);
+        } catch (Throwable ignored) {
+        }
+        try {
+            NativeXiaoaiHandoff.allowMicolauncherPlayAudioBestEffort(reason);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void launchNativeXiaomiHome() {

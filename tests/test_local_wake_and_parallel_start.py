@@ -95,6 +95,7 @@ def _compile_apk_pure_java(tmp_path: Path, harness_name: str, harness_code: str)
     sources = [
         str(APK_JAVA_DIR / "MiniJson.java"),
         str(APK_JAVA_DIR / "SpeakerApiContract.java"),
+        str(APK_JAVA_DIR / "NativeXiaoaiHandoff.java"),
         str(APK_JAVA_DIR / "HostAssistClient.java"),
         str(APK_JAVA_DIR / "ProactiveSpeakCoordinator.java"),
         str(APK_JAVA_DIR / "SpeakerHttpServer.java"),
@@ -702,6 +703,15 @@ public final class WakeStateMachineHarness {
             check(uiStarted[0].await(1, TimeUnit.SECONDS), "turn mode epoch 17 UI launched");
             sm.onLogcatLine("12-14 18:02:11.000  1000  1001 D MICO.speech: MSG_ASR_FINAL_RESULT: 今天天气怎么样", clock.nowMs());
             check(log.contains("gate_mute:17:local_asr_final"), "ASR_FINAL must trigger immediate local gate mute, log=" + log);
+
+            // --- Case: PC host offline handoff must ignore further logcat wake lines ---
+            sm.enterHostOfflineNativeHandoff("test_host_offline");
+            String rNative = sm.onLogcatLine(
+                    "12-14 18:03:00.000  1000  1001 I MICO.wake: from(1)=MDSPPECH WAKEUP_NORMAL",
+                    clock.nowMs()
+            );
+            check("native_handoff_ignored".equals(rNative), "host offline handoff must ignore wake logcat, got=" + rNative);
+            sm.exitHostOfflineNativeHandoff("test_host_online");
 
             System.out.println("ALL_JAVA_WAKE_SM_CHECKS_OK");
         } finally {

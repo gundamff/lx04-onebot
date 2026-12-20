@@ -69,3 +69,15 @@ def test_boot_does_not_launch_ui_and_host_watch_returns_to_native_xiaomi() -> No
 
     assert "boolean probeHostReachable(String baseUrl, int timeoutMs)" in host_src
     assert 'base + "/api/orb"' in host_src
+    assert "NativeXiaoaiHandoff.orbProbeBodyLooksValid(body)" in host_src
+    assert "code != 200" in host_src
+
+    handoff_src = (APK_JAVA_DIR / "NativeXiaoaiHandoff.java").read_text(encoding="utf-8")
+    assert "PLAY_AUDIO" in handoff_src
+    assert "allowMicolauncherPlayAudioBestEffort" in handoff_src
+
+    assert "firstNonEmpty(cfg.hostOrigin, cfg.phoneboxAgentUrl)" in service_src
+    assert "releaseNativeXiaoaiPlaybackBestEffort" in service_src
+    assert "reinforceNativeXiaoaiHandoff" in service_src
+    assert "enterHostOfflineNativeHandoff" in service_src
+    assert "exitHostOfflineNativeHandoff" in service_src

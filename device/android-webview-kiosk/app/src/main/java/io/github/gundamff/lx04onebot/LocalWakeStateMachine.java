@@ -92,6 +92,8 @@ final class LocalWakeStateMachine {
     private int activeLocalRealtimeEpoch = 0;
     private int activeTurnEpoch = 0;
     private Cancellable pendingWakeAckMute;
+    /** While true, logcat wake lines are ignored (PC host offline — native XiaoAI owns the session). */
+    private boolean hostOfflineNativeHandoff = false;
 
     LocalWakeStateMachine(
             SpeakerApiContract.SyncedDeviceConfig initialConfig,
@@ -186,6 +188,40 @@ final class LocalWakeStateMachine {
         }
     }
 
+    void enterHostOfflineNativeHandoff(String reason) {
+        synchronized (lock) {
+            hostOfflineNativeHandoff = true;
+            activeLocalRealtimeEpoch = 0;
+            activeTurnEpoch = 0;
+            pendingSingleDeviceTriggerMs = 0L;
+            pendingSingleDeviceEpoch = 0;
+            pendingSingleDeviceMode = "";
+            cancelPendingWakeAckMuteLocked();
+        }
+        actions.logTimeline(
+                getCurrentEpoch(),
+                "local_host_offline_handoff",
+                "reason=" + safeTok(reason)
+        );
+    }
+
+    void exitHostOfflineNativeHandoff(String reason) {
+        synchronized (lock) {
+            hostOfflineNativeHandoff = false;
+        }
+        actions.logTimeline(
+                getCurrentEpoch(),
+                "local_host_offline_handoff_end",
+                "reason=" + safeTok(reason)
+        );
+    }
+
+    boolean isHostOfflineNativeHandoff() {
+        synchronized (lock) {
+            return hostOfflineNativeHandoff;
+        }
+    }
+
     void onLocalRealtimeStartFailed(int epoch) {
         synchronized (lock) {
             if (activeLocalRealtimeEpoch == epoch) {
@@ -214,6 +250,9 @@ final class LocalWakeStateMachine {
     }
 
     String onLogcatLine(String line, long nowMs) {
+        if (isHostOfflineNativeHandoff()) {
+            return "native_handoff_ignored";
+        }
         LocalWakeParser.ParsedEvent ev = LocalWakeParser.parse(line);
         if (ev.type == LocalWakeParser.EventType.NONE) {
             return "none";

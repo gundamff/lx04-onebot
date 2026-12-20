@@ -1,0 +1,102 @@
+"""JVM tests for native XiaoAI handoff helpers (host probe body + PLAY_AUDIO release command)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APK_JAVA_DIR = (
+    REPO_ROOT
+    / "device"
+    / "android-webview-kiosk"
+    / "app"
+    / "src"
+    / "main"
+    / "java"
+    / "io"
+    / "github"
+    / "gundamff"
+    / "lx04onebot"
+)
+
+_HARNESS = """
+package io.github.gundamff.lx04onebot;
+
+public final class NativeXiaoaiHandoffHarness {
+    public static void main(String[] args) {
+        check(NativeXiaoaiHandoff.orbProbeBodyLooksValid(
+                "{\\"orb_state\\":\\"idle\\",\\"subtitle\\":\\"\\"}"),
+                "valid orb snapshot");
+        check(!NativeXiaoaiHandoff.orbProbeBodyLooksValid("<html>ok</html>"), "reject html");
+        check(!NativeXiaoaiHandoff.orbProbeBodyLooksValid("{\\"ok\\":true}"), "reject json without orb_state");
+        check(!NativeXiaoaiHandoff.orbProbeBodyLooksValid(""), "reject empty");
+        String[] cmd = NativeXiaoaiHandoff.buildAllowMicolauncherPlayAudioCommand();
+        check(cmd.length == 6 && "allow".equals(cmd[5]), "appops allow command");
+        System.out.println("ALL_NATIVE_XIAOAI_HANDOFF_CHECKS_OK");
+    }
+
+    private static void check(boolean ok, String msg) {
+        if (!ok) {
+            throw new AssertionError(msg);
+        }
+    }
+}
+"""
+
+
+def _find_jdk() -> tuple[str, str] | None:
+    from shutil import which
+
+    javac = which("javac")
+    java = which("java")
+    if javac and java:
+        return javac, java
+    for env_key in ("JAVA_HOME", "JDK_HOME"):
+        root = os.environ.get(env_key, "").strip()
+        if not root:
+            continue
+        jc = Path(root) / "bin" / ("javac.exe" if os.name == "nt" else "javac")
+        jv = Path(root) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if jc.is_file() and jv.is_file():
+            return str(jc), str(jv)
+    return None
+
+
+def test_java_native_xiaoai_handoff_orb_probe_and_appops_command(tmp_path: Path) -> None:
+    jdk = _find_jdk()
+    if jdk is None:
+        pytest.skip("JDK not available")
+    javac, java = jdk
+    classes = tmp_path / "classes"
+    src_dir = tmp_path / "src" / "io" / "github" / "gundamff" / "lx04onebot"
+    classes.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+    harness = src_dir / "NativeXiaoaiHandoffHarness.java"
+    harness.write_text(_HARNESS, encoding="utf-8")
+    sources = [
+        str(APK_JAVA_DIR / "MiniJson.java"),
+        str(APK_JAVA_DIR / "NativeXiaoaiHandoff.java"),
+        str(harness),
+    ]
+    res = subprocess.run(
+        [javac, "-encoding", "UTF-8", "-d", str(classes), *sources],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+    run = subprocess.run(
+        [java, "-cp", str(classes), "io.github.gundamff.lx04onebot.NativeXiaoaiHandoffHarness"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "ALL_NATIVE_XIAOAI_HANDOFF_CHECKS_OK" in run.stdout

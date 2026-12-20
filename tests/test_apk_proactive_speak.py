@@ -583,6 +583,7 @@ def test_compiled_java_apk_http_server_end_to_end(tmp_path: Path) -> None:
     java_sources = [
         str(APK_JAVA_DIR / "MiniJson.java"),
         str(APK_JAVA_DIR / "SpeakerApiContract.java"),
+        str(APK_JAVA_DIR / "NativeXiaoaiHandoff.java"),
         str(APK_JAVA_DIR / "HostAssistClient.java"),
         str(APK_JAVA_DIR / "ProactiveSpeakCoordinator.java"),
         str(APK_JAVA_DIR / "SpeakerHttpServer.java"),

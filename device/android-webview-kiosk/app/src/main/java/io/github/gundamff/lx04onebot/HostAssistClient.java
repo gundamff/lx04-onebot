@@ -296,7 +296,11 @@ class HostAssistClient {
             conn.setRequestMethod("GET");
             conn.setUseCaches(false);
             int code = conn.getResponseCode();
-            return code >= 200 && code < 500;
+            if (code != 200) {
+                return false;
+            }
+            String body = readStreamUtf8(conn.getInputStream());
+            return NativeXiaoaiHandoff.orbProbeBodyLooksValid(body);
         } catch (Throwable ignored) {
             return false;
         } finally {
