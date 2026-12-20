@@ -87,6 +87,7 @@ def test_basic_settings_dict_excludes_non_basic_domains() -> None:
         "axes",
         "conversation",
         "realtime",
+        "realtime_local_agent",
         "connection",
         "wake",
         "playback",
@@ -94,6 +95,8 @@ def test_basic_settings_dict_excludes_non_basic_domains() -> None:
         "proactive",
         "maintenance",
     }
+    assert basic["realtime_local_agent"]["enabled"] is False
+    assert basic["realtime_local_agent"]["mode"] == "stub"
     assert basic["axes"]["wake"] == "native_xiaoai"
     assert basic["axes"]["dialogue"] == "turn"
     assert basic["axes"]["backend"] == "onebot"
