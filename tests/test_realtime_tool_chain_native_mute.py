@@ -186,6 +186,11 @@ def test_local_audio_gate_suppresses_only_non_voice_non_alarm_streams() -> None:
     assert "realtime stream restore mismatch" in restore
     assert "ACTION_VOLUME_CHANGED" in src
     assert "handleRealtimeMusicVolumeChanged" in src
+    assert "RealtimeVolumeKeySession" in src
+    assert "registerRealtimeVolumeKeySessionLocked" in src
+    assert "unregisterRealtimeVolumeKeySessionLocked" in restore
+    assert "handleRealtimeVolumeKeyDirection" in src
+    assert "shouldIgnoreVolumeBroadcastAfterProviderAdjust" in src
     assert "unregisterRealtimeVolumeListenerLocked" in restore
     assert "getStreamVolumeIndex" in src
     assert "restoreRealtimeStreamsLocked(reason);" in src

@@ -18,6 +18,24 @@ def apply_relative_hw_change_to_target(
     return clamp_target(current_target + delta, min_target, max_target)
 
 
+def apply_direction_delta_to_target(
+    current_target: int, direction: int, min_target: int, max_target: int
+) -> int:
+    if current_target <= 0 or direction == 0:
+        return current_target
+    delta = 1 if direction > 0 else -1
+    return clamp_target(current_target + delta, min_target, max_target)
+
+
+def should_ignore_volume_broadcast_after_provider_adjust(
+    now_uptime_ms: int, last_provider_adjust_uptime_ms: int, coalesce_window_ms: int
+) -> bool:
+    if last_provider_adjust_uptime_ms <= 0 or coalesce_window_ms <= 0:
+        return False
+    age = now_uptime_ms - last_provider_adjust_uptime_ms
+    return 0 <= age <= coalesce_window_ms
+
+
 def should_ignore_volume_broadcast_as_self_write(
     hw_old: int,
     hw_new: int,
@@ -58,6 +76,45 @@ def test_volume_down_decrements_target() -> None:
     assert t == 15
 
 
+def test_volume_down_at_hw_floor_via_direction_decrements_target() -> None:
+    assert apply_direction_delta_to_target(16, -1, 1, 20) == 15
+
+
+def test_consecutive_volume_down_at_floor_via_direction() -> None:
+    t = 16
+    for expected in (15, 14, 13):
+        t = apply_direction_delta_to_target(t, -1, 1, 20)
+        assert t == expected
+
+
+def test_volume_down_at_min_target_stays_at_one() -> None:
+    assert apply_direction_delta_to_target(1, -1, 1, 20) == 1
+    t = 2
+    t = apply_direction_delta_to_target(t, -1, 1, 20)
+    assert t == 1
+    assert apply_direction_delta_to_target(t, -1, 1, 20) == 1
+
+
+def test_volume_up_then_down_via_direction() -> None:
+    t = apply_direction_delta_to_target(16, 1, 1, 20)
+    assert t == 17
+    t = apply_direction_delta_to_target(t, -1, 1, 20)
+    assert t == 16
+
+
+def test_provider_then_broadcast_not_double_counted() -> None:
+    provider_at = 5_000
+    window = 800
+    assert should_ignore_volume_broadcast_after_provider_adjust(5_200, provider_at, window)
+    t = 16
+    if not should_ignore_volume_broadcast_after_provider_adjust(5_200, provider_at, window):
+        t = apply_relative_hw_change_to_target(t, 1, 2, 1, 20)
+    assert t == 16
+    assert not should_ignore_volume_broadcast_after_provider_adjust(6_000, provider_at, window)
+    t = apply_relative_hw_change_to_target(t, 1, 2, 1, 20)
+    assert t == 17
+
+
 def test_self_reclamp_broadcast_does_not_change_target_via_ignore() -> None:
     pending_until = 10_000
     assert should_ignore_volume_broadcast_as_self_write(2, 1, 2, 1, 5_000, pending_until)
@@ -96,3 +153,6 @@ def test_java_source_wires_logic_class() -> None:
     ).read_text(encoding="utf-8")
     assert "RealtimeMusicVolumeLogic.applyRelativeHwChangeToTarget" in gate
     assert "RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAsSelfWrite" in gate
+    assert "RealtimeVolumeKeySession" in gate
+    assert "handleRealtimeVolumeKeyDirection" in gate
+    assert "RealtimeMusicVolumeLogic.applyDirectionDeltaToTarget" in gate

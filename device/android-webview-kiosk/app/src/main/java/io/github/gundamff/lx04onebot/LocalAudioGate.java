@@ -72,9 +72,38 @@ public final class LocalAudioGate {
     private int realtimePendingSelfOldVol = -1;
     private int realtimePendingSelfNewVol = -1;
     private long realtimePendingSelfUntilUptimeMs = 0L;
+    private long realtimeLastProviderAdjustUptimeMs = 0L;
     private BroadcastReceiver realtimeVolumeReceiver;
+    private RealtimeVolumeKeySession realtimeVolumeKeySession;
 
-    private LocalAudioGate() {}
+    private LocalAudioGate() {
+        realtimeVolumeKeySession =
+                new RealtimeVolumeKeySession(
+                        new RealtimeVolumeKeySession.Listener() {
+                            @Override
+                            public void onVolumeKeyDirection(int direction) {
+                                io.execute(() -> handleRealtimeVolumeKeyDirection(direction));
+                            }
+
+                            @Override
+                            public int getUserMusicTarget() {
+                                synchronized (lock) {
+                                    return realtimeUserMusicVolume > 0 ? realtimeUserMusicVolume : 1;
+                                }
+                            }
+
+                            @Override
+                            public int getUserMusicMax() {
+                                Context ctx = appContext;
+                                AudioManager am =
+                                        ctx != null
+                                                ? (AudioManager)
+                                                        ctx.getSystemService(Context.AUDIO_SERVICE)
+                                                : null;
+                                return RealtimeVolumeKeySession.resolveMusicMaxVolume(am);
+                            }
+                        });
+    }
 
     public static LocalAudioGate get() {
         return INSTANCE;
@@ -158,6 +187,7 @@ public final class LocalAudioGate {
             persistRealtimeSuppressStateLocked();
             realtimeStreamsSuppressed = true;
             registerRealtimeVolumeListenerLocked();
+            registerRealtimeVolumeKeySessionLocked();
             Log.i(TAG, "realtime non-voice streams suppressed reason=" + reason
                     + " streams=" + realtimeSavedSpeakerVolumes.size()
                     + " saved=" + realtimeSavedSpeakerVolumes
@@ -193,6 +223,8 @@ public final class LocalAudioGate {
         Context ctx = appContext;
         AudioManager am = ctx != null ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
         unregisterRealtimeVolumeListenerLocked();
+        unregisterRealtimeVolumeKeySessionLocked();
+        realtimeLastProviderAdjustUptimeMs = 0L;
         if (am != null) {
             for (Map.Entry<Integer, Integer> entry : realtimeSavedSpeakerVolumes.entrySet()) {
                 int stream = entry.getKey();
@@ -286,6 +318,77 @@ public final class LocalAudioGate {
         realtimeVolumeReceiverRegistered = false;
     }
 
+    private void registerRealtimeVolumeKeySessionLocked() {
+        Context ctx = appContext;
+        if (ctx == null || realtimeVolumeKeySession == null) {
+            return;
+        }
+        try {
+            realtimeVolumeKeySession.start(ctx);
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime volume key session register failed " + t);
+        }
+    }
+
+    private void unregisterRealtimeVolumeKeySessionLocked() {
+        if (realtimeVolumeKeySession == null) {
+            return;
+        }
+        try {
+            realtimeVolumeKeySession.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "realtime volume key session unregister failed " + t);
+        }
+    }
+
+    private void syncRealtimeVolumeKeySessionLocked(AudioManager am) {
+        if (realtimeVolumeKeySession == null || !realtimeStreamsSuppressed) {
+            return;
+        }
+        int max =
+                am != null
+                        ? RealtimeVolumeKeySession.resolveMusicMaxVolume(am)
+                        : 20;
+        int target = realtimeUserMusicVolume > 0 ? realtimeUserMusicVolume : 1;
+        realtimeVolumeKeySession.syncUserTarget(target, max);
+    }
+
+    private void handleRealtimeVolumeKeyDirection(int direction) {
+        synchronized (lock) {
+            if (!realtimeStreamsSuppressed) {
+                return;
+            }
+            Context ctx = appContext;
+            AudioManager am =
+                    ctx != null
+                            ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE)
+                            : null;
+            if (am == null) {
+                return;
+            }
+            int max = RealtimeVolumeKeySession.resolveMusicMaxVolume(am);
+            int minTarget = 1;
+            int prev = realtimeUserMusicVolume;
+            int newTarget =
+                    RealtimeMusicVolumeLogic.applyDirectionDeltaToTarget(
+                            realtimeUserMusicVolume, direction, minTarget, max);
+            if (newTarget == prev) {
+                return;
+            }
+            realtimeLastProviderAdjustUptimeMs = SystemClock.uptimeMillis();
+            realtimeUserMusicVolume = newTarget;
+            persistRealtimeSuppressStateLocked();
+            syncRealtimeVolumeKeySessionLocked(am);
+            Log.i(TAG,
+                    "realtime user music volume key dir=" + direction + " target=" + newTarget);
+            try {
+                reclampMusicStreamToSuppressFloorLocked(am);
+            } catch (Throwable t) {
+                Log.w(TAG, "realtime music re-clamp failed " + t);
+            }
+        }
+    }
+
     private void handleRealtimeMusicVolumeChanged(int newVol, int oldVol) {
         synchronized (lock) {
             if (!realtimeStreamsSuppressed) {
@@ -295,6 +398,12 @@ public final class LocalAudioGate {
                 return;
             }
             long now = SystemClock.uptimeMillis();
+            if (RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAfterProviderAdjust(
+                    now,
+                    realtimeLastProviderAdjustUptimeMs,
+                    RealtimeMusicVolumeLogic.DEFAULT_PROVIDER_COALESCE_WINDOW_MS)) {
+                return;
+            }
             if (RealtimeMusicVolumeLogic.shouldIgnoreVolumeBroadcastAsSelfWrite(
                     oldVol,
                     newVol,
@@ -329,6 +438,7 @@ public final class LocalAudioGate {
                     realtimeUserMusicVolume, oldVol, newVol, minTarget, max);
             realtimeUserMusicVolume = newTarget;
             persistRealtimeSuppressStateLocked();
+            syncRealtimeVolumeKeySessionLocked(am);
             Log.i(TAG, "realtime user music volume adjusted target=" + newTarget
                     + " hwChange=" + oldVol + "->" + newVol);
             try {

@@ -7,6 +7,8 @@ package io.github.gundamff.lx04onebot;
 public final class RealtimeMusicVolumeLogic {
 
     public static final long DEFAULT_SELF_WRITE_IGNORE_WINDOW_MS = 1000L;
+    /** Ignore hardware VOLUME_CHANGED shortly after VolumeProvider handled the same key. */
+    public static final long DEFAULT_PROVIDER_COALESCE_WINDOW_MS = 800L;
 
     private RealtimeMusicVolumeLogic() {}
 
@@ -25,6 +27,30 @@ public final class RealtimeMusicVolumeLogic {
             return target;
         }
         return Math.max(minTarget, Math.min(maxTarget, target));
+    }
+
+    /**
+     * One stream-index step from a volume-key direction ({@link android.media.VolumeProvider}).
+     */
+    public static int applyDirectionDeltaToTarget(
+            int currentTarget, int direction, int minTarget, int maxTarget) {
+        if (currentTarget <= 0 || direction == 0) {
+            return currentTarget;
+        }
+        int delta = direction > 0 ? 1 : -1;
+        return clampTarget(currentTarget + delta, minTarget, maxTarget);
+    }
+
+    /**
+     * When VolumeProvider already applied the user step, skip a duplicate hardware broadcast.
+     */
+    public static boolean shouldIgnoreVolumeBroadcastAfterProviderAdjust(
+            long nowUptimeMs, long lastProviderAdjustUptimeMs, long coalesceWindowMs) {
+        if (lastProviderAdjustUptimeMs <= 0 || coalesceWindowMs <= 0) {
+            return false;
+        }
+        long age = nowUptimeMs - lastProviderAdjustUptimeMs;
+        return age >= 0 && age <= coalesceWindowMs;
     }
 
     /**
