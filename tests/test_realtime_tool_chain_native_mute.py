@@ -179,10 +179,14 @@ def test_local_audio_gate_suppresses_only_non_voice_non_alarm_streams() -> None:
     assert "readSpeakerVolume(am, stream)" in suppress
     assert "am.setStreamVolume(stream, 0, 0)" in suppress
     restore = src.split("private boolean restoreRealtimeStreamsLocked", 1)[1].split(
-        "public void bumpAsync", 1
+        "private static int readSpeakerVolume", 1
     )[0]
-    assert "am.setStreamVolume(entry.getKey(), entry.getValue(), 0)" in restore
+    assert "realtimeUserMusicVolume" in restore
+    assert "restoreIndex" in restore
     assert "realtime stream restore mismatch" in restore
+    assert "ACTION_VOLUME_CHANGED" in src
+    assert "handleRealtimeMusicVolumeChanged" in src
+    assert "unregisterRealtimeVolumeListenerLocked" in restore
     assert "getStreamVolumeIndex" in src
     assert "restoreRealtimeStreamsLocked(reason);" in src
 
@@ -197,13 +201,32 @@ def test_wake_speech_helper_suppresses_on_arm_and_restores_on_failure_or_end() -
 def test_downlink_gain_uses_saved_music_volume_during_suppression() -> None:
     gate_src = (APK_JAVA_DIR / "LocalAudioGate.java").read_text(encoding="utf-8")
     assert "public int getSavedMusicSpeakerVolume(int fallback)" in gate_src
-    assert "realtimeSavedSpeakerVolumes.get(AudioManager.STREAM_MUSIC)" in gate_src
+    assert "realtimeUserMusicVolume" in gate_src
+    assert "realtimeStreamsSuppressed && realtimeUserMusicVolume > 0" in gate_src
     session_src = (APK_JAVA_DIR / "DoubaoSeeduplexNativeSession.java").read_text(encoding="utf-8")
     gain_block = session_src.split("static float computeSafeDownlinkGain", 1)[1].split(
         "static void scalePcm16InPlace", 1
     )[0]
     assert "LocalAudioGate.get().getSavedMusicSpeakerVolume(-1)" in gain_block
     assert "cur = savedMusic" in gain_block
+
+
+def test_local_audio_gate_persists_realtime_suppress_for_crash_recovery() -> None:
+    src = (APK_JAVA_DIR / "LocalAudioGate.java").read_text(encoding="utf-8")
+    assert "recoverStaleRealtimeStreamSuppressLocked" in src
+    assert "PREF_RT_SUPPRESSED" in src
+    assert "persistRealtimeSuppressStateLocked" in src
+    assert "re-clamp" in src or "reclamp" in src.lower()
+
+
+def test_local_audio_gate_restore_prefers_in_session_user_music_volume() -> None:
+    src = (APK_JAVA_DIR / "LocalAudioGate.java").read_text(encoding="utf-8")
+    restore = src.split("private boolean restoreRealtimeStreamsLocked", 1)[1].split(
+        "private void registerRealtimeVolumeListenerLocked", 1
+    )[0]
+    assert "STREAM_MUSIC" in restore
+    assert "realtimeUserMusicVolume > 0" in restore
+    assert "restoreIndex = realtimeUserMusicVolume" in restore
 
 
 def test_idle_timer_not_refreshed_by_raw_uplink_noise_peak() -> None:
