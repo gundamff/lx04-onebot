@@ -809,30 +809,23 @@
 
           <!-- Step: phonebox (ALWAYS LAST — Speaker Desktop Configuration) -->
           <section class="wizard-step hidden" data-step="phonebox" data-active="false" hidden>
-            <p class="step-hint">选择音箱唤醒后展示的桌面宠物形象，按需搭配外观后保存并写入音箱桌面。</p>
+            <p class="step-hint">用下方下拉选择音箱唤醒后展示的桌面形象，再按需搭配外观后保存并写入音箱桌面。</p>
 
-            <div class="pet-choice-grid" id="desktopPetPicker" role="radiogroup" aria-label="选择音箱桌面形象">
-              <button type="button" class="pet-card is-selected" id="petCardOrb" data-pet-choice="laoai-orb" role="radio" aria-checked="true">
-                <div class="pet-card-top">
-                  <span class="pet-card-title">⚪ aora-bot</span>
-                  <span class="pet-card-tag" id="petTagOrb">当前选择</span>
-                </div>
-                <span class="pet-card-desc">动态表情角色，可自由搭配角色造型、画风、变体、配色与脸型，点按可触发互动动画。</span>
-                <span class="pet-card-credit">Powered by Aora Bot</span>
-              </button>
-              <button type="button" class="pet-card" id="petCardDshPet" data-pet-choice="laoai-dsh-pet" role="radio" aria-checked="false">
-                <div class="pet-card-top">
-                  <span class="pet-card-title">🐾 dsh-pet</span>
-                  <span class="pet-card-tag" id="petTagDshPet">可选</span>
-                </div>
-                <span class="pet-card-desc">自托管动画桌宠，随待机/聆听/思考/播报切换动作，点按可触发随机互动与 Q 弹反馈。</span>
-                <span class="pet-card-credit">Powered by dsh-pet · 自托管动画素材</span>
-              </button>
+            <div class="grid-2" style="margin-bottom:12px;" id="desktopPetPicker">
+              <label class="field">
+                <span>音箱桌面形象</span>
+                <select id="pbDesktopFace" aria-label="选择音箱桌面形象">
+                  <option value="aora-bot">aora-bot</option>
+                  <option value="dsh-pet">dsh-pet</option>
+                  <option value="jiangnianxue">江念雪</option>
+                </select>
+              </label>
+              <p class="hint" id="pbDesktopFaceHint" style="margin:22px 0 0;">当前三项：aora-bot / dsh-pet / 江念雪。以后新增角色会直接加进这个下拉框。</p>
             </div>
 
             <div id="pbCustomPageNotice" class="delivery-box hidden" style="margin-top:0;margin-bottom:10px;">
               <strong>当前使用自定义桌面页：</strong>
-              <span id="pbCustomPageName"></span>（保留你的现有设置；点选上方卡片可切换为 aora-bot 或 dsh-pet）。
+              <span id="pbCustomPageName"></span>（保留你的现有设置；可用上方下拉切回 aora-bot、dsh-pet 或江念雪）。
             </div>
 
             <!-- Only expanded when laoai-orb is selected -->
@@ -898,22 +891,11 @@
               </div>
             </div>
 
-            <!-- Only expanded when laoai-dsh-pet is selected -->
+            <!-- Only expanded when a dsh-pet family face is selected -->
             <div class="nested hidden" id="pbDshPetPanel" hidden>
               <div class="orb-custom-head">
-                <h3>dsh-pet 桌宠预览与说明</h3>
-                <span class="powered-mini">Powered by <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer">dsh-pet</a></span>
-              </div>
-
-              <div class="grid-2" style="margin-bottom:10px;">
-                <label class="field">
-                  <span>桌宠角色</span>
-                  <select id="pbDshPetCharacter" aria-label="选择桌宠角色">
-                    <option value="default">默认角色（dsh-pet）</option>
-                    <option value="jiangnianxue">江念雪</option>
-                  </select>
-                </label>
-                <p class="hint" style="margin:22px 0 0;">选「江念雪」后预览与写入音箱桌面都会切换到该角色素材；不选则保持默认 dsh-pet。</p>
+                <h3 id="pbDshPetPanelTitle">dsh-pet 桌宠预览与说明</h3>
+                <span class="powered-mini" id="pbDshPetPanelCredit">Powered by <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer">dsh-pet</a></span>
               </div>
 
               <div class="orb-preview-row">
@@ -1286,6 +1268,13 @@
       "玩水枪.webm", "原地专心玩魔方.webm", "可爱宅舞.webm", "优雅女仆舞.webm", "吹气球.webm"
     ];
     var DSH_PET_ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
+    // Flat chooser for speaker desktop faces. Add future pet characters here
+    // (or append from /api/dsh-pet/catalog characters) — no secondary dropdown.
+    var DESKTOP_FACE_OPTIONS = [
+      { id: "aora-bot", label: "aora-bot", pageId: "laoai-orb", character: "default", kind: "orb" },
+      { id: "dsh-pet", label: "dsh-pet", pageId: "laoai-dsh-pet", character: "default", kind: "dsh_pet" },
+      { id: "jiangnianxue", label: "江念雪", pageId: "laoai-dsh-pet", character: "jiangnianxue", kind: "dsh_pet" }
+    ];
     var DSH_PET_CHARACTER_LABELS = { default: "dsh-pet", jiangnianxue: "江念雪" };
 
     var aoraCatalog = DEFAULT_AORA_CATALOG;
@@ -1650,14 +1639,53 @@
     }
 
     /* ==================== Step 5: dsh-pet Live Preview & Desktop Background ==================== */
+    function findDesktopFaceOption(faceId) {
+      var id = String(faceId || "").trim();
+      for (var i = 0; i < DESKTOP_FACE_OPTIONS.length; i++) {
+        if (DESKTOP_FACE_OPTIONS[i].id === id) return DESKTOP_FACE_OPTIONS[i];
+      }
+      return null;
+    }
+
+    function resolveDesktopFaceId(pageId, character) {
+      var pid = String(pageId || "").trim() || "laoai-orb";
+      var ch = String(character || "default").trim().toLowerCase() || "default";
+      if (pid === "laoai-orb") return "aora-bot";
+      if (pid === "laoai-dsh-pet") {
+        return ch === "jiangnianxue" ? "jiangnianxue" : "dsh-pet";
+      }
+      return "";
+    }
+
+    function getSelectedDesktopFace() {
+      var el = $("pbDesktopFace");
+      var faceId = el ? String(el.value || "aora-bot").trim() : "aora-bot";
+      return findDesktopFaceOption(faceId) || DESKTOP_FACE_OPTIONS[0];
+    }
+
     function getSelectedDshPetCharacter() {
-      var el = $("pbDshPetCharacter");
-      var v = el ? String(el.value || "default").trim().toLowerCase() : "default";
-      return v === "jiangnianxue" ? "jiangnianxue" : "default";
+      var face = getSelectedDesktopFace();
+      if (!face || face.kind !== "dsh_pet") return "default";
+      return face.character === "jiangnianxue" ? "jiangnianxue" : "default";
     }
 
     function dshCharacterLabel() {
       return DSH_PET_CHARACTER_LABELS[getSelectedDshPetCharacter()] || "dsh-pet";
+    }
+
+    function populateDesktopFaceSelect() {
+      var sel = $("pbDesktopFace");
+      if (!sel) return;
+      var cur = sel.value || "aora-bot";
+      sel.innerHTML = "";
+      DESKTOP_FACE_OPTIONS.forEach(function (opt) {
+        var o = document.createElement("option");
+        o.value = opt.id;
+        o.textContent = opt.label;
+        sel.appendChild(o);
+      });
+      if (findDesktopFaceOption(cur)) sel.value = cur;
+      else sel.value = "aora-bot";
     }
 
     function dshClipUrl(filename) {
@@ -1882,14 +1910,8 @@
       });
     }
 
+    populateDesktopFaceSelect();
     loadDshPetCatalog();
-    if ($("pbDshPetCharacter")) {
-      $("pbDshPetCharacter").addEventListener("change", function () {
-        loadDshPetCatalog(getSelectedDshPetCharacter()).then(function () {
-          refreshSnippet();
-        });
-      });
-    }
 
     /* ==================== Rich expression preview (处理中 / 情绪 / 提示 / 静息) ==================== */
     var EXPR_CATALOG_FALLBACK = [
@@ -2140,34 +2162,63 @@
     if ($("pbBgGradient")) $("pbBgGradient").addEventListener("input", applyBackgroundPreview);
     if ($("pbBgImageUrl")) $("pbBgImageUrl").addEventListener("input", applyBackgroundPreview);
 
-    /* ==================== Step 5: Desktop Pet Picker Sync ==================== */
+    /* ==================== Step 5: Desktop Face Picker Sync ==================== */
     function getSelectedDesktopPageId() {
       return ($("pbOrbPageId").value || "laoai-orb").trim() || "laoai-orb";
     }
 
+    function applyDesktopFaceSelection(faceId, opts) {
+      opts = opts || {};
+      var face = findDesktopFaceOption(faceId) || DESKTOP_FACE_OPTIONS[0];
+      if ($("pbDesktopFace")) $("pbDesktopFace").value = face.id;
+      $("pbOrbPageId").value = face.pageId;
+      syncDesktopPetUi();
+      if (face.kind === "dsh_pet") {
+        loadDshPetCatalog(face.character).then(function () {
+          if (!opts.skipSnippet) refreshSnippet();
+        });
+      } else if (!opts.skipSnippet) {
+        refreshSnippet();
+      }
+    }
+
     function syncDesktopPetUi() {
       var curId = getSelectedDesktopPageId();
-      var isOrb = curId === "laoai-orb";
-      var isDsh = curId === "laoai-dsh-pet";
+      var faceId = resolveDesktopFaceId(curId, getSelectedDshPetCharacter());
+      // Prefer the explicit dropdown value when it already matches the page family.
+      if ($("pbDesktopFace") && $("pbDesktopFace").value) {
+        var selected = findDesktopFaceOption($("pbDesktopFace").value);
+        if (selected && selected.pageId === curId) {
+          faceId = selected.id;
+        } else if (faceId) {
+          $("pbDesktopFace").value = faceId;
+        }
+      } else if (faceId && $("pbDesktopFace")) {
+        $("pbDesktopFace").value = faceId;
+      }
 
-      var cardOrb = $("petCardOrb");
-      var cardDsh = $("petCardDshPet");
-      if (cardOrb) {
-        cardOrb.classList.toggle("is-selected", isOrb);
-        cardOrb.setAttribute("aria-checked", isOrb ? "true" : "false");
-      }
-      if (cardDsh) {
-        cardDsh.classList.toggle("is-selected", isDsh);
-        cardDsh.setAttribute("aria-checked", isDsh ? "true" : "false");
-      }
-      if ($("petTagOrb")) $("petTagOrb").textContent = isOrb ? "当前选择" : "可选";
-      if ($("petTagDshPet")) $("petTagDshPet").textContent = isDsh ? "当前选择" : "可选";
+      var face = findDesktopFaceOption(faceId) || findDesktopFaceOption($("pbDesktopFace") && $("pbDesktopFace").value) || DESKTOP_FACE_OPTIONS[0];
+      var isOrb = face.kind === "orb" && curId === "laoai-orb";
+      var isDsh = face.kind === "dsh_pet" && curId === "laoai-dsh-pet";
+      var isKnown = isOrb || isDsh;
 
       show($("pbOrbStylePanel"), isOrb);
       show($("pbDshPetPanel"), isDsh);
 
+      if (isDsh) {
+        var label = face.label || dshCharacterLabel();
+        if ($("pbDshPetPanelTitle")) $("pbDshPetPanelTitle").textContent = label + " 桌宠预览与说明";
+        if ($("pbDshPetPanelCredit")) {
+          if (face.character === "jiangnianxue") {
+            $("pbDshPetPanelCredit").innerHTML = "角色素材 · 江念雪";
+          } else {
+            $("pbDshPetPanelCredit").innerHTML = 'Powered by <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer">dsh-pet</a>';
+          }
+        }
+      }
+
       var customNotice = $("pbCustomPageNotice");
-      if (!isOrb && !isDsh) {
+      if (!isKnown) {
         if ($("pbCustomPageName")) $("pbCustomPageName").textContent = curId;
         show(customNotice, true);
       } else {
@@ -2185,14 +2236,11 @@
       syncWakePageSelectFromInput(curId);
     }
 
-    function selectDesktopPet(pageId) {
-      $("pbOrbPageId").value = pageId;
-      syncDesktopPetUi();
-      refreshSnippet();
+    if ($("pbDesktopFace")) {
+      $("pbDesktopFace").addEventListener("change", function () {
+        applyDesktopFaceSelection($("pbDesktopFace").value);
+      });
     }
-
-    $("petCardOrb").addEventListener("click", function () { selectDesktopPet("laoai-orb"); });
-    $("petCardDshPet").addEventListener("click", function () { selectDesktopPet("laoai-dsh-pet"); });
 
     /* ==================== Wizard Axes & Panels ==================== */
     function refreshWizard() {
@@ -2455,9 +2503,9 @@
           }
         }
         if ($("pbBgImageUrl")) $("pbBgImageUrl").value = pb.desktop_bg_image_url || "";
-        if ($("pbDshPetCharacter")) {
-          $("pbDshPetCharacter").value = (pb.dsh_pet_character === "jiangnianxue") ? "jiangnianxue" : "default";
-        }
+        populateDesktopFaceSelect();
+        var loadedFaceId = resolveDesktopFaceId(pb.orb_page_id, pb.dsh_pet_character);
+        if (loadedFaceId && $("pbDesktopFace")) $("pbDesktopFace").value = loadedFaceId;
         syncBackgroundPanels();
         syncDesktopPetUi();
         if (pb.orb_page_id === "laoai-dsh-pet") {
@@ -2546,11 +2594,20 @@
       var v = $("pbWakePageSelect").value;
       if (v && v !== "__custom__") {
         $("pbOrbPageId").value = v;
+        var faceId = resolveDesktopFaceId(v, v === "laoai-dsh-pet" ? getSelectedDshPetCharacter() : "default");
+        if (faceId && $("pbDesktopFace")) $("pbDesktopFace").value = faceId;
         syncDesktopPetUi();
-        refreshSnippet();
+        if (v === "laoai-dsh-pet") {
+          loadDshPetCatalog(getSelectedDshPetCharacter()).then(function () { refreshSnippet(); });
+        } else {
+          refreshSnippet();
+        }
       }
     });
     $("pbOrbPageId").addEventListener("input", function () {
+      var pageId = getSelectedDesktopPageId();
+      var faceId = resolveDesktopFaceId(pageId, pageId === "laoai-dsh-pet" ? getSelectedDshPetCharacter() : "default");
+      if (faceId && $("pbDesktopFace")) $("pbDesktopFace").value = faceId;
       syncDesktopPetUi();
     });
 
@@ -2674,10 +2731,9 @@
     }
 
     function desktopLabelForId(pageId) {
+      var face = getSelectedDesktopFace();
       if (pageId === "laoai-orb") return "aora-bot";
-      if (pageId === "laoai-dsh-pet") {
-        return getSelectedDshPetCharacter() === "jiangnianxue" ? "江念雪" : "dsh-pet";
-      }
+      if (pageId === "laoai-dsh-pet") return (face && face.label) || dshCharacterLabel();
       return pageId;
     }
 

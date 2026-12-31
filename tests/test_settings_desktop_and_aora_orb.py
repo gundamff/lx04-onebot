@@ -72,8 +72,10 @@ def test_phonebox_settings_user_facing_copy_and_step5_controls() -> None:
         "即将推出",
         "音箱桌面配置",
         "写入音箱桌面",
-        'id="petCardOrb"',
-        'id="petCardDshPet"',
+        'id="pbDesktopFace"',
+        'value="aora-bot"',
+        'value="dsh-pet"',
+        'value="jiangnianxue"',
         'id="pbOrbStylePanel"',
         'id="pbDshPetPanel"',
         'id="pbAoraCharacter"',
@@ -376,13 +378,16 @@ def test_wizard_step3_backend_types_step5_card_names_dsh_preview_and_bg_ui() -> 
     assert 'id="obAccessToken"' in html
     assert "反向 WebSocket（连 AstrBot）" not in html
 
-    # 2) Step 5: explicit aora-bot and dsh-pet names on chooser cards
-    card_orb_m = re.search(r'id="petCardOrb".*?</button>', html, re.S)
-    card_dsh_m = re.search(r'id="petCardDshPet".*?</button>', html, re.S)
-    assert card_orb_m is not None and "aora-bot" in card_orb_m.group(0)
-    assert card_dsh_m is not None and "dsh-pet" in card_dsh_m.group(0)
-    assert "Powered by" in card_orb_m.group(0)
-    assert "Powered by" in card_dsh_m.group(0)
+    # 2) Step 5: flat desktop-face dropdown (aora-bot / dsh-pet / 江念雪)
+    face_m = re.search(r'id="pbDesktopFace"[^>]*>.*?</select>', html, re.S)
+    assert face_m is not None
+    face_html = face_m.group(0)
+    assert 'value="aora-bot"' in face_html
+    assert 'value="dsh-pet"' in face_html
+    assert 'value="jiangnianxue"' in face_html
+    assert "江念雪" in face_html
+    assert 'id="petCardOrb"' not in html
+    assert 'id="petCardDshPet"' not in html
 
     # 3) Step 5: dsh-pet live preview with state chips, poke button, and clean error fallback
     for token in (

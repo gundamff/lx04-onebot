@@ -4,7 +4,7 @@ Covers:
 - phonebox.dsh_pet_character persists (default stays "default"; unknown falls back).
 - Saving settings does not clobber an existing orb_page_id / character when omitted.
 - Page URLs and custom-HTML / URL-widget builds carry ?character=jiangnianxue.
-- phonebox-settings.html exposes a character picker and reloads preview by character.
+- phonebox-settings.html uses one flat desktop-face dropdown (aora-bot / dsh-pet / 江念雪).
 """
 
 from __future__ import annotations
@@ -100,13 +100,19 @@ def test_build_dsh_pet_page_embeds_jiangnianxue_assets() -> None:
     assert "待机呼吸休闲.webm" in default_snip
 
 
-def test_settings_html_has_character_picker() -> None:
+def test_settings_html_has_flat_desktop_face_dropdown() -> None:
     html = (STATIC_DIR / "phonebox-settings.html").read_text(encoding="utf-8")
-    assert 'id="pbDshPetCharacter"' in html
+    assert 'id="pbDesktopFace"' in html
+    assert 'value="aora-bot"' in html
+    assert 'value="dsh-pet"' in html
     assert 'value="jiangnianxue"' in html
     assert "江念雪" in html
-    assert "loadDshPetCatalog" in html or "reloadDshPetCatalog" in html or "dshPetCharacter" in html
+    assert "DESKTOP_FACE_OPTIONS" in html
     assert "dsh_pet_character" in html
+    # No card chooser / nested secondary character dropdown.
+    assert 'id="petCardOrb"' not in html
+    assert 'id="petCardDshPet"' not in html
+    assert 'id="pbDshPetCharacter"' not in html
 
 
 def test_settings_persist_character_and_expose_urls(tmp_path: Path) -> None:

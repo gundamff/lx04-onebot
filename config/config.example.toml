@@ -268,7 +268,8 @@ public_base_url = ""
 dsh_pet_page_id = "laoai-dsh-pet"
 dsh_pet_page_title = "老爱桌宠"
 dsh_pet_page_icon = "🐾"
-# 自托管桌宠角色：default（上游 dsh-pet 默认包）| jiangnianxue（江念雪）；配置向导第 5 步可选
+# 自托管桌宠角色：default（上游 dsh-pet 默认包）| jiangnianxue（江念雪）
+# 配置向导「音箱桌面形象」下拉：aora-bot / dsh-pet / 江念雪（以后加角色也进同一下拉）
 dsh_pet_character = "default"
 # 预留可选外部 DSH 桥接开关（默认关闭；自托管桌宠页不依赖它）
 dsh_pet_bridge_enabled = false
