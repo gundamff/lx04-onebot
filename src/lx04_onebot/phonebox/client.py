@@ -1244,6 +1244,7 @@ class PhoneBoxClient:
         dsh_pet_title: str = "老爱桌宠",
         dsh_pet_icon: str = "🐾",
         dsh_pet_pet_id: str = "main",
+        dsh_pet_character: str | None = None,
         include_dsh_pet_caption: bool = False,
         home_page: str = "home",
         idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
@@ -1290,6 +1291,7 @@ class PhoneBoxClient:
                     use_url_widget=use_url_widget,
                     include_caption_widget=include_dsh_pet_caption,
                     background_config=background_config,
+                    character=dsh_pet_character,
                 )
             )
 

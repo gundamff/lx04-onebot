@@ -42,6 +42,15 @@ def derive_axes_from_legacy(conversation_mode: str, wake_source: str) -> dict[st
     return {"wake": wake, "dialogue": dialogue, "backend": backend, "proactive": "turn"}
 
 
+def _normalize_dsh_pet_character(value: Any) -> str:
+    """Keep phonebox.dsh_pet_character on the known pet registry; unknown -> default."""
+    key = str(value or "").strip().lower()
+    # Keep in sync with phonebox.dsh_pet.PET_CHARACTERS (avoid importing that module here).
+    if key in {"default", "jiangnianxue"}:
+        return key
+    return "default"
+
+
 def legacy_mode_from_axes(dialogue: str, backend: str) -> str:
     """Derive legacy conversation.mode from dialogue x backend."""
     d = (dialogue or "turn").strip().lower()
@@ -461,6 +470,9 @@ class PhoneBoxConfig:
     dsh_pet_page_id: str = "laoai-dsh-pet"
     dsh_pet_page_title: str = "老爱桌宠"
     dsh_pet_page_icon: str = "🐾"
+    # Self-hosted pet character id (see phonebox.dsh_pet.PET_CHARACTERS). "default" keeps
+    # the upstream dsh-pet pack; "jiangnianxue" selects 江念雪. Unknown values fall back.
+    dsh_pet_character: str = "default"
     # Optional future/legacy external DSH bridge (strictly OFF by default; self-hosted page never uses it).
     dsh_pet_bridge_enabled: bool = False
     dsh_pet_upstream_url: str = ""
@@ -965,6 +977,9 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
         or PhoneBoxConfig.dsh_pet_page_title,
         dsh_pet_page_icon=str(pb_raw.get("dsh_pet_page_icon", PhoneBoxConfig.dsh_pet_page_icon)).strip()
         or PhoneBoxConfig.dsh_pet_page_icon,
+        dsh_pet_character=_normalize_dsh_pet_character(
+            pb_raw.get("dsh_pet_character", PhoneBoxConfig.dsh_pet_character)
+        ),
         dsh_pet_bridge_enabled=bool(
             pb_raw.get("dsh_pet_bridge_enabled", PhoneBoxConfig.dsh_pet_bridge_enabled)
         ),
@@ -1239,6 +1254,7 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"dsh_pet_page_id = {_toml_val(cfg.phonebox.dsh_pet_page_id)}",
         f"dsh_pet_page_title = {_toml_val(cfg.phonebox.dsh_pet_page_title)}",
         f"dsh_pet_page_icon = {_toml_val(cfg.phonebox.dsh_pet_page_icon)}",
+        f"dsh_pet_character = {_toml_val(cfg.phonebox.dsh_pet_character)}",
         f"dsh_pet_bridge_enabled = {_toml_val(cfg.phonebox.dsh_pet_bridge_enabled)}",
         f"dsh_pet_upstream_url = {_toml_val(cfg.phonebox.dsh_pet_upstream_url)}",
         f"dsh_pet_pet_id = {_toml_val(cfg.phonebox.dsh_pet_pet_id)}",

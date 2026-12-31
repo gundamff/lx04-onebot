@@ -45,6 +45,7 @@ from lx04_onebot.phonebox.dsh_pet import (
     list_self_hosted_asset_files,
     load_animation_catalog,
     map_orb_state_to_dsh_pet,
+    normalize_pet_character,
     normalize_pet_clip_name,
     proxy_dsh_pet_request,
     sanitize_dsh_pet_payload,
@@ -53,6 +54,7 @@ from lx04_onebot.phonebox.dsh_pet import (
     self_hosted_click_clips,
     self_hosted_double_click_clips,
     trim_work_status_task,
+    with_pet_character_query,
 )
 
 __all__ = [
@@ -88,6 +90,7 @@ __all__ = [
     "build_custom_html_dsh_pet_widget_snippet",
     "list_self_hosted_asset_files",
     "load_animation_catalog",
+    "normalize_pet_character",
     "normalize_pet_clip_name",
     "self_hosted_boredom_clips",
     "self_hosted_click_clips",
@@ -104,6 +107,7 @@ __all__ = [
     "sanitize_dsh_pet_payload",
     "select_self_hosted_clip",
     "trim_work_status_task",
+    "with_pet_character_query",
 ]
 
 
