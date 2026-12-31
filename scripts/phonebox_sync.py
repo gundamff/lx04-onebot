@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_ORB_PAGE_ID,
         help="PhoneBox page id for the default orb page (default: laoai-orb)",
     )
-    parser.add_argument("--title", default="老爱表情球", help="PhoneBox default orb page title")
+    parser.add_argument("--title", default="老爱桌宠", help="PhoneBox desktop page title (single companion page)")
     parser.add_argument(
         "--dsh-pet",
         action="store_true",

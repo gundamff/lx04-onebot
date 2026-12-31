@@ -460,7 +460,8 @@ class PhoneBoxConfig:
     enabled: bool = True
     agent_url: str = "http://127.0.0.1:8765"
     orb_page_id: str = "laoai-orb"
-    orb_page_title: str = "老爱表情球"
+    # PhoneBox 侧只保留一个桌面形象页，标题统一为「老爱桌宠」（内容由所选形象决定）。
+    orb_page_title: str = "老爱桌宠"
     orb_page_icon: str = "⚪"
     home_page: str = "home"
     idle_return_seconds: int = 300

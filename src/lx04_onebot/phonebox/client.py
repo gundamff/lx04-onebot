@@ -29,6 +29,12 @@ DEFAULT_ORB_PAGE_ID = "laoai-orb"
 DEFAULT_ADMIN_SETTINGS_PAGE_ID = "laoai-settings"
 DEFAULT_ADMIN_SHORTCUT_ID = "laoai-settings"
 DEFAULT_ORB_IDLE_RETURN_SECONDS = 300
+# User-facing PhoneBox desktop page title. Settings chooses aora-bot / dsh-pet /
+# 江念雪; PhoneBox only keeps this one companion page (not a second chooser).
+DEFAULT_DESKTOP_PAGE_TITLE = "老爱桌宠"
+# Known companion desktop page IDs that must not coexist after a desktop sync.
+# Unrelated PhoneBox pages (Home / Sessions / …) are never in this set.
+COMPANION_DESKTOP_PAGE_IDS = frozenset({DEFAULT_ORB_PAGE_ID, "laoai-dsh-pet"})
 
 _MD_TO_PLAIN_JS = r"""  function mdToPlain(raw) {
     var s = String(raw == null ? "" : raw).replace(/\r\n?/g, "\n");
@@ -911,7 +917,7 @@ def build_orb_page_config(
     lx04_base_url: str,
     *,
     page_id: str = DEFAULT_ORB_PAGE_ID,
-    title: str = "老爱表情球",
+    title: str = DEFAULT_DESKTOP_PAGE_TITLE,
     icon: str = "⚪",
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
@@ -932,7 +938,7 @@ def build_orb_page_config(
     )
     return {
         "id": (page_id or DEFAULT_ORB_PAGE_ID).strip() or DEFAULT_ORB_PAGE_ID,
-        "title": (title or "老爱表情球").strip() or "老爱表情球",
+        "title": (title or DEFAULT_DESKTOP_PAGE_TITLE).strip() or DEFAULT_DESKTOP_PAGE_TITLE,
         "icon": (icon or "⚪").strip() or "⚪",
         "enabled": True,
         "idleSec": max(0, int(idle_return_seconds)),
@@ -1011,7 +1017,7 @@ def build_exportable_pages_bundle(
     lx04_base_url: str,
     *,
     page_id: str = DEFAULT_ORB_PAGE_ID,
-    title: str = "老爱表情球",
+    title: str = DEFAULT_DESKTOP_PAGE_TITLE,
     icon: str = "⚪",
     home_page: str = "home",
     idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
@@ -1238,10 +1244,10 @@ class PhoneBoxClient:
         include_orb_page: bool = True,
         include_dsh_pet_page: bool = False,
         orb_page_id: str = DEFAULT_ORB_PAGE_ID,
-        orb_title: str = "老爱表情球",
+        orb_title: str = DEFAULT_DESKTOP_PAGE_TITLE,
         orb_icon: str = "⚪",
         dsh_pet_page_id: str = "laoai-dsh-pet",
-        dsh_pet_title: str = "老爱桌宠",
+        dsh_pet_title: str = DEFAULT_DESKTOP_PAGE_TITLE,
         dsh_pet_icon: str = "🐾",
         dsh_pet_pet_id: str = "main",
         dsh_pet_character: str | None = None,
@@ -1252,15 +1258,24 @@ class PhoneBoxClient:
         include_admin_page: bool = True,
         display_config: dict[str, Any] | None = None,
         background_config: dict[str, Any] | None = None,
+        retire_other_companion_pages: bool | None = None,
+        extra_companion_page_ids: tuple[str, ...] | list[str] | None = None,
     ) -> PhoneBoxInstallResult:
-        """Idempotently register/update LaoAi orb and/or dsh-pet pages in PhoneBox via PUT /api/settings.
+        """Idempotently register/update the active LaoAi desktop page in PhoneBox via PUT /api/settings.
 
         Preserves all unrelated user PhoneBox pages and shortcuts untouched.
+        When only one companion face is installed (the normal settings path), any other
+        known companion page (legacy「老爱表情球」/ laoai-orb or laoai-dsh-pet) is removed
+        so PhoneBox only shows one desktop-image page titled「老爱桌宠」.
         """
         from lx04_onebot.phonebox.dsh_pet import build_dsh_pet_page_config
 
         if not include_orb_page and not include_dsh_pet_page:
             raise ValueError("At least one of include_orb_page or include_dsh_pet_page must be True.")
+
+        if retire_other_companion_pages is None:
+            # Single-face sync retires the other companion page; dual install keeps both.
+            retire_other_companion_pages = not (include_orb_page and include_dsh_pet_page)
 
         base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
         entries_to_install: list[dict[str, Any]] = []
@@ -1269,7 +1284,7 @@ class PhoneBoxClient:
                 build_orb_page_config(
                     base,
                     page_id=orb_page_id,
-                    title=orb_title,
+                    title=orb_title or DEFAULT_DESKTOP_PAGE_TITLE,
                     icon=orb_icon,
                     home_page=home_page,
                     idle_return_seconds=idle_return_seconds,
@@ -1283,7 +1298,7 @@ class PhoneBoxClient:
                 build_dsh_pet_page_config(
                     base,
                     page_id=dsh_pet_page_id,
-                    title=dsh_pet_title,
+                    title=dsh_pet_title or DEFAULT_DESKTOP_PAGE_TITLE,
                     icon=dsh_pet_icon,
                     pet_id=dsh_pet_pet_id,
                     home_page=home_page,
@@ -1311,6 +1326,26 @@ class PhoneBoxClient:
                     return
             page_list.append(entry)
 
+        installed_id_set = {str(entry["id"]) for entry in entries_to_install}
+        if retire_other_companion_pages:
+            retire_ids = set(COMPANION_DESKTOP_PAGE_IDS)
+            retire_ids.add(str(orb_page_id or DEFAULT_ORB_PAGE_ID).strip() or DEFAULT_ORB_PAGE_ID)
+            retire_ids.add(str(dsh_pet_page_id or "laoai-dsh-pet").strip() or "laoai-dsh-pet")
+            if extra_companion_page_ids:
+                for raw in extra_companion_page_ids:
+                    pid = str(raw or "").strip()
+                    if pid:
+                        retire_ids.add(pid)
+            retire_ids -= installed_id_set
+            # Never touch the PC admin settings page or unrelated user pages.
+            retire_ids.discard(DEFAULT_ADMIN_SETTINGS_PAGE_ID)
+            if retire_ids:
+                pages = [
+                    item
+                    for item in pages
+                    if not (isinstance(item, dict) and str(item.get("id") or "") in retire_ids)
+                ]
+
         for entry in entries_to_install:
             _upsert_page(pages, entry)
         if include_admin_page:
@@ -1332,6 +1367,9 @@ class PhoneBoxClient:
         primary = entries_to_install[0]
         installed_ids = tuple(entry["id"] for entry in entries_to_install)
         ids_label = "、".join(f"'{pid}'" for pid in installed_ids)
+        retire_note = ""
+        if retire_other_companion_pages:
+            retire_note = "；已合并/移除其它桌面形象页，仅保留一个「老爱桌宠」"
         return PhoneBoxInstallResult(
             ok=True,
             agent_url=self.agent_url,
@@ -1339,7 +1377,10 @@ class PhoneBoxClient:
             orb_widget_url=primary["widgets"][0]["options"]["url"],
             settings_url=admin_shortcut["cmd"],
             pages_count=len(pages),
-            detail=f"已通过 PUT /api/settings 写入 PhoneBox 页面 {ids_label}（空闲 {idle_return_seconds}s 回主页）及电脑管理页入口。",
+            detail=(
+                f"已通过 PUT /api/settings 写入 PhoneBox 页面 {ids_label}"
+                f"（空闲 {idle_return_seconds}s 回主页）及电脑管理页入口{retire_note}。"
+            ),
             installed_page_ids=installed_ids,
         )
 
@@ -1348,7 +1389,7 @@ class PhoneBoxClient:
         lx04_base_url: str,
         *,
         page_id: str = DEFAULT_ORB_PAGE_ID,
-        title: str = "老爱表情球",
+        title: str = DEFAULT_DESKTOP_PAGE_TITLE,
         icon: str = "⚪",
         home_page: str = "home",
         idle_return_seconds: int = DEFAULT_ORB_IDLE_RETURN_SECONDS,
@@ -1356,8 +1397,9 @@ class PhoneBoxClient:
         include_admin_page: bool = True,
         display_config: dict[str, Any] | None = None,
         background_config: dict[str, Any] | None = None,
+        retire_other_companion_pages: bool = True,
     ) -> PhoneBoxInstallResult:
-        """Idempotently register/update the LaoAi orb page and PC settings shortcut in PhoneBox via PUT /api/settings."""
+        """Idempotently register/update the LaoAi desktop (aora) page; retires the other companion page by default."""
         return self.install_companion_pages(
             lx04_base_url,
             include_orb_page=True,
@@ -1371,6 +1413,7 @@ class PhoneBoxClient:
             include_admin_page=include_admin_page,
             display_config=display_config,
             background_config=background_config,
+            retire_other_companion_pages=retire_other_companion_pages,
         )
 
     def install_dsh_pet_page(
@@ -1378,7 +1421,7 @@ class PhoneBoxClient:
         lx04_base_url: str,
         *,
         page_id: str = "laoai-dsh-pet",
-        title: str = "老爱桌宠",
+        title: str = DEFAULT_DESKTOP_PAGE_TITLE,
         icon: str = "🐾",
         pet_id: str = "main",
         include_caption_widget: bool = True,
@@ -1387,8 +1430,10 @@ class PhoneBoxClient:
         use_url_widget: bool = False,
         include_admin_page: bool = True,
         background_config: dict[str, Any] | None = None,
+        dsh_pet_character: str | None = None,
+        retire_other_companion_pages: bool = True,
     ) -> PhoneBoxInstallResult:
-        """Idempotently register/update the LaoAi dsh-pet 12x6 grid page without touching laoai-orb or other pages."""
+        """Idempotently register/update the LaoAi desktop-pet page; retires laoai-orb by default."""
         return self.install_companion_pages(
             lx04_base_url,
             include_orb_page=False,
@@ -1397,10 +1442,12 @@ class PhoneBoxClient:
             dsh_pet_title=title,
             dsh_pet_icon=icon,
             dsh_pet_pet_id=pet_id,
+            dsh_pet_character=dsh_pet_character,
             include_dsh_pet_caption=include_caption_widget,
             home_page=home_page,
             idle_return_seconds=idle_return_seconds,
             use_url_widget=use_url_widget,
             include_admin_page=include_admin_page,
             background_config=background_config,
+            retire_other_companion_pages=retire_other_companion_pages,
         )

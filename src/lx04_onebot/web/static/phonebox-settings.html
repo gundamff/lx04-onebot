@@ -1025,10 +1025,11 @@
 
             <div class="btn-row">
               <button type="button" id="pbWriteDesktopBtn" class="btn btn-ok">写入音箱桌面</button>
-              <button type="button" id="pbSaveAllBtn" class="btn btn-primary">保存配置</button>
+              <button type="button" id="pbSaveAllBtn" class="btn btn-primary">保存并写入音箱桌面</button>
               <button type="button" id="pbGotoOrbBtn" class="btn">在音箱上预览</button>
               <button type="button" id="pbGotoHomeBtn" class="btn">回待机主页</button>
             </div>
+            <p class="hint" style="margin:8px 0 0;">PhoneBox 里只保留一个页面「老爱桌宠」，内容由上方下拉所选形象决定；不会再并排出现「老爱表情球」。</p>
             <div id="pbInstallFeedback" class="status-line">尚未写入音箱桌面。</div>
 
             <details class="advanced-fold" id="pbAdvancedDetails">
@@ -1072,16 +1073,16 @@
                 <label class="field">
                   <span>导出 / 预览目标</span>
                   <select id="pbPreviewPageKind">
-                    <option value="orb" selected>aora-bot（laoai-orb）</option>
-                    <option value="dsh_pet">dsh-pet（laoai-dsh-pet）</option>
-                    <option value="all">两页打包（aora-bot + dsh-pet）</option>
+                    <option value="orb">aora-bot 组件预览</option>
+                    <option value="dsh_pet" selected>桌宠组件预览</option>
+                    <option value="all">当前桌面页（单页）</option>
                   </select>
                 </label>
               </div>
               <div class="btn-row">
-                <button type="button" id="pbInstallBtn" class="btn">仅写入表情球页</button>
-                <button type="button" id="pbInstallDshPetBtn" class="btn">仅写入桌宠页</button>
-                <button type="button" id="pbInstallAllPagesBtn" class="btn">同时写入两页</button>
+                <button type="button" id="pbInstallBtn" class="btn">写入当前桌面页（aora）</button>
+                <button type="button" id="pbInstallDshPetBtn" class="btn">写入当前桌面页（桌宠）</button>
+                <button type="button" id="pbInstallAllPagesBtn" class="btn">按所选形象写入单页</button>
                 <button type="button" id="pbDownloadJsonBtn" class="btn">导出页面 JSON</button>
                 <a id="pbOpenOfficialAdmin" class="btn" href="http://127.0.0.1:8765/settings" target="_blank" rel="noopener noreferrer">打开 PhoneBox 管理页 ↗</a>
               </div>
@@ -2531,14 +2532,12 @@
         if (probe.reachable) {
           el.className = "pill ok";
           var installedList = [];
-          if (probe.default_orb_page_installed) installedList.push("表情球");
-          if (probe.dsh_pet_page_installed) installedList.push("自托管桌宠");
+          if (probe.dsh_pet_page_installed) installedList.push("老爱桌宠");
+          else if (probe.default_orb_page_installed || probe.orb_page_installed) installedList.push("老爱桌宠");
           if (installedList.length) {
-            el.textContent = "音箱桌面在线 · 已写入 " + installedList.join(" / ");
+            el.textContent = "音箱桌面在线 · 已写入「" + installedList[0] + "」（单页，形象由设置决定）";
           } else {
-            el.textContent = probe.orb_page_installed
-              ? ("音箱桌面在线 · 已写入 " + ((st.config || {}).orb_page_id || ""))
-              : "音箱桌面在线 · 待写入";
+            el.textContent = "音箱桌面在线 · 待写入「老爱桌宠」";
           }
         } else {
           el.className = "pill warn";
@@ -2767,10 +2766,6 @@
       saveSettings($("pbCoreFeedback")).catch(function () {});
     });
 
-    $("pbSaveAllBtn").addEventListener("click", function () {
-      saveSettings($("pbInstallFeedback")).catch(function () {});
-    });
-
     function runConnectionTest(feedbackEl) {
       var fb = feedbackEl || $("pbCoreFeedback");
       fb.textContent = "正在测试连通…";
@@ -2802,7 +2797,8 @@
         return api("/api/phonebox/install", {
           method: "POST",
           body: {
-            target: target || "orb",
+            // "desktop" = one PhoneBox page titled「老爱桌宠」, content from settings face.
+            target: target || "desktop",
             agent_url: $("pbAgentUrl").value.trim(),
             public_base_url: $("pbPublicBaseUrl").value.trim(),
             home_page: $("pbHomePage").value.trim() || "home",
@@ -2811,9 +2807,11 @@
           }
         });
       }).then(function (res) {
-        var ids = Array.isArray(res.installed_page_ids) ? res.installed_page_ids.map(desktopLabelForId) : [];
+        var face = getSelectedDesktopFace();
+        var faceLabel = (face && face.label) || desktopLabelForId(getSelectedDesktopPageId());
+        var ids = Array.isArray(res.installed_page_ids) ? res.installed_page_ids : [];
         fb.textContent = ids.length
-          ? ("已写入音箱桌面：" + ids.join("、") + "，配置已同步保存。")
+          ? ("已写入音箱桌面「老爱桌宠」（形象：" + faceLabel + "），并移除并存的其它桌面形象页。")
           : (res.detail || "已写入音箱桌面。");
         fb.className = "status-line ok";
         loadAll();
@@ -2825,10 +2823,8 @@
 
     $("pbWriteDesktopBtn").addEventListener("click", function () {
       var curId = getSelectedDesktopPageId();
-      if (curId === "laoai-dsh-pet") {
-        installPhoneBoxTarget("dsh_pet", { saveFirst: true });
-      } else if (curId === "laoai-orb") {
-        installPhoneBoxTarget("orb", { saveFirst: true });
+      if (curId === "laoai-dsh-pet" || curId === "laoai-orb") {
+        installPhoneBoxTarget("desktop", { saveFirst: true });
       } else {
         saveSettings($("pbInstallFeedback")).then(function () {
           $("pbInstallFeedback").textContent = "已保存自定义唤醒桌面页（" + curId + "），未覆盖现有页面内容。";
@@ -2837,9 +2833,18 @@
       }
     });
 
+    $("pbSaveAllBtn").addEventListener("click", function () {
+      var curId = getSelectedDesktopPageId();
+      if (curId === "laoai-dsh-pet" || curId === "laoai-orb") {
+        installPhoneBoxTarget("desktop", { saveFirst: true });
+      } else {
+        saveSettings($("pbInstallFeedback")).catch(function () {});
+      }
+    });
+
     $("pbInstallBtn").addEventListener("click", function () { installPhoneBoxTarget("orb", { saveFirst: true }); });
     $("pbInstallDshPetBtn").addEventListener("click", function () { installPhoneBoxTarget("dsh_pet", { saveFirst: true }); });
-    $("pbInstallAllPagesBtn").addEventListener("click", function () { installPhoneBoxTarget("all", { saveFirst: true }); });
+    $("pbInstallAllPagesBtn").addEventListener("click", function () { installPhoneBoxTarget("desktop", { saveFirst: true }); });
 
     $("pbGotoOrbBtn").addEventListener("click", function () {
       var fb = $("pbInstallFeedback");
