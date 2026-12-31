@@ -64,7 +64,8 @@
 
 自托管桌宠页支持多角色：默认角色之外新增 **江念雪**（Q 版形象，素材为项目所有者自有角色、由 AI 基于其参考图生成，托管于 `src/lx04_onebot/web/static/jiangnianxue-pet-assets/`，对外路径 `/static/jiangnianxue-pet-assets/webm/`）。
 
-- **选用**：桌宠页 URL 加查询参数即可，默认行为不变：`http://<宿主机>:8875/phonebox/dsh-pet?character=jiangnianxue`；目录接口同理：`GET /api/dsh-pet/catalog?character=jiangnianxue`（不带参数返回默认角色，并附 `characters` 角色清单）。
+- **选用（推荐）**：电脑端配置向导第 5 步「音箱桌面配置」选中 `dsh-pet` 后，在「桌宠角色」下拉框选择「江念雪」，保存 /「写入音箱桌面」后，本机配置写入 `phonebox.dsh_pet_character = "jiangnianxue"`，音箱页 URL / Custom HTML 会自动带上该角色（`?character=jiangnianxue` 或嵌入对应素材前缀）。
+- **选用（手动）**：也可直接给桌宠页 URL 加查询参数，默认行为不变：`http://<宿主机>:8875/phonebox/dsh-pet?character=jiangnianxue`；目录接口同理：`GET /api/dsh-pet/catalog?character=jiangnianxue`（不带参数返回默认角色，并附 `characters` 角色清单）。
 - **片段**：状态片段 待机呼吸/聆听倾听/抱书思考/抱书讲述/扶额叹气，互动片段 挥手/害羞/抱书转圈，无聊片段 哈欠/看书/哼歌；触发对照见 [`TRIGGER-MATRIX.md`](../src/lx04_onebot/web/static/jiangnianxue-pet-assets/TRIGGER-MATRIX.md)。
 - **台词气泡（互动增强）**：江念雪的 catalog 带 `lines` 台词池——进场按时段问候、单击/双击/无聊时随机冒一句角色台词气泡（约 3.6 秒淡出）；默认角色无台词池，不受影响。后端实现见 `phonebox/dsh_pet.py` 的 `PET_CHARACTERS` 注册表，新增角色只需新增 `<name>-pet-assets` 目录并注册。
 

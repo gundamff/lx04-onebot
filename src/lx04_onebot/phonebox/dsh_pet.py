@@ -81,6 +81,15 @@ def normalize_pet_character(character: str | None) -> str:
     return key if key in PET_CHARACTERS else "default"
 
 
+def with_pet_character_query(url: str, character: str | None) -> str:
+    """Append ``character=<id>`` when the character is not the default pack."""
+    char = normalize_pet_character(character)
+    if char == "default":
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}character={urllib.parse.quote(char)}"
+
+
 def _character_assets_dir(character: str | None) -> Path:
     return Path(PET_CHARACTERS[normalize_pet_character(character)]["assets_dir"])
 
@@ -1059,10 +1068,11 @@ def build_custom_html_dsh_pet_widget_snippet(
     pet_id: str = DEFAULT_DSH_PET_ID,
     home_page: str = "home",
     background_config: dict[str, Any] | None = None,
+    character: str | None = None,
 ) -> str:
     """Build a self-hosted resizable PhoneBox Custom HTML desktop-pet widget served from :8875.
 
-    - Serves the default-role `.webm` pack from `{base}/static/dsh-pet-assets/webm/`.
+    - Serves the selected character `.webm` pack (default: `{base}/static/dsh-pet-assets/webm/`).
     - Strictly muted (`<video muted playsinline autoplay>`) so speaker TTS remains single-source.
     - Polls `{base}/api/orb` (and accepts PhoneBox push updates) to map idle/listening/thinking/
       synthesizing/speaking/error states to clips.
@@ -1072,20 +1082,28 @@ def build_custom_html_dsh_pet_widget_snippet(
     - Falls back cleanly to a CSS orb placeholder if `<video>` playback fails on a target WebView.
     """
     _ = pet_id  # Reserved for API compatibility; self-hosted path uses local static assets.
+    char = normalize_pet_character(character)
+    info = PET_CHARACTERS[char]
+    assets_root_prefix = f"/static/{Path(info['assets_dir']).name}"
+    state_clips = {
+        key: clips[0]
+        for key, clips in self_hosted_state_clip_pools(char).items()
+        if clips
+    }
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     base_js = json.dumps(base)
     home_js = json.dumps((home_page or "home").strip() or "home")
-    assets_prefix_js = json.dumps(DSH_PET_ASSETS_STATIC_PREFIX)
-    catalog_url_js = json.dumps(f"{DSH_PET_ASSETS_ROOT_PREFIX}/animation-catalog.json")
-    state_clips_js = json.dumps(SELF_HOSTED_STATE_CLIPS, ensure_ascii=False)
+    assets_prefix_js = json.dumps(str(info["static_prefix"]))
+    catalog_url_js = json.dumps(f"{assets_root_prefix}/animation-catalog.json")
+    state_clips_js = json.dumps(state_clips, ensure_ascii=False)
     state_pools_js = json.dumps(
-        {k: list(v) for k, v in self_hosted_state_clip_pools().items()},
+        {k: list(v) for k, v in self_hosted_state_clip_pools(char).items()},
         ensure_ascii=False,
     )
-    expression_clips_js = json.dumps(self_hosted_expression_clips(), ensure_ascii=False)
-    click_clips_js = json.dumps(list(self_hosted_click_clips()), ensure_ascii=False)
-    double_clips_js = json.dumps(list(self_hosted_double_click_clips()), ensure_ascii=False)
-    boredom_clips_js = json.dumps(list(self_hosted_boredom_clips()), ensure_ascii=False)
+    expression_clips_js = json.dumps(self_hosted_expression_clips(char), ensure_ascii=False)
+    click_clips_js = json.dumps(list(self_hosted_click_clips(char)), ensure_ascii=False)
+    double_clips_js = json.dumps(list(self_hosted_double_click_clips(char)), ensure_ascii=False)
+    boredom_clips_js = json.dumps(list(self_hosted_boredom_clips(char)), ensure_ascii=False)
     bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
     from lx04_onebot.web.expressions import EXPRESSION_GROUPS
 
@@ -2283,6 +2301,7 @@ def build_dsh_pet_page_config(
     use_url_widget: bool = False,
     include_caption_widget: bool = False,
     background_config: dict[str, Any] | None = None,
+    character: str | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox 12x6 Page with self-hosted desktop-pet + caption/spectrum widgets.
 
@@ -2293,9 +2312,13 @@ def build_dsh_pet_page_config(
     base = _clean_base_url(lx04_base_url, "http://127.0.0.1:8875")
     eff_page_id = (page_id or DEFAULT_DSH_PET_PAGE_ID).strip() or DEFAULT_DSH_PET_PAGE_ID
     eff_pet_id = (pet_id or DEFAULT_DSH_PET_ID).strip() or DEFAULT_DSH_PET_ID
+    eff_character = normalize_pet_character(character)
     safe_home = urllib.parse.quote((home_page or "home").strip() or "home", safe="")
 
-    pet_widget_url = f"{base}/phonebox/dsh-pet-widget?home={safe_home}"
+    pet_widget_url = with_pet_character_query(
+        f"{base}/phonebox/dsh-pet-widget?home={safe_home}",
+        eff_character,
+    )
     caption_widget_url = f"{base}/phonebox/caption-widget?home={safe_home}"
 
     pet_html = build_custom_html_dsh_pet_widget_snippet(
@@ -2303,6 +2326,7 @@ def build_dsh_pet_page_config(
         pet_id=eff_pet_id,
         home_page=home_page,
         background_config=background_config,
+        character=eff_character,
     )
     if not include_caption_widget:
         # Default: one full-height (12x6) widget, caption dock overlaid at the bottom like laoai-orb.
@@ -2375,6 +2399,7 @@ def build_dsh_pet_exportable_pages_bundle(
     use_url_widget: bool = False,
     include_caption_widget: bool = False,
     background_config: dict[str, Any] | None = None,
+    character: str | None = None,
 ) -> dict[str, Any]:
     """Build an official PhoneBox import/export bundle for the 12x6 dsh-pet page."""
     return {
@@ -2387,6 +2412,7 @@ def build_dsh_pet_exportable_pages_bundle(
                 title=title,
                 icon=icon,
                 pet_id=pet_id,
+                character=character,
                 home_page=home_page,
                 idle_return_seconds=idle_return_seconds,
                 use_url_widget=use_url_widget,

@@ -83,8 +83,10 @@ from lx04_onebot.phonebox import (
     list_self_hosted_asset_files,
     load_animation_catalog,
     map_orb_state_to_dsh_pet,
+    normalize_pet_character,
     normalize_pet_clip_name,
     proxy_dsh_pet_request,
+    with_pet_character_query,
 )
 from lx04_onebot.pipeline import TurnBasedPipeline
 from lx04_onebot.plugins import load_plugin_manifests
@@ -853,6 +855,11 @@ class PreviewRuntime:
                 or cfg.phonebox.dsh_pet_page_title,
                 dsh_pet_page_icon=str(pb_in.get("dsh_pet_page_icon", cfg.phonebox.dsh_pet_page_icon)).strip()
                 or cfg.phonebox.dsh_pet_page_icon,
+                dsh_pet_character=(
+                    normalize_pet_character(str(pb_in["dsh_pet_character"]))
+                    if "dsh_pet_character" in pb_in
+                    else cfg.phonebox.dsh_pet_character
+                ),
                 dsh_pet_bridge_enabled=bool(
                     pb_in.get("dsh_pet_bridge_enabled", cfg.phonebox.dsh_pet_bridge_enabled)
                 ),
@@ -2266,6 +2273,7 @@ class PreviewRuntime:
                     "agent_url": self.config.phonebox.agent_url,
                     "orb_page_id": self.config.phonebox.orb_page_id,
                     "dsh_pet_page_id": self.config.phonebox.dsh_pet_page_id,
+                    "dsh_pet_character": normalize_pet_character(self.config.phonebox.dsh_pet_character),
                     "home_page": self.config.phonebox.home_page,
                     "idle_return_seconds": self.config.phonebox.idle_return_seconds,
                     "desktop_bg_type": self.config.phonebox.desktop_bg_type,
@@ -3189,7 +3197,8 @@ class PreviewRuntime:
     def get_dsh_pet_status(self, *, request_host: str | None = None) -> dict[str, Any]:
         pb = self.config.phonebox
         base = self.resolve_public_base_url(request_host=request_host)
-        assets = self._inspect_self_hosted_pet_assets()
+        character = normalize_pet_character(pb.dsh_pet_character)
+        assets = self._inspect_self_hosted_pet_assets(character)
         bridge_enabled = bool(pb.dsh_pet_bridge_enabled and (pb.dsh_pet_upstream_url or "").strip())
         if bridge_enabled:
             probe = DshPetClient(pb.dsh_pet_upstream_url, timeout=1.5).probe()
@@ -3204,13 +3213,18 @@ class PreviewRuntime:
             }
         with self._lock:
             last_sync = dict(self._dsh_pet_last_sync)
+        from lx04_onebot.phonebox.dsh_pet import PET_CHARACTERS
+
+        assets_prefix = str(PET_CHARACTERS[character]["static_prefix"])
         return {
             "mode": "self_hosted",
             "bridge_enabled": bridge_enabled,
+            "character": character,
             "config": {
                 "dsh_pet_page_id": pb.dsh_pet_page_id,
                 "dsh_pet_page_title": pb.dsh_pet_page_title,
                 "dsh_pet_page_icon": pb.dsh_pet_page_icon,
+                "dsh_pet_character": character,
                 "dsh_pet_bridge_enabled": pb.dsh_pet_bridge_enabled,
                 "dsh_pet_upstream_url": pb.dsh_pet_upstream_url,
                 "dsh_pet_pet_id": pb.dsh_pet_pet_id,
@@ -3218,10 +3232,13 @@ class PreviewRuntime:
                 "active_for_wake": pb.orb_page_id == pb.dsh_pet_page_id,
             },
             "assets": assets,
-            "assets_base_url": f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}",
+            "assets_base_url": f"{base}{assets_prefix}",
             "proxy_base_url": f"{base}/api/dsh-pet/proxy/dsh-pet-7340" if bridge_enabled else "",
-            "preview_url": f"{base}/phonebox/dsh-pet",
-            "widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+            "preview_url": with_pet_character_query(f"{base}/phonebox/dsh-pet", character),
+            "widget_url": with_pet_character_query(
+                f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+                character,
+            ),
             "caption_widget_url": f"{base}/phonebox/caption-widget?home={pb.home_page}",
             "probe": probe,
             "last_sync": last_sync,
@@ -3307,9 +3324,16 @@ class PreviewRuntime:
             "config": asdict(pb),
             "lx04_base_url": base,
             "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
-            "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
-            "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+            "dsh_pet_page_url": with_pet_character_query(
+                f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+                pb.dsh_pet_character,
+            ),
+            "dsh_pet_widget_url": with_pet_character_query(
+                f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+                pb.dsh_pet_character,
+            ),
             "dsh_pet_assets_url": f"{base}{DSH_PET_ASSETS_STATIC_PREFIX}",
+            "dsh_pet_character": normalize_pet_character(pb.dsh_pet_character),
             "dsh_pet_bridge_enabled": bool(pb.dsh_pet_bridge_enabled),
             "dsh_pet_proxy_url": (
                 f"{base}/api/dsh-pet/proxy/dsh-pet-7340" if pb.dsh_pet_bridge_enabled else ""
@@ -3373,6 +3397,7 @@ class PreviewRuntime:
             display_config=aora_disp,
             background_config=bg_cfg,
         )
+        pet_character = normalize_pet_character(pb.dsh_pet_character)
         dsh_page = build_dsh_pet_page_config(
             base,
             page_id=dsh_id,
@@ -3383,6 +3408,7 @@ class PreviewRuntime:
             idle_return_seconds=pb.idle_return_seconds,
             use_url_widget=use_url_widget,
             background_config=bg_cfg,
+            character=pet_character,
         )
 
         if kind in {"dsh_pet", "dsh-pet", "pet"}:
@@ -3392,6 +3418,7 @@ class PreviewRuntime:
                 pet_id=pb.dsh_pet_pet_id,
                 home_page=pb.home_page,
                 background_config=bg_cfg,
+                character=pet_character,
             )
             caption_snippet = build_custom_html_caption_widget_snippet(
                 base,
@@ -3405,8 +3432,14 @@ class PreviewRuntime:
                 "page": dsh_page,
                 "custom_html": pet_snippet,
                 "caption_custom_html": caption_snippet,
-                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
-                "dsh_pet_widget_url": f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+                "dsh_pet_page_url": with_pet_character_query(
+                    f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+                    pet_character,
+                ),
+                "dsh_pet_widget_url": with_pet_character_query(
+                    f"{base}/phonebox/dsh-pet-widget?home={pb.home_page}",
+                    pet_character,
+                ),
                 "admin_settings_url": f"{base}/phonebox/settings",
             }
 
@@ -3425,7 +3458,10 @@ class PreviewRuntime:
                 "pages": [orb_page, dsh_page],
                 "custom_html": snippet,
                 "orb_page_url": f"{base}/phonebox/orb?home={pb.home_page}",
-                "dsh_pet_page_url": f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+                "dsh_pet_page_url": with_pet_character_query(
+                    f"{base}/phonebox/dsh-pet?home={pb.home_page}",
+                    pet_character,
+                ),
                 "admin_settings_url": f"{base}/phonebox/settings",
             }
 
@@ -3475,6 +3511,11 @@ class PreviewRuntime:
                 or pb.dsh_pet_page_title,
                 dsh_pet_page_icon=str(payload.get("dsh_pet_page_icon", pb.dsh_pet_page_icon)).strip()
                 or pb.dsh_pet_page_icon,
+                dsh_pet_character=(
+                    normalize_pet_character(str(payload["dsh_pet_character"]))
+                    if "dsh_pet_character" in payload
+                    else pb.dsh_pet_character
+                ),
                 dsh_pet_bridge_enabled=bool(
                     payload.get("dsh_pet_bridge_enabled", pb.dsh_pet_bridge_enabled)
                 ),
@@ -3588,6 +3629,7 @@ class PreviewRuntime:
             dsh_pet_title=eff_dsh_title,
             dsh_pet_icon=eff_dsh_icon,
             dsh_pet_pet_id=eff_pet_id,
+            dsh_pet_character=pb.dsh_pet_character,
             include_dsh_pet_caption=include_dsh_pet_caption,
             home_page=eff_home,
             idle_return_seconds=eff_idle,

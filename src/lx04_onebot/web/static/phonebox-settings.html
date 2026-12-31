@@ -905,6 +905,17 @@
                 <span class="powered-mini">Powered by <a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank" rel="noopener noreferrer">dsh-pet</a></span>
               </div>
 
+              <div class="grid-2" style="margin-bottom:10px;">
+                <label class="field">
+                  <span>桌宠角色</span>
+                  <select id="pbDshPetCharacter" aria-label="选择桌宠角色">
+                    <option value="default">默认角色（dsh-pet）</option>
+                    <option value="jiangnianxue">江念雪</option>
+                  </select>
+                </label>
+                <p class="hint" style="margin:22px 0 0;">选「江念雪」后预览与写入音箱桌面都会切换到该角色素材；不选则保持默认 dsh-pet。</p>
+              </div>
+
               <div class="orb-preview-row">
                 <div class="orb-preview-stage dsh-preview-stage" id="pbDshPetPreviewStage" role="button" tabindex="0" aria-label="dsh-pet 桌宠实时预览（单击/双击互动）" title="单击预览戳一下；双击预览玩耍片段">
                   <video id="pbDshPetPreviewVideo" class="dsh-preview-video" muted playsinline autoplay loop preload="metadata"></video>
@@ -1274,6 +1285,8 @@
     var DSH_PET_DOUBLE_POKE_CLIPS = [
       "玩水枪.webm", "原地专心玩魔方.webm", "可爱宅舞.webm", "优雅女仆舞.webm", "吹气球.webm"
     ];
+    var DSH_PET_ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
+    var DSH_PET_CHARACTER_LABELS = { default: "dsh-pet", jiangnianxue: "江念雪" };
 
     var aoraCatalog = DEFAULT_AORA_CATALOG;
     var previewState = "idle";
@@ -1637,8 +1650,48 @@
     }
 
     /* ==================== Step 5: dsh-pet Live Preview & Desktop Background ==================== */
+    function getSelectedDshPetCharacter() {
+      var el = $("pbDshPetCharacter");
+      var v = el ? String(el.value || "default").trim().toLowerCase() : "default";
+      return v === "jiangnianxue" ? "jiangnianxue" : "default";
+    }
+
+    function dshCharacterLabel() {
+      return DSH_PET_CHARACTER_LABELS[getSelectedDshPetCharacter()] || "dsh-pet";
+    }
+
     function dshClipUrl(filename) {
-      return "/static/dsh-pet-assets/webm/" + encodeURIComponent(filename);
+      return DSH_PET_ASSETS_PREFIX.replace(/\/+$/, "") + "/" + encodeURIComponent(filename);
+    }
+
+    function loadDshPetCatalog(character) {
+      var char = character || getSelectedDshPetCharacter();
+      var url = "/api/dsh-pet/catalog?character=" + encodeURIComponent(char);
+      return fetch(url).then(function (r) { return r && r.ok ? r.json() : null; }).then(function (payload) {
+        if (!payload || !payload.ok || !payload.preview) return null;
+        if (payload.assets_prefix) DSH_PET_ASSETS_PREFIX = payload.assets_prefix;
+        var prev = payload.preview;
+        if (prev.state_pools && typeof prev.state_pools === "object") {
+          Object.keys(DSH_PET_STATE_POOLS).forEach(function (k) { delete DSH_PET_STATE_POOLS[k]; });
+          Object.keys(prev.state_pools).forEach(function (k) {
+            if (Array.isArray(prev.state_pools[k]) && prev.state_pools[k].length) {
+              DSH_PET_STATE_POOLS[k] = prev.state_pools[k].slice();
+            }
+          });
+        }
+        if (Array.isArray(prev.click) && prev.click.length) DSH_PET_POKE_CLIPS = prev.click.slice();
+        else DSH_PET_POKE_CLIPS = [];
+        if (Array.isArray(prev.double_click) && prev.double_click.length) DSH_PET_DOUBLE_POKE_CLIPS = prev.double_click.slice();
+        else DSH_PET_DOUBLE_POKE_CLIPS = [];
+        if (prev.expression_clips && typeof prev.expression_clips === "object") {
+          DSH_EXPR_CLIPS = prev.expression_clips;
+        }
+        dshPreviewStatePoolIdx = {};
+        dshPreviewExpression = "";
+        markExprChips("pbDshExprGroups", "");
+        if (!dshPreviewExpression) syncDshPetPreview({ force: true });
+        return payload;
+      }).catch(function () { return null; });
     }
 
     function setDshPreviewFallback(on, reason) {
@@ -1713,7 +1766,7 @@
       var label = DSH_PET_STATE_LABELS[dshPreviewState] || "待机状态";
       var titleEl = $("pbDshPetPreviewTitle");
       if (titleEl) {
-        titleEl.textContent = "dsh-pet · " + label + "（" + (picked.idx + 1) + "/" + picked.total + "）· "
+        titleEl.textContent = dshCharacterLabel() + " · " + label + "（" + (picked.idx + 1) + "/" + picked.total + "）· "
           + picked.clip.replace(/\.webm$/i, "");
       }
       var hintEl = $("pbDshPetPreviewHint");
@@ -1741,7 +1794,7 @@
       var clip = pool[idx];
       var titleEl = $("pbDshPetPreviewTitle");
       if (titleEl) {
-        titleEl.textContent = "dsh-pet · " + titlePrefix + "（" + (idx + 1) + "/" + pool.length + "）· "
+        titleEl.textContent = dshCharacterLabel() + " · " + titlePrefix + "（" + (idx + 1) + "/" + pool.length + "）· "
           + clip.replace(/\.webm$/i, "");
       }
       stopDshStateRotate();
@@ -1829,23 +1882,14 @@
       });
     }
 
-    fetch("/api/dsh-pet/catalog").then(function (r) { return r && r.ok ? r.json() : null; }).then(function (payload) {
-      if (!payload || !payload.ok || !payload.preview) return;
-      var prev = payload.preview;
-      if (prev.state_pools && typeof prev.state_pools === "object") {
-        Object.keys(prev.state_pools).forEach(function (k) {
-          if (Array.isArray(prev.state_pools[k]) && prev.state_pools[k].length) {
-            DSH_PET_STATE_POOLS[k] = prev.state_pools[k].slice();
-          }
+    loadDshPetCatalog();
+    if ($("pbDshPetCharacter")) {
+      $("pbDshPetCharacter").addEventListener("change", function () {
+        loadDshPetCatalog(getSelectedDshPetCharacter()).then(function () {
+          refreshSnippet();
         });
-      }
-      if (Array.isArray(prev.click) && prev.click.length) DSH_PET_POKE_CLIPS = prev.click.slice();
-      if (Array.isArray(prev.double_click) && prev.double_click.length) DSH_PET_DOUBLE_POKE_CLIPS = prev.double_click.slice();
-      if (prev.expression_clips && typeof prev.expression_clips === "object") {
-        DSH_EXPR_CLIPS = prev.expression_clips;
-      }
-      if (!dshPreviewExpression) syncDshPetPreview({ force: true });
-    }).catch(function () {});
+      });
+    }
 
     /* ==================== Rich expression preview (处理中 / 情绪 / 提示 / 静息) ==================== */
     var EXPR_CATALOG_FALLBACK = [
@@ -2411,8 +2455,14 @@
           }
         }
         if ($("pbBgImageUrl")) $("pbBgImageUrl").value = pb.desktop_bg_image_url || "";
+        if ($("pbDshPetCharacter")) {
+          $("pbDshPetCharacter").value = (pb.dsh_pet_character === "jiangnianxue") ? "jiangnianxue" : "default";
+        }
         syncBackgroundPanels();
         syncDesktopPetUi();
+        if (pb.orb_page_id === "laoai-dsh-pet") {
+          loadDshPetCatalog(getSelectedDshPetCharacter());
+        }
         if (pb.orb_page_id && pb.orb_page_id !== "laoai-orb" && pb.orb_page_id !== "laoai-dsh-pet") {
           $("pbAdvancedDetails").open = true;
         }
@@ -2510,16 +2560,18 @@
         badge.className = "pill warn";
         badge.textContent = "桌宠素材检查中…";
       }
-      api("/api/dsh-pet/status").then(function (st) {
+      var char = getSelectedDshPetCharacter();
+      api("/api/dsh-pet/catalog?character=" + encodeURIComponent(char)).then(function (st) {
         var assets = st.assets || {};
         if (!badge) return;
+        var label = DSH_PET_CHARACTER_LABELS[char] || char;
         if (assets.assets_ready) {
           badge.className = "pill ok";
           var mb = ((Number(assets.assets_total_bytes) || 0) / (1024 * 1024)).toFixed(2);
-          badge.textContent = "桌宠素材就绪（" + assets.assets_count + "/" + assets.expected_count + " · " + mb + " MB）";
+          badge.textContent = label + " 素材就绪（" + assets.assets_count + "/" + assets.expected_count + " · " + mb + " MB）";
         } else {
           badge.className = "pill warn";
-          badge.textContent = "桌宠素材不完整（" + (assets.assets_count || 0) + "/" + (assets.expected_count || 115) + "）";
+          badge.textContent = label + " 素材不完整（" + (assets.assets_count || 0) + "/" + (assets.expected_count || "?") + "）";
         }
       }).catch(function () {
         if (badge) {
@@ -2606,6 +2658,7 @@
           agent_url: $("pbAgentUrl").value.trim(),
           public_base_url: $("pbPublicBaseUrl").value.trim(),
           orb_page_id: getSelectedDesktopPageId(),
+          dsh_pet_character: getSelectedDshPetCharacter(),
           home_page: $("pbHomePage").value.trim() || "home",
           idle_return_seconds: $("pbIdleSec").value === "" ? 300 : Math.max(0, Number($("pbIdleSec").value) || 0),
           desktop_bg_type: ($("pbBgType") && $("pbBgType").value) || "solid",
@@ -2622,7 +2675,9 @@
 
     function desktopLabelForId(pageId) {
       if (pageId === "laoai-orb") return "aora-bot";
-      if (pageId === "laoai-dsh-pet") return "dsh-pet";
+      if (pageId === "laoai-dsh-pet") {
+        return getSelectedDshPetCharacter() === "jiangnianxue" ? "江念雪" : "dsh-pet";
+      }
       return pageId;
     }
 

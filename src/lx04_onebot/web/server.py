@@ -187,12 +187,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
             pb = rt.config.phonebox
             pet_id = (query.get("pet") or [pb.dsh_pet_pet_id])[0].strip() or pb.dsh_pet_pet_id
             home_page = (query.get("home") or [pb.home_page])[0].strip() or pb.home_page
+            character = (query.get("character") or [pb.dsh_pet_character])[0]
             base_url = rt.resolve_public_base_url(request_host=req_host)
             snippet = build_custom_html_dsh_pet_widget_snippet(
                 base_url,
                 pet_id=pet_id,
                 home_page=home_page,
                 background_config=rt._current_desktop_background_dict(),
+                character=character,
             )
             doc = (
                 "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" />"
