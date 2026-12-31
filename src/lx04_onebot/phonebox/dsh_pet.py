@@ -48,9 +48,49 @@ DEFAULT_DSH_PET_PAGE_ICON = "🐾"
 DEFAULT_DSH_PET_UPSTREAM_URL = "http://127.0.0.1:3080"
 DEFAULT_DSH_PET_ID = "main"
 
-_ASSETS_DIR = Path(__file__).resolve().parents[1] / "web" / "static" / "dsh-pet-assets"
+_STATIC_DIR = Path(__file__).resolve().parents[1] / "web" / "static"
+_ASSETS_DIR = _STATIC_DIR / "dsh-pet-assets"
 _CATALOG_PATH = _ASSETS_DIR / "animation-catalog.json"
 _WEBM_DIR = _ASSETS_DIR / "webm"
+
+# Self-hosted pet characters. "default" is the upstream dsh-pet role pack;
+# additional characters live in their own `<name>-pet-assets` directories and
+# are selected on the pet page with ?character=<id>.
+JIANGNIANXUE_PET_ASSETS_STATIC_PREFIX = "/static/jiangnianxue-pet-assets/webm"
+JIANGNIANXUE_PET_ASSETS_VERSION = "1.0.0"
+
+PET_CHARACTERS: dict[str, dict[str, Any]] = {
+    "default": {
+        "name": "默认角色（dsh-pet）",
+        "assets_dir": _ASSETS_DIR,
+        "static_prefix": DSH_PET_ASSETS_STATIC_PREFIX,
+        "version": DSH_PET_ASSETS_VERSION,
+    },
+    "jiangnianxue": {
+        "name": "江念雪",
+        "assets_dir": _STATIC_DIR / "jiangnianxue-pet-assets",
+        "static_prefix": JIANGNIANXUE_PET_ASSETS_STATIC_PREFIX,
+        "version": JIANGNIANXUE_PET_ASSETS_VERSION,
+    },
+}
+
+
+def normalize_pet_character(character: str | None) -> str:
+    """Return a known pet character id, falling back to "default"."""
+    key = str(character or "").strip().lower()
+    return key if key in PET_CHARACTERS else "default"
+
+
+def _character_assets_dir(character: str | None) -> Path:
+    return Path(PET_CHARACTERS[normalize_pet_character(character)]["assets_dir"])
+
+
+def _character_webm_dir(character: str | None) -> Path:
+    return _character_assets_dir(character) / "webm"
+
+
+def _character_catalog_path(character: str | None) -> Path:
+    return _character_assets_dir(character) / "animation-catalog.json"
 
 # Dialogue-state primary clip (first of each pool). Pools rotate on the pet page / settings preview.
 SELF_HOSTED_STATE_CLIP_POOLS: dict[str, tuple[str, ...]] = {
@@ -102,6 +142,42 @@ SELF_HOSTED_STATE_CLIPS: dict[str, str] = {
     key: clips[0] for key, clips in SELF_HOSTED_STATE_CLIP_POOLS.items() if clips
 }
 
+# 江念雪 (jiangnianxue) character pools — small dedicated pack, one clip per
+# dialogue state plus interaction one-shots.
+JIANGNIANXUE_STATE_CLIP_POOLS: dict[str, tuple[str, ...]] = {
+    "idle": ("待机呼吸.webm", "无聊-闭眼哼歌.webm", "无聊-低头看书.webm"),
+    "listening": ("聆听倾听.webm",),
+    "thinking": ("抱书思考.webm",),
+    "synthesizing": ("抱书思考.webm",),
+    "speaking": ("抱书讲述.webm", "点击回应-挥手打招呼.webm"),
+    "error": ("扶额叹气.webm",),
+}
+JIANGNIANXUE_STATE_CLIPS: dict[str, str] = {
+    key: clips[0] for key, clips in JIANGNIANXUE_STATE_CLIP_POOLS.items() if clips
+}
+JIANGNIANXUE_EXPRESSION_CLIPS: dict[str, str] = {
+    "idle": "待机呼吸.webm",
+    "listening": "聆听倾听.webm",
+    "thinking": "抱书思考.webm",
+    "reading": "无聊-低头看书.webm",
+    "dictating": "抱书讲述.webm",
+    "sad": "扶额叹气.webm",
+    "happy": "点击回应-挥手打招呼.webm",
+    "notifying": "点击回应-挥手打招呼.webm",
+    "shy": "点击回应-害羞捂脸.webm",
+    "celebrate": "双击-抱书转圈.webm",
+    "playful": "双击-抱书转圈.webm",
+    "drowsy": "无聊-伸懒腰哈欠.webm",
+    "bored": "无聊-伸懒腰哈欠.webm",
+    "humming": "无聊-闭眼哼歌.webm",
+}
+
+CHARACTER_STATE_CLIP_POOLS: dict[str, dict[str, tuple[str, ...]]] = {
+    "default": SELF_HOSTED_STATE_CLIP_POOLS,
+    "jiangnianxue": JIANGNIANXUE_STATE_CLIP_POOLS,
+}
+# CHARACTER_EXPRESSION_CLIPS is defined after DSH_PET_EXPRESSION_CLIPS below.
+
 
 def _clip_filename(name: str) -> str:
     raw = str(name or "").strip()
@@ -110,10 +186,12 @@ def _clip_filename(name: str) -> str:
     return raw if raw.endswith(".webm") else f"{raw}.webm"
 
 
-@lru_cache(maxsize=1)
-def load_animation_catalog() -> dict[str, Any]:
-    """Load the checked-in upstream animation catalog + trigger matrix."""
-    if not _CATALOG_PATH.is_file():
+@lru_cache(maxsize=8)
+def load_animation_catalog(character: str | None = None) -> dict[str, Any]:
+    """Load the checked-in animation catalog + trigger matrix for a character."""
+    character = normalize_pet_character(character)
+    catalog_path = _character_catalog_path(character)
+    if not catalog_path.is_file():
         return {
             "source": f"dsh-pet@{DSH_PET_ASSETS_VERSION}",
             "upstream_repo": DSH_PET_REPO_URL,
@@ -129,24 +207,25 @@ def load_animation_catalog() -> dict[str, Any]:
             "trigger_matrix": {},
             "notes": [],
         }
-    return json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
+    return json.loads(catalog_path.read_text(encoding="utf-8"))
 
 
-def list_self_hosted_asset_files() -> tuple[str, ...]:
-    """All local `.webm` filenames under dsh-pet-assets/webm (sorted)."""
-    if not _WEBM_DIR.is_dir():
+def list_self_hosted_asset_files(character: str | None = None) -> tuple[str, ...]:
+    """All local `.webm` filenames under the character's webm dir (sorted)."""
+    webm_dir = _character_webm_dir(character)
+    if not webm_dir.is_dir():
         return ()
-    return tuple(sorted(p.name for p in _WEBM_DIR.glob("*.webm")))
+    return tuple(sorted(p.name for p in webm_dir.glob("*.webm")))
 
 
-def _trigger_clip_tuple(trigger_key: str) -> tuple[str, ...]:
-    cat = load_animation_catalog()
+def _trigger_clip_tuple(trigger_key: str, character: str | None = None) -> tuple[str, ...]:
+    cat = load_animation_catalog(character)
     names = cat.get("triggers", {}).get(trigger_key) or []
     if not isinstance(names, list):
         return ()
     out: list[str] = []
     seen: set[str] = set()
-    available = set(list_self_hosted_asset_files())
+    available = set(list_self_hosted_asset_files(character))
     for name in names:
         filename = _clip_filename(str(name))
         if not filename or filename in seen:
@@ -158,17 +237,24 @@ def _trigger_clip_tuple(trigger_key: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def normalize_pet_clip_name(name: str) -> str | None:
-    """Accept stem or `.webm` filename; return filename if present locally."""
+def normalize_pet_clip_name(name: str, character: str | None = None) -> str | None:
+    """Accept stem or `.webm` filename; return filename if present locally.
+
+    With no explicit character, a clip is accepted when it exists for ANY
+    known character (the pet page for that character resolves its own dir).
+    """
     filename = _clip_filename(name)
     if not filename:
         return None
     if ".." in filename or "/" in filename or "\\" in filename:
         return None
-    available = set(list_self_hosted_asset_files())
-    if filename not in available:
-        return None
-    return filename
+    if character is not None:
+        available = set(list_self_hosted_asset_files(character))
+        return filename if filename in available else None
+    for char_id in PET_CHARACTERS:
+        if filename in set(list_self_hosted_asset_files(char_id)):
+            return filename
+    return None
 
 
 _FALLBACK_CLICK_CLIPS: tuple[str, ...] = (
@@ -182,16 +268,19 @@ _FALLBACK_CLICK_CLIPS: tuple[str, ...] = (
 )
 
 
-def self_hosted_click_clips() -> tuple[str, ...]:
-    return _trigger_clip_tuple("click") or _FALLBACK_CLICK_CLIPS
+def self_hosted_click_clips(character: str | None = None) -> tuple[str, ...]:
+    clips = _trigger_clip_tuple("click", character)
+    if clips:
+        return clips
+    return _FALLBACK_CLICK_CLIPS if normalize_pet_character(character) == "default" else ()
 
 
-def self_hosted_double_click_clips() -> tuple[str, ...]:
-    return _trigger_clip_tuple("double_click")
+def self_hosted_double_click_clips(character: str | None = None) -> tuple[str, ...]:
+    return _trigger_clip_tuple("double_click", character)
 
 
-def self_hosted_boredom_clips() -> tuple[str, ...]:
-    return _trigger_clip_tuple("boredom")
+def self_hosted_boredom_clips(character: str | None = None) -> tuple[str, ...]:
+    return _trigger_clip_tuple("boredom", character)
 
 
 def __getattr__(name: str) -> Any:
@@ -255,37 +344,51 @@ DSH_PET_EXPRESSION_CLIPS: dict[str, str] = {
 }
 
 
-def self_hosted_state_clip_pools() -> dict[str, tuple[str, ...]]:
+CHARACTER_EXPRESSION_CLIPS: dict[str, dict[str, str]] = {
+    "default": DSH_PET_EXPRESSION_CLIPS,
+    "jiangnianxue": JIANGNIANXUE_EXPRESSION_CLIPS,
+}
+
+
+def self_hosted_state_clip_pools(character: str | None = None) -> dict[str, tuple[str, ...]]:
     """Orb-state → clip pools (filtered to files that exist on disk)."""
-    available = set(list_self_hosted_asset_files())
+    character = normalize_pet_character(character)
+    available = set(list_self_hosted_asset_files(character))
+    pools = CHARACTER_STATE_CLIP_POOLS.get(character, SELF_HOSTED_STATE_CLIP_POOLS)
     out: dict[str, tuple[str, ...]] = {}
-    for key, clips in SELF_HOSTED_STATE_CLIP_POOLS.items():
+    for key, clips in pools.items():
         kept = tuple(c for c in clips if not available or c in available)
         if kept:
             out[key] = kept
     return out
 
 
-def self_hosted_expression_clips() -> dict[str, str]:
+def self_hosted_expression_clips(character: str | None = None) -> dict[str, str]:
     """Expression id → clip, dropping entries whose file is missing."""
-    available = set(list_self_hosted_asset_files())
+    character = normalize_pet_character(character)
+    available = set(list_self_hosted_asset_files(character))
+    expr_map = CHARACTER_EXPRESSION_CLIPS.get(character, DSH_PET_EXPRESSION_CLIPS)
     out: dict[str, str] = {}
-    for expr, clip in DSH_PET_EXPRESSION_CLIPS.items():
+    for expr, clip in expr_map.items():
         if available and clip not in available:
             continue
         out[expr] = clip
     return out
 
 
-def preview_mapping_payload() -> dict[str, Any]:
+def preview_mapping_payload(character: str | None = None) -> dict[str, Any]:
     """Payload for settings preview + pet page: state pools, expression map, trigger pools."""
+    character = normalize_pet_character(character)
+    pools = self_hosted_state_clip_pools(character)
     return {
-        "state_pools": {k: list(v) for k, v in self_hosted_state_clip_pools().items()},
-        "state_primary": dict(SELF_HOSTED_STATE_CLIPS),
-        "expression_clips": self_hosted_expression_clips(),
-        "click": list(self_hosted_click_clips()),
-        "double_click": list(self_hosted_double_click_clips()),
-        "boredom": list(self_hosted_boredom_clips()),
+        "character": character,
+        "state_pools": {k: list(v) for k, v in pools.items()},
+        "state_primary": {k: v[0] for k, v in pools.items() if v},
+        "expression_clips": self_hosted_expression_clips(character),
+        "click": list(self_hosted_click_clips(character)),
+        "double_click": list(self_hosted_double_click_clips(character)),
+        "boredom": list(self_hosted_boredom_clips(character)),
+        "lines": load_animation_catalog(character).get("lines", {}),
     }
 
 
@@ -306,13 +409,16 @@ def distinct_self_hosted_clips_for_group(group_id: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def select_self_hosted_clip(orb_state: str, *, thinking_stage: str = "") -> str:
+def select_self_hosted_clip(orb_state: str, *, thinking_stage: str = "", character: str | None = None) -> str:
     """Map an lx04-onebot orb state (+ optional thinking_stage) to the primary self-hosted .webm clip."""
+    character = normalize_pet_character(character)
+    pools = self_hosted_state_clip_pools(character)
+    primary = {k: v[0] for k, v in pools.items() if v}
     st = (orb_state or "idle").strip().lower()
     stage = (thinking_stage or "").strip().lower()
     if st == "thinking" and stage == "synthesizing":
-        return SELF_HOSTED_STATE_CLIPS["synthesizing"]
-    return SELF_HOSTED_STATE_CLIPS.get(st, SELF_HOSTED_STATE_CLIPS["idle"])
+        return primary.get("synthesizing", primary.get("idle", ""))
+    return primary.get(st, primary.get("idle", ""))
 
 # Official dsh-pet work-status tiers (order matches animations.events.workStatus indices).
 WORK_STATUS_STATES: tuple[str, ...] = (

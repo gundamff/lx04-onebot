@@ -260,7 +260,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
 
         if path in {"/api/dsh-pet/catalog", "/api/dsh-pet/catalog/"}:
-            self._send_json(HTTPStatus.OK, rt.get_pet_animation_catalog())
+            character = (query.get("character") or [""])[0]
+            self._send_json(HTTPStatus.OK, rt.get_pet_animation_catalog(character or None))
             return
 
         if path in {"/api/proactive/capabilities", "/api/proactive/capabilities/"}:

@@ -1765,19 +1765,29 @@ class PreviewRuntime:
             "goto": goto_result,
         }
 
-    def get_pet_animation_catalog(self) -> dict[str, Any]:
+    def get_pet_animation_catalog(self, character: str | None = None) -> dict[str, Any]:
         """Return the checked-in animation catalog used by the self-hosted pet page."""
-        from lx04_onebot.phonebox.dsh_pet import preview_mapping_payload
+        from lx04_onebot.phonebox.dsh_pet import (
+            PET_CHARACTERS,
+            normalize_pet_character,
+            preview_mapping_payload,
+        )
 
-        cat = load_animation_catalog()
-        preview = preview_mapping_payload()
+        character = normalize_pet_character(character)
+        info = PET_CHARACTERS[character]
+        cat = load_animation_catalog(character)
+        preview = preview_mapping_payload(character)
         return {
             "ok": True,
-            "version": DSH_PET_ASSETS_VERSION,
-            "assets_prefix": DSH_PET_ASSETS_STATIC_PREFIX,
+            "character": character,
+            "characters": [
+                {"id": cid, "name": cinfo["name"]} for cid, cinfo in PET_CHARACTERS.items()
+            ],
+            "version": info["version"],
+            "assets_prefix": info["static_prefix"],
             "catalog": cat,
             "preview": preview,
-            "assets": self._inspect_self_hosted_pet_assets(),
+            "assets": self._inspect_self_hosted_pet_assets(character),
         }
 
     def get_proactive_capabilities(self) -> dict[str, Any]:
@@ -3049,9 +3059,12 @@ class PreviewRuntime:
 
     # ==================== Self-Hosted Pet Assets & Optional Legacy DSH Bridge ====================
 
-    def _inspect_self_hosted_pet_assets(self) -> dict[str, Any]:
-        assets_dir = Path(__file__).resolve().parent / "static" / "dsh-pet-assets" / "webm"
-        expected = list_self_hosted_asset_files()
+    def _inspect_self_hosted_pet_assets(self, character: str | None = None) -> dict[str, Any]:
+        from lx04_onebot.phonebox.dsh_pet import PET_CHARACTERS, normalize_pet_character
+
+        character = normalize_pet_character(character)
+        assets_dir = Path(PET_CHARACTERS[character]["assets_dir"]) / "webm"
+        expected = list_self_hosted_asset_files(character)
         present: list[str] = []
         missing: list[str] = []
         total_bytes = 0
@@ -3063,7 +3076,7 @@ class PreviewRuntime:
             else:
                 missing.append(name)
         return {
-            "version": DSH_PET_ASSETS_VERSION,
+            "version": PET_CHARACTERS[character]["version"],
             "assets_ready": len(missing) == 0,
             "assets_count": len(present),
             "expected_count": len(expected),

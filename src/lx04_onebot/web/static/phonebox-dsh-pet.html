@@ -122,6 +122,28 @@
       animation: petSquash 0.36s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
+    /* Speech bubble for pet lines (characters whose catalog defines "lines"). */
+    .pet-bubble {
+      position: absolute;
+      left: 50%;
+      top: 6%;
+      transform: translateX(-50%);
+      max-width: 72%;
+      padding: 6px 12px;
+      border-radius: 14px;
+      background: rgba(255, 251, 235, 0.94);
+      color: #3f3a33;
+      font-size: 14px;
+      line-height: 1.45;
+      text-align: center;
+      z-index: 5;
+      pointer-events: none;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      transition: opacity 0.25s ease;
+    }
+    .pet-bubble.is-visible { opacity: 1; }
+
     /* Dual-video A/B buffers: standby decodes behind active, then crossfades on top with zero black flash. */
     .pet-video {
       position: absolute;
@@ -562,6 +584,7 @@
           <div class="pet-shield" id="petShield" aria-hidden="true"></div>
           <video class="pet-video" id="petVideo" data-slot="a" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
           <video class="pet-video" id="petVideoB" data-slot="b" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+          <div class="pet-bubble" id="petBubble" hidden aria-hidden="true"></div>
           <div class="pet-fallback" id="petFallback" aria-hidden="true">
             <div class="pet-fb-orb">
               <div class="pet-fb-eye l"></div>
@@ -616,10 +639,21 @@
     var POLL_MS = Math.max(200, Number(qs("poll_ms")) || 450);
     var IDLE_MS = Math.max(1200, Number(qs("return_ms")) || 2500);
 
-    var ASSETS_PREFIX = "/static/dsh-pet-assets/webm";
-    var CATALOG_URL = "/static/dsh-pet-assets/animation-catalog.json";
+    var CHARACTER = (qs("character") || "default").toLowerCase();
+    if (CHARACTER !== "jiangnianxue") CHARACTER = "default";
+    var ASSETS_PREFIX = CHARACTER === "jiangnianxue"
+      ? "/static/jiangnianxue-pet-assets/webm" : "/static/dsh-pet-assets/webm";
+    var CATALOG_URL = CHARACTER === "jiangnianxue"
+      ? "/static/jiangnianxue-pet-assets/animation-catalog.json" : "/static/dsh-pet-assets/animation-catalog.json";
     var BOREDOM_MS = Math.max(8000, Number(qs("boredom_ms")) || 45000);
-    var STATE_CLIPS = {
+    var STATE_CLIPS = CHARACTER === "jiangnianxue" ? {
+      idle: "待机呼吸.webm",
+      listening: "聆听倾听.webm",
+      thinking: "抱书思考.webm",
+      synthesizing: "抱书思考.webm",
+      speaking: "抱书讲述.webm",
+      error: "扶额叹气.webm"
+    } : {
       idle: "待机呼吸休闲.webm",
       listening: "工作状态-原地踱步张望.webm",
       thinking: "工作状态-思考冒泡.webm",
@@ -627,7 +661,14 @@
       speaking: "工作状态-雀跃庆祝.webm",
       error: "工作状态-垂头叹气冒汗.webm"
     };
-    var STATE_CLIP_POOLS = {
+    var STATE_CLIP_POOLS = CHARACTER === "jiangnianxue" ? {
+      idle: ["待机呼吸.webm", "无聊-闭眼哼歌.webm", "无聊-低头看书.webm"],
+      listening: ["聆听倾听.webm"],
+      thinking: ["抱书思考.webm"],
+      synthesizing: ["抱书思考.webm"],
+      speaking: ["抱书讲述.webm", "点击回应-挥手打招呼.webm"],
+      error: ["扶额叹气.webm"]
+    } : {
       idle: [
         "待机呼吸休闲.webm", "悠闲哼歌.webm", "东张西望.webm", "原地漂浮踏步.webm", "摇扇纳凉.webm",
         "超大伸懒腰.webm", "哈欠连天.webm", "晨间刷牙.webm", "照镜子.webm", "碎碎念-发呆碎碎念.webm"
@@ -650,7 +691,10 @@
       ]
     };
     /* Fallback pools until catalog loads; catalog expands click/double/boredom. */
-    var CLICK_CLIPS = [
+    var CLICK_CLIPS = CHARACTER === "jiangnianxue" ? [
+      "点击回应-挥手打招呼.webm",
+      "点击回应-害羞捂脸.webm"
+    ] : [
       "点击回应-开心跃动.webm",
       "点击回应-挠痒咯咯笑.webm",
       "点击回应-害羞惊讶.webm",
@@ -659,8 +703,9 @@
       "被吓一跳.webm",
       "超大伸懒腰.webm"
     ];
-    var DOUBLE_CLICK_CLIPS = [];
-    var BOREDOM_CLIPS = ["超大伸懒腰.webm"];
+    var DOUBLE_CLICK_CLIPS = CHARACTER === "jiangnianxue" ? ["双击-抱书转圈.webm"] : [];
+    var BOREDOM_CLIPS = CHARACTER === "jiangnianxue"
+      ? ["无聊-伸懒腰哈欠.webm", "无聊-低头看书.webm", "无聊-闭眼哼歌.webm"] : ["超大伸懒腰.webm"];
     var lastPetAnimSeq = 0;
     var boredomTimer = null;
     var lastInteractAt = Date.now();
@@ -700,6 +745,52 @@
       humming: "悠闲哼歌.webm", alerting: "玩游戏气急败坏.webm", notifying: "点击回应-元气挥手.webm",
       refusing: "余额-分文不剩.webm"
     };
+    if (CHARACTER === "jiangnianxue") {
+      Object.keys(EXPRESSION_CLIPS).forEach(function (k) { delete EXPRESSION_CLIPS[k]; });
+      EXPRESSION_CLIPS.idle = "待机呼吸.webm";
+      EXPRESSION_CLIPS.listening = "聆听倾听.webm";
+      EXPRESSION_CLIPS.thinking = "抱书思考.webm";
+      EXPRESSION_CLIPS.reading = "无聊-低头看书.webm";
+      EXPRESSION_CLIPS.dictating = "抱书讲述.webm";
+      EXPRESSION_CLIPS.sad = "扶额叹气.webm";
+      EXPRESSION_CLIPS.happy = "点击回应-挥手打招呼.webm";
+      EXPRESSION_CLIPS.notifying = "点击回应-挥手打招呼.webm";
+      EXPRESSION_CLIPS.shy = "点击回应-害羞捂脸.webm";
+      EXPRESSION_CLIPS.celebrate = "双击-抱书转圈.webm";
+      EXPRESSION_CLIPS.playful = "双击-抱书转圈.webm";
+      EXPRESSION_CLIPS.drowsy = "无聊-伸懒腰哈欠.webm";
+      EXPRESSION_CLIPS.bored = "无聊-伸懒腰哈欠.webm";
+      EXPRESSION_CLIPS.humming = "无聊-闭眼哼歌.webm";
+    }
+    /* Pet speech lines: filled from the character catalog's "lines" pools.
+       Characters without lines (default dsh-pet role) simply never bubble. */
+    var PET_LINES = {};
+    var bubbleEl = null;
+    var bubbleTimer = null;
+    var lastLineIdx = {};
+    function showPetLine(kind) {
+      var pool = PET_LINES[kind];
+      if (!pool || !pool.length || !bubbleEl) return;
+      var idx = Math.floor(Math.random() * pool.length);
+      if (pool.length > 1 && idx === lastLineIdx[kind]) idx = (idx + 1) % pool.length;
+      lastLineIdx[kind] = idx;
+      bubbleEl.textContent = pool[idx];
+      bubbleEl.hidden = false;
+      bubbleEl.setAttribute("aria-hidden", "false");
+      bubbleEl.classList.add("is-visible");
+      if (bubbleTimer) clearTimeout(bubbleTimer);
+      bubbleTimer = setTimeout(function () {
+        bubbleEl.classList.remove("is-visible");
+        bubbleEl.setAttribute("aria-hidden", "true");
+        bubbleTimer = setTimeout(function () { bubbleEl.hidden = true; }, 300);
+      }, 3600);
+    }
+    function showGreetingLine() {
+      var h = new Date().getHours();
+      var kind = h < 11 ? "greeting_morning" : (h >= 18 ? "greeting_evening" : "greeting_day");
+      showPetLine(kind);
+    }
+
     var curExpression = "";
     var curExpressionExplicit = "";
     var lastGroupClip = "";
@@ -725,6 +816,7 @@
     var ctscrollEl = document.getElementById("ctscroll");
     var caboxEl = document.getElementById("cabox");
     var caEl = document.getElementById("ca");
+    bubbleEl = document.getElementById("petBubble");
     var homeBtnEl = document.getElementById("chome");
     var stopBtnEl = document.getElementById("cstop");
 
@@ -1315,6 +1407,13 @@
       if (!cat || typeof cat !== "object") return;
       var trig = cat.triggers || {};
       var preview = cat.preview || null;
+      var linesSrc = (cat && cat.lines) || (preview && preview.lines) || null;
+      if (linesSrc && typeof linesSrc === "object") {
+        Object.keys(linesSrc).forEach(function (k) {
+          if (Array.isArray(linesSrc[k]) && linesSrc[k].length) PET_LINES[k] = linesSrc[k].slice();
+        });
+        if (!applyCatalog._greeted) { applyCatalog._greeted = true; setTimeout(showGreetingLine, 1200); }
+      }
       function mapPool(arr, fallback) {
         var out = [];
         var seen = {};
@@ -1401,15 +1500,17 @@
       pokeCount += 1;
       markInteracted();
       triggerSquash();
-      playOneShotFromPool(CLICK_CLIPS, "click");
+      if (playOneShotFromPool(CLICK_CLIPS, "click")) showPetLine("click");
     }
 
     function handleDoublePoke() {
       pokeCount += 1;
       markInteracted();
       triggerSquash();
-      if (!playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) {
-        playOneShotFromPool(CLICK_CLIPS, "click");
+      if (playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) {
+        showPetLine("double_click");
+      } else if (playOneShotFromPool(CLICK_CLIPS, "click")) {
+        showPetLine("click");
       }
     }
 
@@ -1446,6 +1547,7 @@
         return;
       }
       if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) {
+        showPetLine("boredom");
         markInteracted();
       }
       scheduleBoredom();
@@ -1470,12 +1572,13 @@
       }
     }
 
-    fetch("/api/dsh-pet/catalog")
+    fetch("/api/dsh-pet/catalog?character=" + encodeURIComponent(CHARACTER))
       .then(function (r) { return r && r.ok ? r.json() : null; })
       .then(function (payload) {
         if (payload && payload.ok) {
           applyCatalog({
             triggers: (payload.catalog && payload.catalog.triggers) || {},
+            lines: (payload.catalog && payload.catalog.lines) || null,
             preview: payload.preview || null
           });
           return;
