@@ -257,7 +257,7 @@ enabled = true
 agent_url = "http://127.0.0.1:8765"
 # 唤醒时切入的目标页面 ID：默认 "laoai-orb"（Aora 风格表情球）；也可改为 "laoai-dsh-pet" 或自定义 PhoneBox 页面 ID
 orb_page_id = "laoai-orb"
-orb_page_title = "老爱表情球"
+orb_page_title = "老爱桌宠"
 orb_page_icon = "⚪"
 home_page = "home"
 idle_return_seconds = 300

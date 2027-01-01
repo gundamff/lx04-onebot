@@ -320,7 +320,8 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert {"home", "user-quota", DEFAULT_ORB_PAGE_ID, DEFAULT_ADMIN_SETTINGS_PAGE_ID} <= set(ids_after_orb)
         assert DEFAULT_DSH_PET_PAGE_ID not in ids_after_orb
 
-        # 2) Install ONLY self-hosted pet page -> preserves laoai-orb & user pages
+        # 2) Install ONLY self-hosted pet page -> retires laoai-orb companion page,
+        #    but preserves unrelated user pages / shortcuts.
         rc = sync_mod.main(
             [
                 "--phonebox-url",
@@ -337,16 +338,11 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert {
             "home",
             "user-quota",
-            DEFAULT_ORB_PAGE_ID,
             DEFAULT_DSH_PET_PAGE_ID,
             DEFAULT_ADMIN_SETTINGS_PAGE_ID,
         } <= set(pages_by_id.keys())
+        assert DEFAULT_ORB_PAGE_ID not in pages_by_id
         assert any(s["id"] == "user-sc" for s in pb.settings["shortcuts"])
-
-        # laoai-orb remains untouched
-        orb_html = pages_by_id[DEFAULT_ORB_PAGE_ID]["widgets"][0]["options"]["html"]
-        assert 'id="orb"' in orb_html
-        assert pages_by_id[DEFAULT_ORB_PAGE_ID]["widgets"][0]["options"]["url"] == ""
 
         # laoai-dsh-pet uses self-hosted static webm assets (NO proxy / NO :3080 / NO drag)
         pet_page = pages_by_id[DEFAULT_DSH_PET_PAGE_ID]
@@ -388,7 +384,7 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         assert "questionTimer" in cap_html
         assert "scrollPos" in cap_html
 
-        # 3) --all-pages updates both cleanly in one PUT without duplicating pages
+        # 3) --all-pages can still upsert both in one PUT (CLI power path; settings UI does not).
         puts_before = pb.put_count
         rc = sync_mod.main(
             [
@@ -406,6 +402,7 @@ def test_phonebox_register_orb_and_self_hosted_pet_preserves_existing_pages(tmp_
         all_ids = [p["id"] for p in pb.settings["pages"]]
         assert all_ids.count(DEFAULT_ORB_PAGE_ID) == 1
         assert all_ids.count(DEFAULT_DSH_PET_PAGE_ID) == 1
+        assert "home" in all_ids and "user-quota" in all_ids
 
         # 4) Export bundle with --dsh-pet-only
         out_path = tmp_path / "dsh-pet-bundle.json"
@@ -599,14 +596,20 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         assert st == 200
         assert sync_res["ok"] is False and sync_res["disabled"] is True
 
-        # 5) Install both pages and switch wake target orb_page_id -> laoai-dsh-pet (still zero :3080 calls!)
+        # 5) Settings-style install writes the active wake face only (single「老爱桌宠」page).
         st, _, inst_res = _http_req(
             f"{base}/api/phonebox/install",
             method="POST",
-            payload={"target": "all", "public_base_url": base},
+            payload={"target": "desktop", "public_base_url": base},
         )
         assert st == 200 and inst_res["ok"] is True
-        assert set(inst_res["installed_page_ids"]) == {DEFAULT_ORB_PAGE_ID, DEFAULT_DSH_PET_PAGE_ID}
+        assert inst_res["installed_page_ids"] == [DEFAULT_ORB_PAGE_ID]
+        assert inst_res["desktop_page_title"] == "老爱桌宠"
+        page_ids = [p["id"] for p in pb.settings["pages"]]
+        assert DEFAULT_ORB_PAGE_ID in page_ids
+        assert DEFAULT_DSH_PET_PAGE_ID not in page_ids
+        orb_page = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_ORB_PAGE_ID)
+        assert orb_page["title"] == "老爱桌宠"
 
         # Default wake page goes to laoai-orb
         st, _, apk_orb1 = _http_req(
@@ -628,15 +631,19 @@ def test_web_server_self_hosted_pet_page_assets_and_proxy_disabled_by_default(
         saved_toml = local_cfg.read_text(encoding="utf-8")
         assert f'orb_page_id = "{DEFAULT_DSH_PET_PAGE_ID}"' in saved_toml
 
-        # Installing target="orb" while orb_page_id=="laoai-dsh-pet" does NOT clobber laoai-dsh-pet
-        st, _, inst_orb_only = _http_req(
+        # Installing active desktop while wake is dsh-pet writes pet page and retires laoai-orb
+        st, _, inst_desktop = _http_req(
             f"{base}/api/phonebox/install",
             method="POST",
-            payload={"target": "orb", "public_base_url": base},
+            payload={"target": "desktop", "public_base_url": base},
         )
-        assert st == 200 and inst_orb_only["installed_page_ids"] == [DEFAULT_ORB_PAGE_ID]
+        assert st == 200 and inst_desktop["installed_page_ids"] == [DEFAULT_DSH_PET_PAGE_ID]
+        page_ids_after = [p["id"] for p in pb.settings["pages"]]
+        assert DEFAULT_DSH_PET_PAGE_ID in page_ids_after
+        assert DEFAULT_ORB_PAGE_ID not in page_ids_after
         dsh_page_after = next(p for p in pb.settings["pages"] if p["id"] == DEFAULT_DSH_PET_PAGE_ID)
         assert len(dsh_page_after["widgets"]) == 1
+        assert dsh_page_after["title"] == "老爱桌宠"
 
         # Wake now navigates to laoai-dsh-pet and updates /api/orb snapshot (zero upstream calls!)
         st, _, apk_orb2 = _http_req(

@@ -7,8 +7,10 @@ PC2005-cloud/dsh-pet (CC BY-NC-SA 4.0; catalog pinned to npm 0.4.14) with no DSH
 """
 
 from lx04_onebot.phonebox.client import (
+    COMPANION_DESKTOP_PAGE_IDS,
     DEFAULT_ADMIN_SETTINGS_PAGE_ID,
     DEFAULT_ADMIN_SHORTCUT_ID,
+    DEFAULT_DESKTOP_PAGE_TITLE,
     DEFAULT_ORB_PAGE_ID,
     DEFAULT_PHONEBOX_AGENT_URL,
     PhoneBoxClient,
@@ -58,8 +60,10 @@ from lx04_onebot.phonebox.dsh_pet import (
 )
 
 __all__ = [
+    "COMPANION_DESKTOP_PAGE_IDS",
     "DEFAULT_ADMIN_SETTINGS_PAGE_ID",
     "DEFAULT_ADMIN_SHORTCUT_ID",
+    "DEFAULT_DESKTOP_PAGE_TITLE",
     "DEFAULT_DSH_PET_ID",
     "DEFAULT_DSH_PET_PAGE_ICON",
     "DEFAULT_DSH_PET_PAGE_ID",

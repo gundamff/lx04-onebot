@@ -67,6 +67,7 @@ from lx04_onebot.onebot import (
 )
 from lx04_onebot.phonebox import (
     DEFAULT_DSH_PET_PAGE_ID,
+    DEFAULT_DESKTOP_PAGE_TITLE,
     DEFAULT_ORB_PAGE_ID,
     DSH_PET_ASSETS_STATIC_PREFIX,
     DSH_PET_ASSETS_VERSION,
@@ -3289,7 +3290,7 @@ class PreviewRuntime:
         for preset in (
             {
                 "id": DEFAULT_ORB_PAGE_ID,
-                "title": pb.orb_page_title or "老爱表情球",
+                "title": pb.orb_page_title or "老爱桌宠",
                 "icon": pb.orb_page_icon or "⚪",
                 "kind": "orb",
                 "installed": bool(probe.get("default_orb_page_installed")),
@@ -3580,25 +3581,41 @@ class PreviewRuntime:
         dsh_pet_icon: str | None = None,
         dsh_pet_pet_id: str | None = None,
         include_dsh_pet_caption: bool = False,
+        retire_other_companion_pages: bool | None = None,
     ) -> dict[str, Any]:
         pb = self.config.phonebox
         eff_agent = (agent_url or pb.agent_url).strip().rstrip("/")
         eff_base = self.resolve_public_base_url(request_host=request_host, override_url=public_base_url)
         eff_dsh_id = (dsh_pet_page_id or pb.dsh_pet_page_id).strip() or DEFAULT_DSH_PET_PAGE_ID
-        eff_dsh_title = (dsh_pet_title or pb.dsh_pet_page_title).strip() or pb.dsh_pet_page_title
+        # PhoneBox 用户可见标题统一为「老爱桌宠」；形象内容由 aora / dsh-pet / character 决定。
+        desktop_title = (
+            (title or dsh_pet_title or pb.dsh_pet_page_title or pb.orb_page_title or DEFAULT_DESKTOP_PAGE_TITLE)
+            .strip()
+            or DEFAULT_DESKTOP_PAGE_TITLE
+        )
+        eff_dsh_title = desktop_title
         eff_dsh_icon = (dsh_pet_icon or pb.dsh_pet_page_icon).strip() or pb.dsh_pet_page_icon
         eff_pet_id = (dsh_pet_pet_id or pb.dsh_pet_pet_id).strip() or pb.dsh_pet_pet_id
 
         norm_target = (target or "").strip().lower()
+        wake_is_pet = (pb.orb_page_id or "").strip() == eff_dsh_id
         if include_orb_page is None and include_dsh_pet_page is None:
-            if norm_target in {"all", "both"}:
-                inc_orb, inc_dsh = True, True
+            if norm_target in {"desktop", "active", "face"}:
+                # Settings「写入音箱桌面」：只写当前选中的一个形象页。
+                inc_orb, inc_dsh = (False, True) if wake_is_pet else (True, False)
+            elif norm_target in {"all", "both"}:
+                # Product rule: one desktop face page in PhoneBox. "all" now means
+                # the active wake face (legacy dual-page install is no longer the default).
+                inc_orb, inc_dsh = (False, True) if wake_is_pet else (True, False)
             elif norm_target in {"dsh_pet", "dsh-pet", "pet"}:
                 inc_orb, inc_dsh = False, True
             elif norm_target == "orb":
                 inc_orb, inc_dsh = True, False
             elif page_id and page_id.strip() == eff_dsh_id and eff_dsh_id != DEFAULT_ORB_PAGE_ID:
                 inc_orb, inc_dsh = False, True
+            elif not norm_target:
+                # Bare install follows the configured wake page.
+                inc_orb, inc_dsh = (False, True) if wake_is_pet else (True, False)
             else:
                 inc_orb, inc_dsh = True, False
         else:
@@ -3612,10 +3629,20 @@ class PreviewRuntime:
         eff_orb_id = (page_id or default_orb_target).strip() or DEFAULT_ORB_PAGE_ID
         if inc_orb and inc_dsh and eff_orb_id == eff_dsh_id:
             eff_orb_id = DEFAULT_ORB_PAGE_ID
-        eff_title = (title or pb.orb_page_title).strip() or pb.orb_page_title
+        # Dual include is refused for the settings product path: keep one face only.
+        if inc_orb and inc_dsh:
+            if wake_is_pet:
+                inc_orb, inc_dsh = False, True
+            else:
+                inc_orb, inc_dsh = True, False
+        eff_title = desktop_title
         eff_icon = (icon or pb.orb_page_icon).strip() or pb.orb_page_icon
+        if inc_dsh and not inc_orb:
+            eff_icon = eff_dsh_icon
         eff_home = (home_page or pb.home_page).strip() or pb.home_page
         eff_idle = pb.idle_return_seconds if idle_return_seconds is None else int(idle_return_seconds)
+        if retire_other_companion_pages is None:
+            retire_other_companion_pages = True
 
         client = PhoneBoxClient(eff_agent, timeout=4.0)
         res = client.install_companion_pages(
@@ -3637,10 +3664,14 @@ class PreviewRuntime:
             include_admin_page=include_admin_page,
             display_config=self._current_aora_display_dict(),
             background_config=self._current_desktop_background_dict(),
+            retire_other_companion_pages=retire_other_companion_pages,
+            extra_companion_page_ids=(pb.orb_page_id, pb.dsh_pet_page_id),
         )
         self._log("INFO", res.detail)
         data = asdict(res)
         data["installed_page_ids"] = list(res.installed_page_ids)
+        data["retired_other_companion_pages"] = bool(retire_other_companion_pages)
+        data["desktop_page_title"] = desktop_title
         return data
 
     def phonebox_goto(

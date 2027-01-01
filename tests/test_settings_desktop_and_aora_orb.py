@@ -72,6 +72,8 @@ def test_phonebox_settings_user_facing_copy_and_step5_controls() -> None:
         "即将推出",
         "音箱桌面配置",
         "写入音箱桌面",
+        "保存并写入音箱桌面",
+        "只保留一个页面「老爱桌宠」",
         'id="pbDesktopFace"',
         'value="aora-bot"',
         'value="dsh-pet"',
@@ -84,6 +86,7 @@ def test_phonebox_settings_user_facing_copy_and_step5_controls() -> None:
         'id="pbAoraColor"',
         'id="pbAoraFace"',
         'id="pbWriteDesktopBtn"',
+        'target: target || "desktop"',
         "Powered by",
         "Aora Bot",
     ):
