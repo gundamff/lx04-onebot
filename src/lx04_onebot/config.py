@@ -175,17 +175,19 @@ def resolve_provider_api_key(
     """Resolve a Mode 3 realtime provider API key without requiring a single shared key.
 
     Precedence:
-    1. Explicit ``api_key_env`` environment variable if set and non-empty.
+    1. Explicit ``api_key_env`` environment variable if set and non-empty (except
+       the shared default ``LX04_REALTIME_API_KEY`` for Gemini Live).
     2. Provider-specific environment variables.
     3. Provider-specific local secret keys in ``config/secrets.local.json``.
-    4. Legacy fallback ``realtime_api_key`` in ``config/secrets.local.json``.
+    4. Legacy fallback ``realtime_api_key`` (not used by Gemini Live).
     """
-    if api_key_env:
+    normalized = (provider or "").strip().lower()
+    uses_shared_key = normalized != "gemini_live"
+    if api_key_env and (uses_shared_key or api_key_env != "LX04_REALTIME_API_KEY"):
         env_val = os.environ.get(api_key_env, "").strip()
         if env_val:
             return env_val
 
-    normalized = (provider or "").strip().lower()
     for env_name in REALTIME_PROVIDER_ENV_VARS.get(normalized, ()):
         env_val = os.environ.get(env_name, "").strip()
         if env_val:
@@ -196,7 +198,7 @@ def resolve_provider_api_key(
         if val:
             return val
 
-    return _read_local_secret("realtime_api_key", secrets_file=secrets_file)
+    return _read_local_secret("realtime_api_key", secrets_file=secrets_file) if uses_shared_key else None
 
 
 def save_local_secrets(updates: dict[str, str | None], secrets_file: Path | None = None) -> Path:

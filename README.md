@@ -25,7 +25,8 @@
 > **当前能力说明**
 > - **当前可用（已在 LX04 + 社区官改 SP5.5 验证）**：**原生小爱同学唤醒 + 轮次对话**（对接标准 OneBot v11 / AstrBot、TTS 合成与音箱 `STREAM_ALARM` 播报、PhoneBox 表情球 / 自托管桌宠页，以及音箱 APK `:8876` 主动播报）。
 > - **电脑端开箱可试跑**：`文字 → 标准 OneBot v11（本机回声 WS / AstrBot）→ 真实 TTS`、电脑端配置向导（`:8875/phonebox/settings`）、表情球与桌宠预览（`:8875/orb`、`:8875/phonebox/orb`、`:8875/phonebox/dsh-pet`）。
-> - **后续规划**：自定义唤醒词（`custom_kws`）、全双工实时语音（`realtime-adapter` 云端实流）、完整离线自建语音链路。已知待优化项详见 [`docs/path-b-known-issues.md`](docs/path-b-known-issues.md)。
+> - **可选实时语音**：保留豆包 Seeduplex，也可选 [Google Live（Gemini Live）](#google-live-实时语音)。默认仍是轮次对话。
+> - **后续规划**：自定义唤醒词（`custom_kws`）、完整离线自建语音链路。已知待优化项详见 [`docs/path-b-known-issues.md`](docs/path-b-known-issues.md)。
 > - **实测延迟基准**：不同音箱对话后端分阶段耗时对比见 [`docs/path-b-backend-latency-compare-20261207.md`](docs/path-b-backend-latency-compare-20261207.md)；同后端多模型短句对比见 [`docs/path-b-latency-model-compare-20261206.md`](docs/path-b-latency-model-compare-20261206.md)。
 
 ---
@@ -48,11 +49,19 @@
 
 | 唤醒来源 (`wake`) \ 对话管道 (`pipeline`) | 轮次对话 (`turn` / `onebot`) | 实时对话 (`realtime` / `realtime-adapter`) | 原版透传 (`stock`) |
 | :--- | :---: | :---: | :---: |
-| **原生唤醒 (`native_xiaoai`)** | ✅ **当前推荐组合**（OneBot + TTS + 桌面表情球/桌宠） | 🚧 即将推出（保留中立接口与 PC 回环调试桩） | ✅ 保持原版小爱与米家 |
+| **原生唤醒 (`native_xiaoai`)** | ✅ **当前推荐组合**（OneBot + TTS + 桌面表情球/桌宠） | 可选豆包、Google Live 或本机回环 | ✅ 保持原版小爱与米家 |
 | **自定义 KWS (`custom_kws`)** | 🚧 即将推出 | 🚧 即将推出 | ❌ 不可混用（配置自动校验） |
 
 - **静音门控与原生能力保留**：回答接管期间通过设备侧静音门控抑制原厂抢答叠音，播报我方回复前自动解除静音并走 `STREAM_ALARM`，空闲期不影响原厂闹钟与提醒。
-- **实时语音预留**：`src/lx04_onebot/realtime/` 预留厂商中立接口与本机回环调试桩，后续接通后由实时模型直接通过 tool calling 调用外部工具，不把 OneBot 当流式外壳。
+- **实时语音**：`src/lx04_onebot/realtime/` 提供厂商中立接口、独立的 Google Live / 豆包适配器与本机回环调试，不把 OneBot 当流式外壳。
+
+### Google Live 实时语音
+
+1. 在运行 LX04 服务的主机上用同一个 Python 环境安装 `python -m pip install -e ".[ws]"`，并确认主机能访问 `generativelanguage.googleapis.com`。
+2. 打开 `/phonebox/settings`，选择「实时全双工 → 实时语音服务」，服务商选「Google Live（Gemini Live）」并保存。地址和模型可以留空，默认使用 Google Developer API 的 `BidiGenerateContent` 和 `gemini-live-1`。
+3. API Key 可在向导中保存到本机，也可在宿主服务环境设置 `LX04_GEMINI_LIVE_API_KEY` 或 `GEMINI_API_KEY`，或在 Git 忽略的 `config/secrets.local.json` 中填写 `gemini_live_api_key`。Google 不读取共享的 `LX04_REALTIME_API_KEY` 或 `realtime_api_key`；已有 Google 密钥若存在共享项中，请迁到 Google 专用项。
+
+使用音箱时需要运行现有唤醒桥并保留 `realtime.handoff_after_xiaoai_wake = true`。麦克风和播放走主机中继：上行通常是 16 kHz PCM16，下行是 24 kHz PCM16。Google 密钥不下发音箱；Google 路径不启用豆包的设备原生直连或本地 Agent 工具。设置页的 Google 连接检查只确认本机密钥是否已配置，不会连 Google。
 
 ---
 

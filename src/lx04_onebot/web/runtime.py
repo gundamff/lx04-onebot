@@ -34,6 +34,7 @@ from lx04_onebot.config import (
     AppConfig,
     ConfigError,
     PHONEBOX_RESERVED_PORT,
+    RealtimeVoiceConfig,
     config_to_basic_settings_dict,
     infer_onebot_backend_type,
     legacy_mode_from_axes,
@@ -965,6 +966,12 @@ class PreviewRuntime:
                     new_onebot_mode = cfg.onebot.mode
             else:
                 new_onebot_mode = cfg.onebot.mode
+
+            old_provider = cfg.realtime.provider.strip().lower()
+            new_provider = str(rt.get("provider", old_provider)).strip().lower()
+            # Never carry a cloud endpoint, model, voice or key override across a Google switch.
+            crosses_google = old_provider != new_provider and "gemini_live" in {old_provider, new_provider}
+            rt_defaults = RealtimeVoiceConfig(endpoint_url="") if crosses_google else cfg.realtime
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -977,10 +984,11 @@ class PreviewRuntime:
                 ),
                 realtime=replace(
                     cfg.realtime,
-                    provider=str(rt.get("provider", cfg.realtime.provider)),
-                    endpoint_url=str(rt.get("endpoint_url", cfg.realtime.endpoint_url)).strip(),
-                    model=str(rt.get("model", cfg.realtime.model)).strip(),
-                    voice=str(rt.get("voice", cfg.realtime.voice)).strip() or "default",
+                    provider=new_provider,
+                    endpoint_url=str(rt.get("endpoint_url", rt_defaults.endpoint_url)).strip(),
+                    model=str(rt.get("model", rt_defaults.model)).strip(),
+                    voice=str(rt.get("voice", rt_defaults.voice)).strip() or "default",
+                    api_key_env=rt_defaults.api_key_env,
                     system_prompt=(
                         str(rt["system_prompt"]).strip()
                         if "system_prompt" in rt and rt["system_prompt"] is not None
@@ -1101,10 +1109,11 @@ class PreviewRuntime:
                 secret_updates["onebot_access_token"] = conn["access_token"]
             if conn.get("clear_access_token") is True:
                 secret_updates["onebot_access_token"] = ""
+            rt_secret_key = "gemini_live_api_key" if new_provider == "gemini_live" else "realtime_api_key"
             if isinstance(rt.get("api_key"), str) and rt["api_key"].strip():
-                secret_updates["realtime_api_key"] = rt["api_key"]
+                secret_updates[rt_secret_key] = rt["api_key"]
             if rt.get("clear_api_key") is True:
-                secret_updates["realtime_api_key"] = ""
+                secret_updates[rt_secret_key] = ""
             if isinstance(play.get("mimo_api_key"), str) and play["mimo_api_key"].strip():
                 secret_updates["MIMO_API_KEY"] = play["mimo_api_key"]
             secrets_in = payload.get("secrets", {})
@@ -1112,7 +1121,7 @@ class PreviewRuntime:
                 if isinstance(secrets_in.get("mimo_api_key"), str) and secrets_in["mimo_api_key"].strip():
                     secret_updates["MIMO_API_KEY"] = secrets_in["mimo_api_key"]
                 if isinstance(secrets_in.get("realtime_api_key"), str) and secrets_in["realtime_api_key"].strip():
-                    secret_updates["realtime_api_key"] = secrets_in["realtime_api_key"]
+                    secret_updates[rt_secret_key] = secrets_in["realtime_api_key"]
             if isinstance(maint.get("settings_pin"), str) and maint["settings_pin"].strip():
                 secret_updates["settings_pin"] = maint["settings_pin"]
             if maint.get("clear_settings_pin") is True:
@@ -1169,17 +1178,20 @@ class PreviewRuntime:
                 "checked_at": _now_iso(),
             }
         elif cfg.conversation.mode == "realtime_voice":
-            rt = create_realtime_backend(cfg.realtime)
+            rt = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
             info = asyncio.run(rt.describe())
             if info.implemented:
                 result = {
-                    "ok": True,
+                    "ok": info.has_api_key if info.provider == "gemini_live" else True,
                     "mode": "realtime_voice",
                     "provider": info.provider,
                     "endpoint": info.endpoint_url,
                     "has_api_key": info.has_api_key,
                     "implemented": True,
-                    "detail": info.detail,
+                    "detail": (
+                        f"{info.detail} 此检查只读取本机配置，未连接 Google。"
+                        if info.provider == "gemini_live" else info.detail
+                    ),
                     "checked_at": _now_iso(),
                 }
             else:
@@ -2784,7 +2796,7 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         cfg = self.config
         mode = ConversationMode.REALTIME_VOICE
-        rt = create_realtime_backend(cfg.realtime)
+        rt = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
         info = asyncio.run(rt.describe())
         if not info.implemented or not hasattr(rt, "submit_text_turn"):
             self._log("INFO", f"[模式 3 双向实时语音] 接口占位：{info.provider}")
@@ -4232,7 +4244,7 @@ class PreviewRuntime:
 
         rt_payload: dict[str, Any] = {
             "provider": provider,
-            "endpoint_url": endpoint,
+            "endpoint_url": "" if provider == "gemini_live" else endpoint,
             "model": model,
             "voice": voice,
             "system_prompt": session_options.system_prompt,
@@ -4940,7 +4952,7 @@ class PreviewRuntime:
         elif use_device_native:
             eff_backend = DeviceNativeDuplexRealtimeBackend(cfg.realtime)
         else:
-            eff_backend = create_realtime_backend(cfg.realtime)
+            eff_backend = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
         eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
         if eff_tool_handler is None:
             executor = self._realtime_local_agent_executor

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from lx04_onebot.config import (
+    AppConfig,
     ConfigError,
     RealtimeVoiceConfig,
     load_config,
@@ -35,6 +36,7 @@ from lx04_onebot.realtime.gemini_live import (
     DEFAULT_GEMINI_LIVE_ENDPOINT,
     DEFAULT_GEMINI_LIVE_MODEL,
 )
+from lx04_onebot.web import PreviewRuntime
 
 
 class FakeWebSocket:
@@ -152,10 +154,9 @@ def test_provider_secret_resolution_precedence(monkeypatch: pytest.MonkeyPatch, 
         == "local-volc-key"
     )
     secrets_path.write_text(json.dumps({"realtime_api_key": "legacy-shared-key"}), encoding="utf-8")
-    assert (
-        RealtimeVoiceConfig(provider="gemini_live").resolve_api_key(secrets_file=secrets_path)
-        == "legacy-shared-key"
-    )
+    monkeypatch.setenv("LX04_REALTIME_API_KEY", "shared-environment-key")
+    assert RealtimeVoiceConfig(provider="gemini_live").resolve_api_key(secrets_file=secrets_path) is None
+    monkeypatch.delenv("LX04_REALTIME_API_KEY")
     assert (
         RealtimeVoiceConfig(provider="doubao_seeduplex").resolve_api_key(secrets_file=secrets_path)
         == "legacy-shared-key"
@@ -287,14 +288,12 @@ def test_gemini_live_protocol_open_stream_interrupt_receive_and_close(
         cfg = RealtimeVoiceConfig(
             provider="gemini_live",
             endpoint_url="loopback://local",
-            model="gemini-2.5-flash-native-audio-preview-12-2025",
             voice="Puck",
         )
         backend = GeminiLiveRealtimeBackend(
             cfg,
             secrets_file=tmp_path / "missing.json",
             connect_fn=fake_connect,
-            enable_fallback=False,
         )
 
         # Safe no-op before open
@@ -312,6 +311,7 @@ def test_gemini_live_protocol_open_stream_interrupt_receive_and_close(
         # Verify setup frame
         setup_msg = json.loads(fake_ws.sent[0])
         assert setup_msg["setup"]["model"] == DEFAULT_GEMINI_LIVE_MODEL
+        assert setup_msg["setup"]["model"] == "models/gemini-live-1"
         assert setup_msg["setup"]["generationConfig"]["responseModalities"] == ["AUDIO"]
         assert (
             setup_msg["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
@@ -325,10 +325,9 @@ def test_gemini_live_protocol_open_stream_interrupt_receive_and_close(
         assert audio_msg["realtimeInput"]["audio"]["mimeType"] == "audio/pcm;rate=16000"
         assert base64.b64decode(audio_msg["realtimeInput"]["audio"]["data"]) == mic_bytes
 
-        # Verify interrupt sends clientContent turnComplete
+        # Host stops playback locally; server VAD handles actual speech barge-in.
         await backend.interrupt()
-        interrupt_msg = json.loads(fake_ws.sent[2])
-        assert interrupt_msg == {"clientContent": {"turnComplete": True}}
+        assert len(fake_ws.sent) == 2
 
         # Collect mapped server events
         collected = []
@@ -353,6 +352,93 @@ def test_gemini_live_protocol_open_stream_interrupt_receive_and_close(
         assert (await backend.describe()).connected is False
 
     asyncio.run(_run())
+
+
+def test_google_live_ignores_thoughts_and_discards_audio_in_interrupted_message() -> None:
+    backend = GeminiLiveRealtimeBackend(RealtimeVoiceConfig(provider="gemini_live"))
+    content = {
+        "modelTurn": {"parts": [
+            {"thought": True, "text": "private model output"},
+            {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": "AQI="}},
+        ]},
+        "turnComplete": True,
+    }
+    assert [ev.kind for ev in backend.parse_server_message({"serverContent": content})] == [
+        "assistant_audio", "turn_complete",
+    ]
+    assert [ev.kind for ev in backend.parse_server_message({"serverContent": {
+        **content, "interrupted": True,
+    }})] == ["interrupted", "turn_complete"]
+
+
+def test_google_live_does_not_send_key_to_a_previous_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_realtime_envs(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-google-key")
+    connections: list[str] = []
+    backend = GeminiLiveRealtimeBackend(RealtimeVoiceConfig(
+        provider="gemini_live", endpoint_url=DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT,
+    ), secrets_file=tmp_path / "missing.json", connect_fn=connections.append)
+    with pytest.raises(RuntimeError, match="generativelanguage.googleapis.com") as rejected:
+        asyncio.run(backend.open_session())
+    assert not connections
+    assert "fake-google-key" not in str(rejected.value)
+
+
+def test_switch_to_google_live_uses_host_secrets_and_speaker_relay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_realtime_envs(monkeypatch)
+    config_path = tmp_path / "config.local.toml"
+    secrets_path = tmp_path / "host-secrets.json"
+    save_config_toml(AppConfig(realtime=RealtimeVoiceConfig(
+        provider="doubao_seeduplex", endpoint_url=DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT,
+        model="doubao-test-model", voice="doubao-test-voice", api_key_env="CUSTOM_RT_KEY",
+    )), config_path)
+    secrets_path.write_text(json.dumps({
+        "realtime_api_key": "fake-legacy-doubao-key",
+    }), encoding="utf-8")
+    monkeypatch.setenv("CUSTOM_RT_KEY", "fake-custom-doubao-key")
+    runtime = PreviewRuntime(local_config_path=config_path, secrets_path=secrets_path)
+    monkeypatch.setattr(runtime, "_schedule_device_config_sync", lambda _: None)
+    fake_ws = FakeWebSocket([json.dumps({"setupComplete": {}})])
+    connections: list[str] = []
+
+    async def connect(_self: Any, url: str) -> FakeWebSocket:
+        connections.append(url)
+        return fake_ws
+
+    monkeypatch.setattr(GeminiLiveRealtimeBackend, "_connect_ws", connect)
+    try:
+        result = runtime.update_basic_settings({
+            "axes": {"dialogue": "realtime", "backend": "realtime_adapter", "wake": "native_xiaoai"},
+            "realtime": {"provider": "gemini_live"},
+        })
+        rt_cfg = result["settings"]["realtime"]
+        assert not rt_cfg["has_api_key"]
+        assert not runtime.test_connection()["ok"]
+        assert [rt_cfg[k] for k in ("endpoint_url", "model", "voice")] == ["", "", "default"]
+        assert result["settings"]["conversation"]["mode"] == "realtime_voice"
+        saved = runtime.update_basic_settings({"realtime": {"api_key": "fake-google-host-key"}})
+        assert saved["settings"]["realtime"]["has_api_key"]
+        assert "fake-google-host-key" not in json.dumps(saved)
+        assert "fake-google-host-key" not in config_path.read_text(encoding="utf-8")
+        assert json.loads(secrets_path.read_text(encoding="utf-8")) == {
+            "gemini_live_api_key": "fake-google-host-key",
+            "realtime_api_key": "fake-legacy-doubao-key",
+        }
+        bootstrap = runtime.build_device_sync_config()["realtime"]
+        assert "api_key" not in bootstrap
+        state = runtime.start_realtime_host_session(device_handoff=True, service_origin="http://127.0.0.1:8875")
+        assert state["provider"] == "gemini_live"
+        assert state["playback_sink"] == "speaker_stream"
+        assert connections == [f"{DEFAULT_GEMINI_LIVE_ENDPOINT}?key=fake-google-host-key"]
+        assert runtime.test_connection()["has_api_key"]
+        runtime.stop_realtime_host_session()
+        assert fake_ws.closed
+    finally:
+        runtime.close()
 
 
 def test_doubao_seeduplex_protocol_open_stream_interrupt_receive_and_close(
@@ -498,7 +584,6 @@ def test_missing_api_key_and_redacted_errors_and_missing_websockets(
             RealtimeVoiceConfig(provider="gemini_live"),
             secrets_file=missing_secrets,
             connect_fn=failing_gemini_connect,
-            enable_fallback=False,
         )
         with pytest.raises(RuntimeError) as exc_info:
             await g_err.open_session()
@@ -529,7 +614,6 @@ def test_missing_api_key_and_redacted_errors_and_missing_websockets(
         g_no_ws = GeminiLiveRealtimeBackend(
             RealtimeVoiceConfig(provider="gemini_live"),
             secrets_file=missing_secrets,
-            enable_fallback=False,
         )
         with pytest.raises(RuntimeError, match=r"lx04-onebot\[ws\]"):
             await g_no_ws.open_session()

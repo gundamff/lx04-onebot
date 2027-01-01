@@ -33,7 +33,7 @@ asr_final_regex = ""
 # 遗留派生字段（由「对话管道 × 后端」推导，向导式配置页优先写 axes）：
 # - "stock_xiaoai"   : 后端=stock（原版透传）+ 对话=轮次；不可停用米家
 # - "onebot"         : 后端=onebot + 对话=轮次（当前已交付主路）
-# - "realtime_voice" : 对话=实时 + 后端=realtime_adapter（尚未交付）
+# - "realtime_voice" : 对话=实时 + 后端=realtime_adapter（Google Live、豆包或本机回环）
 mode = "onebot"
 # 原版透传时不可停用米家（若为 true 校验会直接拒绝）
 disable_mijia_in_stock_mode = false
@@ -42,7 +42,7 @@ disable_mijia_in_stock_mode = false
 # 仅在 conversation.mode = "realtime_voice" 时生效（此模式不走 OneBot）
 # 可选 provider:
 #   "local_loopback"   : PC 可测文字/音频回环（默认安全项；无需密钥，不接云、不接 LX04 麦/喇叭交接）
-#   "gemini_live"      : Google Gemini Live (BidiGenerateContent) 参考实现（需安装 lx04-onebot[ws]）
+#   "gemini_live"      : Google Live / Gemini Live (BidiGenerateContent)，主机音频中继（需安装 lx04-onebot[ws]）
 #   "doubao_seeduplex" : 火山引擎豆包实时语音 3.0 (Seeduplex v3) 参考实现（需安装 lx04-onebot[ws]）
 #   "openai_realtime" | "hermes" | "custom" : 仍为诚实 stub
 provider = "local_loopback"
@@ -50,20 +50,20 @@ provider = "local_loopback"
 endpoint_url = "loopback://local"
 # 实时语音后端密钥仅通过环境变量或本地未提交的 config/secrets.local.json 注入，严禁写入本文件
 # 优先级：
-#   1. api_key_env 指定环境变量（默认 LX04_REALTIME_API_KEY）
+#   1. api_key_env 指定环境变量（Google Live 不读取共享的 LX04_REALTIME_API_KEY）
 #   2. 厂商专用环境变量：
 #      - gemini_live      : LX04_GEMINI_LIVE_API_KEY -> GEMINI_API_KEY
 #      - doubao_seeduplex : LX04_DOUBAO_SEEDUPLEX_API_KEY -> VOLCENGINE_API_KEY
 #   3. 本地 config/secrets.local.json 厂商专用字段：
 #      - gemini_live      : gemini_live_api_key
 #      - doubao_seeduplex : doubao_seeduplex_api_key -> volcengine_api_key
-#   4. 遗留兜底：config/secrets.local.json 中的 realtime_api_key
+#   4. 遗留兜底：config/secrets.local.json 中的 realtime_api_key（Google Live 不使用）
 api_key_env = "LX04_REALTIME_API_KEY"
-# 可选模型 ID（留空 "" 时使用对应适配器默认模型）
+# 可选模型 ID（留空 "" 时使用对应适配器默认模型；Google Live 为 gemini-live-1）
 model = ""
 voice = "default"
 # 供应商无关的实时会话系统提示词（对话开始前注入；各适配器自行映射到对应协议字段：
-# 豆包 Seeduplex -> session.instructions；Gemini Live 预留 -> setup.systemInstruction；留空 "" 可关闭注入）
+# 豆包 Seeduplex -> session.instructions；Gemini Live -> setup.systemInstruction；留空 "" 可关闭注入）
 system_prompt = "你是连接 agent 的小爱语音助手，运行在小米小爱触屏音箱 LX04 上，正在与用户进行实时语音对话。请用自然、简洁、口语化的中文回复，适合语音播报，避免输出 Markdown 或冗长列表；如遇到需要核实或超出当前对话能力范围的请求，请如实说明。"
 # 是否仍由小爱完成唤醒后再把麦克风与喇叭移交给实时语音会话（实机项；PC loopback 仅作配置保留）
 handoff_after_xiaoai_wake = true

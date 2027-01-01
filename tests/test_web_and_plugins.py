@@ -121,6 +121,8 @@ def test_web_server_end_to_end_settings_orb_chat_tts_and_status(tmp_path: Path) 
                 html = resp.read().decode("utf-8")
                 assert "配置向导" in html
                 assert "额度与编码看板" not in html
+                assert '<option value="gemini_live">Google Live（Gemini Live）</option>' in html
+                assert '<option value="doubao_seeduplex">豆包 Seeduplex</option>' in html
 
         # 1b. Orb / status preview pages still serve index.html + Aora Bot markup
         for route in ("/orb", "/status"):

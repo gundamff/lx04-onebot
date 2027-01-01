@@ -978,7 +978,6 @@ def test_real_cloud_adapters_drive_host_session_loop_offline(
             RealtimeVoiceConfig(provider="gemini_live", endpoint_url="loopback://local"),
             secrets_file=tmp_path / "missing.json",
             connect_fn=lambda _url: g_ws,
-            enable_fallback=False,
         )
         g_session = RealtimeHostSession(
             g_backend,
