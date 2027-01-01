@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from lx04_onebot.config import ConfigError, RealtimeVoiceConfig, resolve_gemini_live_endpoint
 from lx04_onebot.config import DEFAULT_GEMINI_LIVE_ENDPOINT as DEFAULT_GEMINI_LIVE_ENDPOINT
+from lx04_onebot.outbound_proxy import connect_outbound_websocket
 from lx04_onebot.realtime.base import (
     RealtimeAudioChunk,
     RealtimeEvent,
@@ -33,7 +34,7 @@ def _import_websockets() -> Any:
     except ImportError as exc:
         raise RuntimeError(
             "Gemini Live Mode 3 adapter requires the optional 'websockets' dependency. "
-            "Install it with: pip install 'lx04-onebot[ws]' (or pip install 'websockets>=12')."
+            "Install it with: pip install 'lx04-onebot[ws]' (or pip install 'websockets>=15')."
         ) from exc
     return websockets
 
@@ -207,8 +208,10 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                 return await result.__aenter__()
             return result
         websockets = _import_websockets()
-        return await websockets.connect(
+        return await connect_outbound_websocket(
+            websockets.connect,
             ws_url,
+            secrets_file=self._secrets_file,
             open_timeout=self._handshake_timeout,
             close_timeout=5.0,
             max_size=None,

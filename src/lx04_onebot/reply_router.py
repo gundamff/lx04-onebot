@@ -26,8 +26,11 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
+
+from lx04_onebot.outbound_proxy import configured_proxy, open_outbound_http
 
 if TYPE_CHECKING:
     from lx04_onebot.config import ReplyRouterConfig
@@ -240,10 +243,12 @@ def _default_http_post(
     headers: dict[str, str],
     body: bytes,
     timeout_seconds: float,
+    *,
+    secrets_file: Path | None = None,
 ) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        with open_outbound_http(req, timeout_seconds, proxy=configured_proxy(secrets_file)) as resp:
             status = int(getattr(resp, "status", 200) or 200)
             return status, resp.read()
     except urllib.error.HTTPError as exc:
@@ -267,7 +272,7 @@ class JevReplyRouter:
         self._lock = threading.RLock()
         self._config = config
         self._secrets_file = secrets_file
-        self._http_post = http_post_fn or _default_http_post
+        self._http_post = http_post_fn or partial(_default_http_post, secrets_file=secrets_file)
         self._stats: dict[str, Any] = {
             "total": 0,
             ROUTE_FAST_REPLY: 0,

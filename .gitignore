@@ -20,6 +20,7 @@ config/*.local.toml
 config/status.local.json
 config/*.local.json
 config/secrets.*
+.secrets-*.tmp
 *.env
 .env
 .env.*

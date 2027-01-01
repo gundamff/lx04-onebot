@@ -120,7 +120,7 @@ def test_caption_clear_on_listening_and_stt_empty_with_asr_debug_dump(
         # 3. Audio upload returns empty STT -> captions cleared/marked stt_empty, WAV dumped, log has metadata
         monkeypatch.setattr(
             "lx04_onebot.web.runtime.transcribe_wav_bytes",
-            lambda wav: HostSttResult(text="", provider="mock_stt", elapsed_ms=15),
+            lambda wav, *, secrets_file: HostSttResult(text="", provider="mock_stt", elapsed_ms=15),
         )
         wav = _make_pcm16_wav([0, 320, -320, 0] * 1000, sample_rate=16000)
         req = urllib.request.Request(
@@ -534,7 +534,7 @@ def test_runtime_audio_turn_rejects_ascii_latin_hallucinations_but_allows_whitel
         for bad_text in ("And who should have more", "And myaunt", "What do you mean"):
             monkeypatch.setattr(
                 "lx04_onebot.web.runtime.transcribe_wav_bytes",
-                lambda _wav, t=bad_text: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN+hp120"),
+                lambda _wav, t=bad_text, *, secrets_file: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN+hp120"),
             )
             res = runtime.run_audio_turn(wav, play_on_host_speaker=False)
             assert res["handled"] is False
@@ -552,7 +552,7 @@ def test_runtime_audio_turn_rejects_ascii_latin_hallucinations_but_allows_whitel
         for good_text in ("hi", "hello", "ok", "bye", "今天天气怎么样"):
             monkeypatch.setattr(
                 "lx04_onebot.web.runtime.transcribe_wav_bytes",
-                lambda _wav, t=good_text: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN"),
+                lambda _wav, t=good_text, *, secrets_file: HostSttResult(text=t, provider="windows_sapi", elapsed_ms=10, detail="zh-CN"),
             )
             res = runtime.run_audio_turn(wav, play_on_host_speaker=False)
             assert res["handled"] is True

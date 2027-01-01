@@ -799,6 +799,20 @@
               <p class="hint">使用上一步选择的实时语音服务商与本机密钥。</p>
             </div>
 
+            <div class="nested">
+              <h3>主机外网代理</h3>
+              <label class="field">
+                <span>HTTP 代理地址</span>
+                <input id="hostProxyUrl" type="password" autocomplete="off" placeholder="http://主机:端口" aria-describedby="hostProxyStatus">
+              </label>
+              <p class="hint" id="hostProxyStatus" aria-live="polite">正在读取代理状态…</p>
+              <label>
+                <input id="hostProxyClear" type="checkbox" disabled>
+                保存时清空代理
+              </label>
+              <p class="hint">留空保持原设置。启用后仅主机外网服务走代理，音箱、PhoneBox 和局域网连接不受影响。</p>
+            </div>
+
             <div id="comboReviewGrid" class="summary-grid">
               <div class="summary-item"><span>唤醒：</span><strong id="revWake">原生小爱同学唤醒</strong></div>
               <div class="summary-item"><span>对话：</span><strong id="revDialogue">轮次对话</strong></div>
@@ -2450,8 +2464,16 @@
       $("backendTypeSelect").addEventListener("change", applyBackendTypeDefaults);
     }
 
+    function renderProxyStatus(proxy) {
+      var enabled = Boolean(proxy && proxy.enabled);
+      $("hostProxyStatus").textContent = enabled ? "代理已启用（地址不回显）。" : "代理未启用（沿用原连接方式）。";
+      $("hostProxyClear").disabled = !enabled;
+      if (!enabled) $("hostProxyClear").checked = false;
+    }
+
     function loadAll() {
       api("/api/settings").then(function (payload) {
+        renderProxyStatus(payload.proxy);
         if (payload.aora_catalog) {
           aoraCatalog = payload.aora_catalog;
         }
@@ -2725,6 +2747,7 @@
           access_token: ($("obAccessToken") && $("obAccessToken").value.trim()) || ""
         },
         playback: playback,
+        proxy: { http_url: $("hostProxyUrl").value.trim(), clear: $("hostProxyClear").checked },
         display: {
           aora_character: $("pbAoraCharacter").value || "dot",
           aora_style: $("pbAoraStyle").value || "vector",
@@ -2785,6 +2808,9 @@
       }
       var body = buildSettingsBody();
       return api("/api/settings", { method: "POST", body: body }).then(function (res) {
+        $("hostProxyUrl").value = "";
+        $("hostProxyClear").checked = false;
+        renderProxyStatus(res.proxy);
         $("mimoKey").value = "";
         $("rtKey").value = "";
         if ($("obAccessToken")) $("obAccessToken").value = "";

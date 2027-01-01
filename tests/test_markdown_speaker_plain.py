@@ -187,7 +187,9 @@ def test_runtime_sanitizes_captions_thinking_and_proactive_tts(
             async def stop(self) -> None:
                 return
 
-        monkeypatch.setattr("lx04_onebot.web.runtime.create_tts_provider", lambda _cfg: _CapturingTTS())
+        monkeypatch.setattr(
+            "lx04_onebot.web.runtime.create_tts_provider", lambda _cfg, *, secrets_file: _CapturingTTS()
+        )
         proactive_res = runtime.synthesize_tts_for_apk("### **下午提醒**\n- 喝口水\n- 查看[日程](https://cal.example.com)")
         assert proactive_res["ok"] is True
         assert proactive_res["text"] == "下午提醒\n喝口水\n查看日程"

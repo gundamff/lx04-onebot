@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -241,7 +242,17 @@ def save_local_secrets(updates: dict[str, str | None], secrets_file: Path | None
             existing.pop(key, None)
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Cloud clients read this file from worker threads; never expose a partial write.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent, prefix=".secrets-", suffix=".tmp", delete=False
+    ) as stream:
+        temp_path = Path(stream.name)
+        try:
+            stream.write(json.dumps(existing, ensure_ascii=False, indent=2) + "\n")
+            stream.close()
+            temp_path.replace(target)
+        finally:
+            temp_path.unlink(missing_ok=True)
     return target
 
 

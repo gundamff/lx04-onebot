@@ -66,6 +66,7 @@ from lx04_onebot.onebot import (
     create_onebot_gateway,
     test_onebot_connectivity,
 )
+from lx04_onebot.outbound_proxy import PROXY_SECRET_KEY, configured_proxy, validate_proxy_url
 from lx04_onebot.phonebox import (
     DEFAULT_DSH_PET_PAGE_ID,
     DEFAULT_DESKTOP_PAGE_TITLE,
@@ -671,6 +672,7 @@ class PreviewRuntime:
                 self._early_filler_cache = FillerAudioCache(
                     cache_dir=target_dir,
                     volume=self.config.tts.volume,
+                    secrets_file=self.secrets_path,
                 )
                 self._early_filler_cache_dir = target_dir
             return self._early_filler_cache
@@ -769,6 +771,7 @@ class PreviewRuntime:
                     "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
                 },
                 "reply_router": self._reply_router_settings_dict(check_key_when_disabled=True),
+                "proxy": {"enabled": bool(configured_proxy(self.secrets_path))},
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
@@ -798,6 +801,16 @@ class PreviewRuntime:
                 raise PermissionError("设置页保护已开启，请输入正确的本地 PIN 码。")
 
             cfg = self.config
+            proxy_in = payload.get("proxy", {})
+            if not isinstance(proxy_in, dict):
+                raise ConfigError("代理设置格式无效。")
+            previous_proxy = configured_proxy(self.secrets_path)
+            new_proxy = previous_proxy
+            if proxy_in.get("clear") is True:
+                new_proxy = None
+            elif "http_url" in proxy_in:
+                new_proxy = validate_proxy_url(proxy_in["http_url"]) or previous_proxy
+            proxy_changed = new_proxy != previous_proxy
             conv = payload.get("conversation", {})
             axes_in = payload.get("axes", {})
             if not isinstance(axes_in, dict):
@@ -1113,6 +1126,8 @@ class PreviewRuntime:
 
             # Persist any explicitly supplied local secrets into gitignored secrets.local.json
             secret_updates: dict[str, str | None] = {}
+            if proxy_changed:
+                secret_updates[PROXY_SECRET_KEY] = new_proxy or ""
             if isinstance(conn.get("access_token"), str) and conn["access_token"].strip():
                 secret_updates["onebot_access_token"] = conn["access_token"]
             if conn.get("clear_access_token") is True:
@@ -1149,7 +1164,11 @@ class PreviewRuntime:
                 or new_cfg.onebot != cfg.onebot
             ):
                 self._refresh_realtime_local_agent_executor()
-            if new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value or new_cfg.realtime != cfg.realtime:
+            if (
+                new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value
+                or new_cfg.realtime != cfg.realtime
+                or proxy_changed
+            ):
                 self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
             self._log(
@@ -1169,6 +1188,8 @@ class PreviewRuntime:
                 else AppConfig()
             )
             save_config_toml(default_cfg, self.local_config_path)
+            if configured_proxy(self.secrets_path):
+                save_local_secrets({PROXY_SECRET_KEY: ""}, secrets_file=self.secrets_path)
             self.config = default_cfg
             self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
@@ -2490,7 +2511,7 @@ class PreviewRuntime:
                     gateway = await self._get_persistent_reverse_ws_async(cfg)
                     gateway.set_thinking_callback(_on_thinking)
                     gateway.set_turn_complete_callback(_on_turn_complete)
-                    tts = create_tts_provider(tts_cfg)
+                    tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
                         pipeline_config=cfg.pipeline,
@@ -2550,7 +2571,7 @@ class PreviewRuntime:
                         gateway.set_thinking_callback(_on_thinking)  # type: ignore[attr-defined]
                     if hasattr(gateway, "set_turn_complete_callback"):
                         gateway.set_turn_complete_callback(_on_turn_complete)  # type: ignore[attr-defined]
-                    tts = create_tts_provider(tts_cfg)
+                    tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
                         pipeline_config=cfg.pipeline,
@@ -2727,7 +2748,7 @@ class PreviewRuntime:
 
         saved_path = save_asr_debug_wav(wav_bytes, self.asr_debug_dir, info=wav_info)
 
-        stt = transcribe_wav_bytes(wav_bytes)
+        stt = transcribe_wav_bytes(wav_bytes, secrets_file=self.secrets_path)
         raw_recognized = stt.text.strip()
         stt_culture = os.environ.get("LX04_STT_CULTURE", "zh-CN").strip() or "zh-CN"
         recognized = filter_zh_stt_text(raw_recognized, culture=stt_culture)
@@ -2828,7 +2849,7 @@ class PreviewRuntime:
             tts_cfg = cfg.tts
             if play_on_host_speaker is not None:
                 tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
-            tts = create_tts_provider(tts_cfg)
+            tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
             spoken = await tts.speak(reply)
             audio_path = spoken.audio_path if spoken else None
             return reply, audio_path, (spoken.provider if spoken else ""), (spoken.detail if spoken else "")
@@ -2865,7 +2886,7 @@ class PreviewRuntime:
 
     def preview_tts_sample(self, text: str = "你好，小爱触屏音箱语音播报测试正常。") -> dict[str, Any]:
         plain_text = markdown_to_speaker_plain(text) or (text or "").strip()
-        tts = create_tts_provider(self.config.tts)
+        tts = create_tts_provider(self.config.tts, secrets_file=self.secrets_path)
         res = asyncio.run(tts.speak(plain_text))
         audio_url = f"/api/audio/{Path(res.audio_path).name}" if (res and res.audio_path) else None
         with self._lock:
@@ -3868,7 +3889,7 @@ class PreviewRuntime:
             raise ValueError("缺少需要合成播报的 text 文本。")
 
         tts_cfg = replace(self.config.tts, play_audio=False, save_audio=True)
-        tts = create_tts_provider(tts_cfg)
+        tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
         res = asyncio.run(speak_plain_segmented(tts, cleaned, output_dir=tts_cfg.output_dir))
         if res is None or not res.audio_path:
             raise RuntimeError(
