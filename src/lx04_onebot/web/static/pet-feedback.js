@@ -5,7 +5,7 @@
   function create(stage, bubble, isIdle) {
     var lines = {}, lastLine = {};
     var bubbleTimer = null, greetingScheduled = false, interacted = false;
-    var audio = null, resuming = null, soundSeq = 0;
+    var audio = null, resuming = null, gestureSeq = 0, gestureWasIdle = false;
 
     function showLine(kind) {
       var pool = lines[kind];
@@ -32,7 +32,9 @@
 
     function onGesture() {
       interacted = true;
-      if (!isIdle()) return;
+      gestureSeq += 1;
+      gestureWasIdle = isIdle();
+      if (!gestureWasIdle) return;
       var AudioContext = root.AudioContext || root.webkitAudioContext;
       if (!AudioContext) return;
       // The single-click handler runs after the double-click window. Unlock here,
@@ -64,11 +66,15 @@
     function tap(doubleTap, lineKind) {
       interacted = true;
       showLine(lineKind);
-      if (!audio || !isIdle()) return;
-      var seq = ++soundSeq;
+      // Check both ends of the double-click window: a tap made during TTS
+      // must stay silent even if TTS ends before the single tap is confirmed.
+      var canSound = gestureWasIdle;
+      gestureWasIdle = false;
+      if (!canSound || !audio || !isIdle()) return;
+      var seq = gestureSeq;
       var deadline = Date.now() + 220;
       function playSound() {
-        if (seq !== soundSeq || Date.now() > deadline || !isIdle() || audio.state !== "running") return;
+        if (seq !== gestureSeq || Date.now() > deadline || !isIdle() || audio.state !== "running") return;
         try {
           var start = audio.currentTime;
           note(660, start);

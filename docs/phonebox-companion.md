@@ -68,7 +68,8 @@
 - **选用（手动）**：也可直接给桌宠页 URL 加查询参数，默认行为不变：`http://<宿主机>:8875/phonebox/dsh-pet?character=jiangnianxue`；目录接口同理：`GET /api/dsh-pet/catalog?character=jiangnianxue`（不带参数返回默认角色，并附 `characters` 角色清单）。
 - **片段**：状态片段 待机呼吸/聆听倾听/抱书思考/抱书讲述/扶额叹气，互动片段 挥手/害羞/抱书转圈，无聊片段 哈欠/看书/哼歌；触发对照见 [`TRIGGER-MATRIX.md`](../src/lx04_onebot/web/static/jiangnianxue-pet-assets/TRIGGER-MATRIX.md)。
 - **台词气泡**：浏览器整页和 PhoneBox 小组件都使用江念雪 catalog 的 `lines` 台词池：进场按时段问候，单击、双击或无聊时随机显示一句，约 4.5 秒后隐藏。默认角色没有台词，不显示气泡。
-- **提示音**：两个自托管角色都只在空闲时响应点按发声，由 Web Audio 合成，不改视频音轨，不走 TTS。WebView 禁止发声或不支持 Web Audio 时，仍保留动画和气泡。已安装的 Custom HTML 是静态快照，升级宿主机后需用同一入口重新「写入音箱桌面」才会更新现有组件。
+- **提示音**：两个自托管角色都只在空闲时响应点按发声，由 Web Audio 合成，不改视频音轨，不走 TTS。WebView 禁止发声或不支持 Web Audio 时，仍保留动画和气泡。
+- **更新已安装的组件**：旧 Custom HTML 是静态快照，升级宿主机不会自动刷新它。重新「写入音箱桌面」会替换同 ID 的整页，手调的网格和加在该页上的组件不会保留；有自定义布局时，请先备份该页。若要保留布局，只替换原桌宠组件的 HTML：默认单组件布局可从设置页导出的 JSON 复制 `options.html`；旧式分栏布局须用不含字幕栏的小组件 HTML，避免出现两份字幕。
 
 ### 如何在宿主机设置页切换唤醒页（默认仍为 `laoai-orb`）
 
@@ -78,10 +79,8 @@
 
 ### 12×6 网格布局与可导入示例
 
-- `laoai-dsh-pet` 页面在 PhoneBox **12×6 网格**里默认放置两个可独立拖动、缩放的 Custom HTML widget，整屏铺满，字幕只占底下一行：
-  - `laoai-dsh-pet-pet`（`x=0, y=0, w=12, h=5`）：自托管桌宠舞台（直接加载 `:8875/static/dsh-pet-assets/webm/...`，点按触发本地互动动画与 Q 弹缩放，无拖拽）。
-  - `laoai-dsh-pet-caption`（`x=0, y=5, w=12, h=1`）：底栏对话字幕（自动剥离 Markdown）、5 段真实 PCM 音频频谱、思考进度与「待机」回主页按钮。
-- 用户可在 PhoneBox 电脑管理页的 12×6 编辑器中自由调整宠物与字幕格子的位置与大小，也可直接导入仓库自带示例 [`config/phonebox-dsh-pet-page.example.json`](../config/phonebox-dsh-pet-page.example.json)（导入后把示例里的 `http://192.168.1.100:8875` 替换为宿主机实际局域网地址）。
+- `laoai-dsh-pet` 默认放一个占满 **12×6 网格**的 Custom HTML 组件，字幕叠在底部；只有选择旧式分栏布局时，字幕才是独立组件。
+- 仓库自带的可导入示例 [`config/phonebox-dsh-pet-page.example.json`](../config/phonebox-dsh-pet-page.example.json) 是默认 `dsh-pet` 形象，包含新版提示音；示例里的 `http://192.168.1.100:8875` 需换成宿主机实际局域网地址。若要导入江念雪，请从设置页导出对应形象。
 - 本地浏览器预览整页可直接打开 `http://127.0.0.1:8875/phonebox/dsh-pet`（无需 iframe，单页自托管）；使用 URL widget 模式时可指向 `/phonebox/dsh-pet-widget` 与 `/phonebox/caption-widget`。
 
 ### WebView 透明 `.webm` 降级与署名许可

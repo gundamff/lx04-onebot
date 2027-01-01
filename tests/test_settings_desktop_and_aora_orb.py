@@ -847,6 +847,11 @@ async function checkFeedback() {
     sandbox.advanceNow(320);
     assert.equal(notes.length, 4, 'single tap does not mix with TTS');
     stage.dispatch('click');
+    apply({orb_state: 'idle', tts_active: false, state_seq: 2});
+    sandbox.advanceNow(320);
+    assert.equal(notes.length, 4, 'a tap made during TTS must not sound after TTS ends');
+    apply({orb_state: 'speaking', tts_active: true, state_seq: 3});
+    stage.dispatch('click');
     sandbox.advanceNow(100);
     stage.dispatch('click');
     assert.equal(notes.length, 4);

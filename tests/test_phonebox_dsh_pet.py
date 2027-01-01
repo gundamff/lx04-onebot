@@ -44,6 +44,7 @@ from lx04_onebot.phonebox import (
     DSH_PET_REPO_URL,
     PhoneBoxClient,
     SELF_HOSTED_STATE_CLIPS,
+    build_dsh_pet_page_config,
     is_allowed_dsh_pet_proxy_path,
     list_self_hosted_asset_files,
     load_animation_catalog,
@@ -795,6 +796,7 @@ def test_config_validation_example_layout_and_docs_attribution() -> None:
     page = data["pages"][0]
     assert page["id"] == DEFAULT_DSH_PET_PAGE_ID
     assert len(page["widgets"]) == 1
+    assert page == build_dsh_pet_page_config("http://192.168.1.100:8875", idle_return_seconds=300)
     pet_html = page["widgets"][0]["options"]["html"]
     assert DSH_PET_ASSETS_STATIC_PREFIX in pet_html
     assert "/api/dsh-pet/proxy" not in pet_html
