@@ -2309,7 +2309,7 @@
     function refreshRealtimePanels() {
       var p = $("rtProvider").value;
       var needsCloud = p !== "local_loopback";
-      show($("rtEndpointPanel"), needsCloud);
+      show($("rtEndpointPanel"), needsCloud && p !== "gemini_live");
       show($("rtKeyPanel"), needsCloud);
       show($("rtGooglePanel"), p === "gemini_live");
       show($("dialogueLocalAgentPanel"), $("axDialogue").value !== "realtime" || p !== "gemini_live");
@@ -2437,9 +2437,10 @@
     $("rtProvider").addEventListener("change", function () {
       var provider = $("rtProvider").value;
       if (provider === "gemini_live" || currentRealtimeProvider === "gemini_live") {
-        var sameAsSaved = provider === savedRealtime.provider;
-        $("rtEndpoint").value = (sameAsSaved && savedRealtime.endpoint_url) || "";
-        $("rtModel").value = (sameAsSaved && savedRealtime.model) || "";
+        var saved = provider === savedRealtime.provider ? savedRealtime : savedRealtime.standby;
+        if (!saved || saved.provider !== provider) saved = {};
+        $("rtEndpoint").value = saved.endpoint_url || "";
+        $("rtModel").value = saved.model || "";
         $("rtKey").value = "";
       }
       currentRealtimeProvider = provider;
@@ -2737,7 +2738,6 @@
         },
         realtime: {
           provider: $("rtProvider").value,
-          endpoint_url: $("rtEndpoint").value.trim(),
           api_key: $("rtKey").value.trim()
         },
         realtime_local_agent: {
@@ -2761,7 +2761,11 @@
         secrets: {}
       };
       if ($("mimoKey").value.trim()) body.secrets.mimo_api_key = $("mimoKey").value.trim();
-      if (body.realtime.provider === "gemini_live") body.realtime.model = $("rtModel").value.trim();
+      if (body.realtime.provider === "gemini_live") {
+        body.realtime.model = $("rtModel").value.trim();
+      } else {
+        body.realtime.endpoint_url = $("rtEndpoint").value.trim();
+      }
       return body;
     }
 

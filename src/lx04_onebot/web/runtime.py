@@ -34,7 +34,7 @@ from lx04_onebot.config import (
     AppConfig,
     ConfigError,
     PHONEBOX_RESERVED_PORT,
-    RealtimeVoiceConfig,
+    RealtimeConnectionProfile,
     config_to_basic_settings_dict,
     infer_onebot_backend_type,
     legacy_mode_from_axes,
@@ -969,9 +969,16 @@ class PreviewRuntime:
 
             old_provider = cfg.realtime.provider.strip().lower()
             new_provider = str(rt.get("provider", old_provider)).strip().lower()
-            # Never carry a cloud endpoint, model, voice or key override across a Google switch.
+            # Keep provider-specific connection settings separate across a Google switch.
             crosses_google = old_provider != new_provider and "gemini_live" in {old_provider, new_provider}
-            rt_defaults = RealtimeVoiceConfig(endpoint_url="") if crosses_google else cfg.realtime
+            standby = cfg.realtime.standby_connection
+            rt_defaults = cfg.realtime.connection_profile()
+            if crosses_google:
+                rt_defaults = (
+                    standby if standby is not None and standby.provider == new_provider
+                    else RealtimeConnectionProfile(provider=new_provider, endpoint_url="")
+                )
+                standby = cfg.realtime.connection_profile()
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -989,6 +996,7 @@ class PreviewRuntime:
                     model=str(rt.get("model", rt_defaults.model)).strip(),
                     voice=str(rt.get("voice", rt_defaults.voice)).strip() or "default",
                     api_key_env=rt_defaults.api_key_env,
+                    standby_connection=standby,
                     system_prompt=(
                         str(rt["system_prompt"]).strip()
                         if "system_prompt" in rt and rt["system_prompt"] is not None
@@ -1182,7 +1190,7 @@ class PreviewRuntime:
             info = asyncio.run(rt.describe())
             if info.implemented:
                 result = {
-                    "ok": info.has_api_key if info.provider == "gemini_live" else True,
+                    "ok": (info.has_api_key and bool(info.endpoint_url)) if info.provider == "gemini_live" else True,
                     "mode": "realtime_voice",
                     "provider": info.provider,
                     "endpoint": info.endpoint_url,

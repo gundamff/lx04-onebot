@@ -386,6 +386,37 @@ def test_google_live_does_not_send_key_to_a_previous_provider(
     assert "fake-google-key" not in str(rejected.value)
 
 
+def test_google_manual_interrupt_suppresses_audio_until_the_turn_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_realtime_envs(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-google-key")
+    ws = FakeWebSocket([json.dumps({"setupComplete": {}})])
+    backend = GeminiLiveRealtimeBackend(RealtimeVoiceConfig(provider="gemini_live"), connect_fn=lambda _: ws)
+
+    def audio(data: str) -> str:
+        return json.dumps({"serverContent": {"modelTurn": {"parts": [
+            {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": data}},
+        ]}}})
+
+    async def run() -> None:
+        await backend.open_session()
+        try:
+            events = backend.receive_events()
+            await anext(events)  # session_ready
+            ws.push_incoming(audio("AQI="))
+            assert (await asyncio.wait_for(anext(events), timeout=1)).kind == "assistant_audio"
+            await backend.interrupt()
+            ws.push_incoming(audio("AwQ="))  # late audio from the manually stopped turn
+            ws.push_incoming(json.dumps({"serverContent": {"turnComplete": True}}))
+            ws.push_incoming(audio("BQY="))
+            assert (await asyncio.wait_for(anext(events), timeout=1)).kind == "turn_complete"
+            next_turn = await asyncio.wait_for(anext(events), timeout=1)
+            assert next_turn.audio is not None and next_turn.audio.data == b"\x05\x06"
+        finally:
+            await backend.close_session()
+
+    asyncio.run(run())
+
+
 def test_switch_to_google_live_uses_host_secrets_and_speaker_relay(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -437,6 +468,20 @@ def test_switch_to_google_live_uses_host_secrets_and_speaker_relay(
         assert runtime.test_connection()["has_api_key"]
         runtime.stop_realtime_host_session()
         assert fake_ws.closed
+
+        # A settings POST must not persist a pasted credential in a publicly returned URL.
+        for bad_url in ("http://example.test/live", f"{DEFAULT_GEMINI_LIVE_ENDPOINT}?key=fake-pasted-secret"):
+            with pytest.raises(ConfigError) as rejected:
+                runtime.update_basic_settings({"realtime": {"endpoint_url": bad_url}})
+            assert "fake-pasted-secret" not in str(rejected.value)
+        assert "fake-pasted-secret" not in config_path.read_text(encoding="utf-8")
+        assert "fake-pasted-secret" not in json.dumps(runtime.get_basic_settings_payload())
+        runtime.config = load_config(config_path)
+        back = runtime.update_basic_settings({"realtime": {"provider": "doubao_seeduplex"}})["settings"]["realtime"]
+        assert back["endpoint_url"] == DEFAULT_DOUBAO_SEEDUPLEX_ENDPOINT
+        assert back["model"] == "doubao-test-model"
+        assert back["voice"] == "doubao-test-voice"
+        assert back["api_key_env"] == "CUSTOM_RT_KEY"
     finally:
         runtime.close()
 

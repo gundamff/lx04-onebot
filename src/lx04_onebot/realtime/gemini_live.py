@@ -9,9 +9,10 @@ import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote
 
-from lx04_onebot.config import ConfigError, RealtimeVoiceConfig
+from lx04_onebot.config import ConfigError, RealtimeVoiceConfig, resolve_gemini_live_endpoint
+from lx04_onebot.config import DEFAULT_GEMINI_LIVE_ENDPOINT as DEFAULT_GEMINI_LIVE_ENDPOINT
 from lx04_onebot.realtime.base import (
     RealtimeAudioChunk,
     RealtimeEvent,
@@ -19,11 +20,6 @@ from lx04_onebot.realtime.base import (
     RealtimeVoiceBackend,
 )
 
-_GEMINI_LIVE_HOST = "generativelanguage.googleapis.com"
-DEFAULT_GEMINI_LIVE_ENDPOINT = (
-    f"wss://{_GEMINI_LIVE_HOST}/ws/"
-    "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-)
 DEFAULT_GEMINI_LIVE_MODEL = "models/gemini-live-1"
 DEFAULT_OUTPUT_SAMPLE_RATE_HZ = 24000
 
@@ -49,27 +45,6 @@ def _normalize_model_name(raw: str) -> str:
     if cleaned.startswith("models/"):
         return cleaned
     return f"models/{cleaned}"
-
-
-def _scrub_url_key(url: str) -> str:
-    """Remove any 'key' query parameter so API keys never appear in describe() or logs."""
-    parts = urlsplit(url)
-    if not parts.query:
-        return url
-    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "key"]
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
-
-
-def _is_placeholder_endpoint(url: str) -> bool:
-    cleaned = (url or "").strip()
-    if not cleaned:
-        return True
-    lower = cleaned.lower()
-    return (
-        lower == "loopback://local"
-        or "<realtime_backend_host>" in lower
-        or lower.startswith("loopback://")
-    )
 
 
 def _redact_secret(text: str, secret: str | None) -> str:
@@ -135,11 +110,12 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         self._handshake_timeout = handshake_timeout
         self._audio_wire_mode = audio_wire_mode
 
-        self._endpoint_url = (
-            _scrub_url_key(config.endpoint_url.strip())
-            if not _is_placeholder_endpoint(config.endpoint_url)
-            else DEFAULT_GEMINI_LIVE_ENDPOINT
-        )
+        self._endpoint_error = ""
+        try:
+            self._endpoint_url = resolve_gemini_live_endpoint(config.endpoint_url)
+        except ConfigError as exc:
+            self._endpoint_url = ""
+            self._endpoint_error = str(exc)
         self._active_model = _normalize_model_name(config.model)
 
         self._ws: Any = None
@@ -148,6 +124,8 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         self._queue: asyncio.Queue[RealtimeEvent | None] = asyncio.Queue()
         self._recv_task: asyncio.Task[None] | None = None
         self._api_key_in_session: str | None = None
+        self._response_in_progress = False
+        self._discard_response = False
 
     @property
     def provider_name(self) -> str:
@@ -173,7 +151,7 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             connected=self._connected,
             has_api_key=has_key,
             handoff_after_xiaoai_wake=self._config.handoff_after_xiaoai_wake,
-            detail=(
+            detail=self._endpoint_error or (
                 f"Gemini Live BidiGenerateContent adapter ready (model={self._active_model}; "
                 f"key={'configured' if has_key else 'missing'})."
             ),
@@ -220,19 +198,6 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             "setup": setup_obj,
         }
 
-    def _build_ws_url_with_key(self, endpoint_url: str, api_key: str) -> str:
-        parts = urlsplit(endpoint_url)
-        if (
-            parts.scheme != "wss"
-            or parts.hostname != _GEMINI_LIVE_HOST
-            or parts.port not in (None, 443)
-            or parts.username is not None
-            or parts.fragment
-        ):
-            raise ConfigError(f"Gemini Live endpoint must use wss://{_GEMINI_LIVE_HOST} without user info or fragments.")
-        query = urlencode([*parse_qsl(parts.query, keep_blank_values=True), ("key", api_key)], quote_via=quote)
-        return urlunsplit(parts._replace(query=query))
-
     async def _connect_ws(self, ws_url: str) -> Any:
         if self._connect_fn is not None:
             result = self._connect_fn(ws_url)
@@ -250,7 +215,9 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         )
 
     async def _attempt_open(self, api_key: str) -> Any:
-        ws = await self._connect_ws(self._build_ws_url_with_key(self._endpoint_url, api_key))
+        if self._endpoint_error:
+            raise ConfigError(self._endpoint_error)
+        ws = await self._connect_ws(f"{self._endpoint_url}?key={quote(api_key, safe='')}")
         try:
             setup_payload = self.build_setup_payload()
             await ws.send(json.dumps(setup_payload, ensure_ascii=False))
@@ -297,6 +264,8 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         self._queue = asyncio.Queue()
         self._closed = False
         self._api_key_in_session = api_key
+        self._response_in_progress = False
+        self._discard_response = False
 
         try:
             async with asyncio.timeout(self._handshake_timeout):
@@ -343,7 +312,9 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         await self._ws.send(json.dumps(payload, ensure_ascii=False))
 
     async def interrupt(self) -> None:
-        """Local playback stops in the host; Gemini Live interrupts on voice activity."""
+        """Stop forwarding the current response; Google VAD handles server-side barge-in."""
+        if self._response_in_progress:
+            self._discard_response = True
 
     def parse_server_message(self, payload: dict[str, Any]) -> list[RealtimeEvent]:
         """Map a decoded Gemini Live server JSON message into normalized RealtimeEvent objects."""
@@ -548,6 +519,13 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             item = await self._queue.get()
             if item is None:
                 break
+            if item.kind == "turn_complete":
+                self._response_in_progress = False
+                self._discard_response = False
+            elif item.kind in {"assistant_audio", "assistant_text"}:
+                if self._discard_response:
+                    continue
+                self._response_in_progress = True
             yield item
 
     async def _safe_close_ws(self, ws: Any) -> None:

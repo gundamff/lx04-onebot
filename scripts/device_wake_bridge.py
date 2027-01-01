@@ -4291,15 +4291,11 @@ def _start_realtime_handoff_session_impl(
     ).start()
 
     # Fallback path when on-device Doubao duplex is not used (e.g., local_loopback / gemini_live).
+    relay_route_deadline: float | None = None
     if not mic_factory_set and not native_duplex_armed:
         if use_adb and origin:
             arm_device_realtime_mic(service_origin=origin, epoch=int(epoch), use_adb=True)
-            _schedule_realtime_call_route_allow(
-                _handoff_call_route_delay_seconds(),
-                epoch=int(epoch),
-                use_adb=True,
-                reason="legacy_relay_wake_ack",
-            )
+            relay_route_deadline = time.monotonic() + _handoff_call_route_delay_seconds()
         _start_realtime_mic_uplink(api_base=api_base, use_adb=use_adb)
 
     # Push listening orb while host session/start runs in parallel (never blocks duplex arm).
@@ -4369,6 +4365,13 @@ def _start_realtime_handoff_session_impl(
         _realtime_session_seen_non_idle = True  # we already forced listening
         global _realtime_first_pcm_at
         _realtime_first_pcm_at = 0.0
+
+    # The route timer ignores inactive sessions. Schedule only after the handshake
+    # succeeds, without charging the wake-ack delay again on slow handshakes.
+    if relay_route_deadline is not None:
+        _schedule_realtime_call_route_allow(
+            relay_route_deadline - time.monotonic(), epoch=int(epoch), use_adb=True, reason="legacy_relay_wake_ack"
+        )
 
     log(
         f"realtime session handoff active (epoch={epoch} provider={res.get('provider')} "

@@ -58,7 +58,7 @@
 ### Google Live 实时语音
 
 1. 在运行 LX04 服务的主机上用同一个 Python 环境安装 `python -m pip install -e ".[ws]"`，并确认主机能访问 `generativelanguage.googleapis.com`。
-2. 打开 `/phonebox/settings`，选择「实时全双工 → 实时语音服务」，服务商选「Google Live（Gemini Live）」并保存。地址和模型可以留空，默认使用 Google Developer API 的 `BidiGenerateContent` 和 `gemini-live-1`。
+2. 打开 `/phonebox/settings`，选择「实时全双工 → 实时语音服务」，服务商选「Google Live（Gemini Live）」并保存。模型留空使用 `gemini-live-1`；地址自动使用 Google Developer API 的 `BidiGenerateContent`。切回原服务商时，会恢复切换前的连接配置。
 3. API Key 可在向导中保存到本机，也可在宿主服务环境设置 `LX04_GEMINI_LIVE_API_KEY` 或 `GEMINI_API_KEY`，或在 Git 忽略的 `config/secrets.local.json` 中填写 `gemini_live_api_key`。Google 不读取共享的 `LX04_REALTIME_API_KEY` 或 `realtime_api_key`；已有 Google 密钥若存在共享项中，请迁到 Google 专用项。
 
 使用音箱时需要运行现有唤醒桥并保留 `realtime.handoff_after_xiaoai_wake = true`。麦克风和播放走主机中继：上行通常是 16 kHz PCM16，下行是 24 kHz PCM16。Google 密钥不下发音箱；Google 路径不启用豆包的设备原生直连或本地 Agent 工具。设置页的 Google 连接检查只确认本机密钥是否已配置，不会连 Google。

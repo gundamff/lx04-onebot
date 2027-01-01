@@ -84,13 +84,14 @@ def test_handoff_starts_mic_uplink_when_native_duplex_arm_fails(
         mic_starts.append(dict(kw))
         return bridge.RealtimeMicUplink()
 
+    def schedule(delay: float, *, epoch: int, use_adb: bool = True, reason: str = "") -> None:
+        # A timer that fires before the host acknowledges the session cannot open the route.
+        assert bridge.is_realtime_session_active() and bridge._realtime_session_epoch == epoch
+        scheduled.append((delay, epoch, reason))
+
     monkeypatch.setattr(bridge, "_cancel_realtime_call_route_timer", lambda: None)
     monkeypatch.setattr(bridge, "arm_device_realtime_mic", lambda **_: True)
-    monkeypatch.setattr(
-        bridge,
-        "_schedule_realtime_call_route_allow",
-        lambda delay, *, epoch, use_adb=True, reason="": scheduled.append((delay, epoch, reason)),
-    )
+    monkeypatch.setattr(bridge, "_schedule_realtime_call_route_allow", schedule)
     monkeypatch.setattr(bridge, "arm_device_realtime_native_duplex", lambda **_: False)
     monkeypatch.setattr(bridge, "_device_reachable_service_origin", lambda _: "http://192.168.1.9:8875")
     monkeypatch.setattr(bridge, "set_orb", lambda *a, **k: None)

@@ -6,7 +6,7 @@ import json
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +94,8 @@ REALTIME_PROVIDER_LOCAL_SECRET_KEYS: dict[str, tuple[str, ...]] = {
     "gemini_live": ("gemini_live_api_key",),
     "doubao_seeduplex": ("doubao_seeduplex_api_key", "volcengine_api_key"),
 }
+_GEMINI_LIVE_WS_ROOT = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage"
+DEFAULT_GEMINI_LIVE_ENDPOINT = f"{_GEMINI_LIVE_WS_ROOT}.v1beta.GenerativeService.BidiGenerateContent"
 SUPPORTED_ONEBOT_MODES = ("mock", "local_echo_ws", "reverse_ws", "forward_ws")
 SUPPORTED_ONEBOT_BACKEND_TYPES = (
     "",
@@ -138,6 +140,22 @@ DEFAULT_REALTIME_SYSTEM_PROMPT = (
 
 class ConfigError(ValueError):
     """Raised when configuration is missing required fields or violates safety rules."""
+
+
+def resolve_gemini_live_endpoint(endpoint_url: str) -> str:
+    endpoint = endpoint_url.strip()
+    lowered = endpoint.lower()
+    if lowered in {"", "loopback://local", "wss://<realtime_backend_host>/v1/realtime"}:
+        return DEFAULT_GEMINI_LIVE_ENDPOINT
+    if endpoint in (
+        DEFAULT_GEMINI_LIVE_ENDPOINT,
+        f"{_GEMINI_LIVE_WS_ROOT}.v1alpha.GenerativeService.BidiGenerateContent",
+    ):
+        return endpoint
+    raise ConfigError(
+        "Google Live 地址请留空，或填 generativelanguage.googleapis.com 的官方 BidiGenerateContent WSS 地址"
+        "（不能包含查询参数、密钥或片段）。"
+    )
 
 
 def _read_local_secret(secret_key: str, secrets_file: Path | None = None) -> str | None:
@@ -260,20 +278,39 @@ class ConversationConfig:
 
 
 @dataclass(frozen=True)
-class RealtimeVoiceConfig:
-    """Provider-agnostic config for Mode 3 (Bidirectional Realtime Voice / Bidirectional TTS).
-
-    Conversation audio bypasses OneBot in this mode. Secrets stay local/env only.
-    """
+class RealtimeConnectionProfile:
+    """Only the connection fields are saved/restored when changing providers."""
 
     provider: str = "openai_realtime"
     endpoint_url: str = "wss://<REALTIME_BACKEND_HOST>/v1/realtime"
     api_key_env: str = "LX04_REALTIME_API_KEY"
     model: str = ""
     voice: str = "default"
+
+    @classmethod
+    def from_mapping(cls, raw: dict[str, Any]) -> RealtimeConnectionProfile:
+        return cls(**{name: str(raw.get(name, default)) for name, default in asdict(cls()).items()})
+
+    def public_endpoint(self) -> str:
+        if self.provider == "gemini_live":
+            try:
+                resolve_gemini_live_endpoint(self.endpoint_url)
+            except ConfigError:
+                return ""
+        return self.endpoint_url
+
+
+@dataclass(frozen=True)
+class RealtimeVoiceConfig(RealtimeConnectionProfile):
+    """Mode 3 voice configuration; conversation audio bypasses OneBot."""
+
     system_prompt: str = DEFAULT_REALTIME_SYSTEM_PROMPT
     handoff_after_xiaoai_wake: bool = True
     auto_reconnect: bool = True
+    standby_connection: RealtimeConnectionProfile | None = None
+
+    def connection_profile(self) -> RealtimeConnectionProfile:
+        return RealtimeConnectionProfile(self.provider, self.endpoint_url, self.api_key_env, self.model, self.voice)
 
     def resolve_api_key(self, secrets_file: Path | None = None) -> str | None:
         return resolve_provider_api_key(
@@ -616,6 +653,9 @@ def validate_config(cfg: AppConfig) -> None:
 
     if cfg.realtime.provider not in SUPPORTED_REALTIME_PROVIDERS:
         raise ConfigError(f"Unknown realtime.provider: {cfg.realtime.provider!r}")
+    for profile in (cfg.realtime, cfg.realtime.standby_connection):
+        if profile is not None and profile.provider == "gemini_live":
+            resolve_gemini_live_endpoint(profile.endpoint_url)
 
     if cfg.onebot.mode not in SUPPORTED_ONEBOT_MODES:
         raise ConfigError(f"Unknown onebot.mode: {cfg.onebot.mode!r}")
@@ -773,6 +813,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
     )
 
     rt_raw = _as_dict(raw, "realtime")
+    standby_raw = _as_dict(rt_raw, "standby")
     raw_rt_prompt = rt_raw.get("system_prompt", RealtimeVoiceConfig.system_prompt)
     if not isinstance(raw_rt_prompt, str):
         raise ConfigError("realtime.system_prompt must be a string.")
@@ -787,6 +828,7 @@ def parse_config_dict(raw: dict[str, Any]) -> AppConfig:
             rt_raw.get("handoff_after_xiaoai_wake", RealtimeVoiceConfig.handoff_after_xiaoai_wake)
         ),
         auto_reconnect=bool(rt_raw.get("auto_reconnect", RealtimeVoiceConfig.auto_reconnect)),
+        standby_connection=RealtimeConnectionProfile.from_mapping(standby_raw) if standby_raw else None,
     )
 
     pipe_raw = _as_dict(raw, "pipeline")
@@ -1275,6 +1317,10 @@ def dump_config_toml(cfg: AppConfig) -> str:
         f"route_prefixes = {_toml_val(list(cfg.daily_management_bridge.route_prefixes))}",
         "",
     ]
+    if cfg.realtime.standby_connection is not None:
+        lines.append("[realtime.standby]")
+        lines.extend(f"{name} = {_toml_val(value)}" for name, value in asdict(cfg.realtime.standby_connection).items())
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -1300,6 +1346,7 @@ def config_to_basic_settings_dict(
     axes = derive_axes_from_legacy(cfg.conversation.mode, cfg.pipeline.wake_source)
     axes["proactive"] = cfg.proactive.mode
     live = is_combo_live(axes["wake"], axes["dialogue"], axes["backend"], axes["proactive"])
+    standby = cfg.realtime.standby_connection
     return {
         "axes": {
             "wake": axes["wake"],
@@ -1319,7 +1366,7 @@ def config_to_basic_settings_dict(
         },
         "realtime": {
             "provider": cfg.realtime.provider,
-            "endpoint_url": cfg.realtime.endpoint_url,
+            "endpoint_url": cfg.realtime.public_endpoint(),
             "api_key_env": cfg.realtime.api_key_env,
             "has_api_key": bool(cfg.realtime.resolve_api_key(secrets_file=secrets_file)),
             "model": cfg.realtime.model,
@@ -1327,6 +1374,11 @@ def config_to_basic_settings_dict(
             "system_prompt": cfg.realtime.system_prompt,
             "handoff_after_xiaoai_wake": cfg.realtime.handoff_after_xiaoai_wake,
             "auto_reconnect": cfg.realtime.auto_reconnect,
+            "standby": {
+                "provider": standby.provider,
+                "endpoint_url": standby.public_endpoint(),
+                "model": standby.model,
+            } if standby is not None else None,
         },
         "realtime_local_agent": {
             "enabled": cfg.realtime_local_agent.enabled,
