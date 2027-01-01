@@ -1073,7 +1073,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     """Build a self-hosted resizable PhoneBox Custom HTML desktop-pet widget served from :8875.
 
     - Serves the selected character `.webm` pack (default: `{base}/static/dsh-pet-assets/webm/`).
-    - Strictly muted (`<video muted playsinline autoplay>`) so speaker TTS remains single-source.
+    - Videos stay muted; idle taps can play a short Web Audio cue separate from speaker TTS.
     - Polls `{base}/api/orb` (and accepts PhoneBox push updates) to map idle/listening/thinking/
       synthesizing/speaking/error states to clips.
     - Local interaction: single-tap / double-tap / boredom autoplay + active `pet_anim` push.
@@ -1104,6 +1104,10 @@ def build_custom_html_dsh_pet_widget_snippet(
     click_clips_js = json.dumps(list(self_hosted_click_clips(char)), ensure_ascii=False)
     double_clips_js = json.dumps(list(self_hosted_double_click_clips(char)), ensure_ascii=False)
     boredom_clips_js = json.dumps(list(self_hosted_boredom_clips(char)), ensure_ascii=False)
+    lines_js = json.dumps(load_animation_catalog(char).get("lines") or {}).replace("<", "\\u003c")
+    # PhoneBox stores the HTML in its page config, so keep feedback and lines inline.
+    feedback_css = (_STATIC_DIR / "pet-feedback.css").read_text(encoding="utf-8")
+    feedback_js = (_STATIC_DIR / "pet-feedback.js").read_text(encoding="utf-8")
     bg_init_js = json.dumps(_normalize_desktop_background(background_config), ensure_ascii=False)
     from lx04_onebot.web.expressions import EXPRESSION_GROUPS
 
@@ -1157,6 +1161,7 @@ def build_custom_html_dsh_pet_widget_snippet(
     100% {{ transform: scale(1, 1); }}
   }}
   @keyframes petBreathe {{ 0%, 100% {{ transform: scale(1); }} 50% {{ transform: scale(1.03); }} }}
+{feedback_css}
 </style>
 <div class="pet-wrap st-idle" id="petWrap" data-orb-state="idle" data-pet-mode="self-hosted" data-pet-fallback="false">
   <div class="pet-stage" id="petStage" role="button" tabindex="0" aria-label="老爱桌宠（点按互动）">
@@ -1173,10 +1178,12 @@ def build_custom_html_dsh_pet_widget_snippet(
         <div class="pet-fb-hint" id="petFallbackHint">WebView 视频降级占位</div>
       </div>
     </div>
+    <div class="pet-bubble" id="petBubble" role="status" hidden></div>
   </div>
   <div class="pet-badge" id="petBadge"><span class="pet-dot"></span><span id="petStatusText">待机中</span></div>
 </div>
 <script>
+{feedback_js}
 (function () {{
   "use strict";
   var BASE = {base_js};
@@ -1720,12 +1727,15 @@ def build_custom_html_dsh_pet_widget_snippet(
     markInteracted();
     triggerSquash();
     playOneShotFromPool(CLICK_CLIPS, "click");
+    feedback.tap(false, "click");
   }}
 
   function handleDoublePoke() {{
     markInteracted();
     triggerSquash();
-    if (!playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) playOneShotFromPool(CLICK_CLIPS, "click");
+    var hasDoubleClip = playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double");
+    if (!hasDoubleClip) playOneShotFromPool(CLICK_CLIPS, "click");
+    feedback.tap(true, hasDoubleClip ? "double_click" : "click");
   }}
 
   function scheduleBoredom() {{
@@ -1740,11 +1750,18 @@ def build_custom_html_dsh_pet_widget_snippet(
         scheduleBoredom();
         return;
       }}
-      if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) markInteracted();
+      if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) {{
+        feedback.showLine("boredom");
+        markInteracted();
+      }}
       scheduleBoredom();
     }}, BOREDOM_MS);
   }}
 
+  var feedback = window.Lx04PetFeedback.create(stage, document.getElementById("petBubble"), function () {{
+    return curOrbState === "idle" && !isProcessing();
+  }});
+  feedback.setLines({lines_js});
   if (stage) {{
     var _lastTapAt = 0, _tapTimer = null;
     stage.addEventListener("click", function () {{

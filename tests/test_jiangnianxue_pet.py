@@ -90,5 +90,5 @@ def test_pet_page_character_switch_and_bubble() -> None:
     assert "/static/jiangnianxue-pet-assets/webm" in html
     assert "character=" in html and "/api/dsh-pet/catalog" in html
     assert 'id="petBubble"' in html
-    assert "showPetLine" in html
-    assert "PET_LINES" in html
+    assert 'src="/static/pet-feedback.js"' in html
+    assert 'href="/static/pet-feedback.css"' in html

@@ -122,28 +122,6 @@
       animation: petSquash 0.36s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    /* Speech bubble for pet lines (characters whose catalog defines "lines"). */
-    .pet-bubble {
-      position: absolute;
-      left: 50%;
-      top: 6%;
-      transform: translateX(-50%);
-      max-width: 72%;
-      padding: 6px 12px;
-      border-radius: 14px;
-      background: rgba(255, 251, 235, 0.94);
-      color: #3f3a33;
-      font-size: 14px;
-      line-height: 1.45;
-      text-align: center;
-      z-index: 5;
-      pointer-events: none;
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-      opacity: 0;
-      transition: opacity 0.25s ease;
-    }
-    .pet-bubble.is-visible { opacity: 1; }
-
     /* Dual-video A/B buffers: standby decodes behind active, then crossfades on top with zero black flash. */
     .pet-video {
       position: absolute;
@@ -554,6 +532,7 @@
     @keyframes capDotPulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
     @keyframes ctbar { 0% { left: -36%; } 100% { left: 100%; } }
   </style>
+  <link rel="stylesheet" href="/static/pet-feedback.css">
 </head>
 <body>
   <div class="pet-page st-idle" id="petPage" data-orb-state="idle" data-desktop-plugin="dsh-pet" data-pet-mode="self-hosted" data-pet-fallback="false">
@@ -584,7 +563,6 @@
           <div class="pet-shield" id="petShield" aria-hidden="true"></div>
           <video class="pet-video" id="petVideo" data-slot="a" muted playsinline webkit-playsinline autoplay loop preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
           <video class="pet-video" id="petVideoB" data-slot="b" muted playsinline webkit-playsinline preload="auto" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen noremoteplayback" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
-          <div class="pet-bubble" id="petBubble" hidden aria-hidden="true"></div>
           <div class="pet-fallback" id="petFallback" aria-hidden="true">
             <div class="pet-fb-orb">
               <div class="pet-fb-eye l"></div>
@@ -594,6 +572,7 @@
             <div class="pet-fb-hint">WebView 视频降级占位</div>
           </div>
         </div>
+        <div class="pet-bubble" id="petBubble" role="status" hidden></div>
       </div>
       <div class="pet-badge" id="petBadge">
         <span class="pet-dot"></span>
@@ -620,6 +599,7 @@
   </div>
 
   <script src="/static/desktop-session-shell.js"></script>
+  <script src="/static/pet-feedback.js"></script>
   <script>
   (function () {
     "use strict";
@@ -762,35 +742,6 @@
       EXPRESSION_CLIPS.bored = "无聊-伸懒腰哈欠.webm";
       EXPRESSION_CLIPS.humming = "无聊-闭眼哼歌.webm";
     }
-    /* Pet speech lines: filled from the character catalog's "lines" pools.
-       Characters without lines (default dsh-pet role) simply never bubble. */
-    var PET_LINES = {};
-    var bubbleEl = null;
-    var bubbleTimer = null;
-    var lastLineIdx = {};
-    function showPetLine(kind) {
-      var pool = PET_LINES[kind];
-      if (!pool || !pool.length || !bubbleEl) return;
-      var idx = Math.floor(Math.random() * pool.length);
-      if (pool.length > 1 && idx === lastLineIdx[kind]) idx = (idx + 1) % pool.length;
-      lastLineIdx[kind] = idx;
-      bubbleEl.textContent = pool[idx];
-      bubbleEl.hidden = false;
-      bubbleEl.setAttribute("aria-hidden", "false");
-      bubbleEl.classList.add("is-visible");
-      if (bubbleTimer) clearTimeout(bubbleTimer);
-      bubbleTimer = setTimeout(function () {
-        bubbleEl.classList.remove("is-visible");
-        bubbleEl.setAttribute("aria-hidden", "true");
-        bubbleTimer = setTimeout(function () { bubbleEl.hidden = true; }, 300);
-      }, 3600);
-    }
-    function showGreetingLine() {
-      var h = new Date().getHours();
-      var kind = h < 11 ? "greeting_morning" : (h >= 18 ? "greeting_evening" : "greeting_day");
-      showPetLine(kind);
-    }
-
     var curExpression = "";
     var curExpressionExplicit = "";
     var lastGroupClip = "";
@@ -816,7 +767,6 @@
     var ctscrollEl = document.getElementById("ctscroll");
     var caboxEl = document.getElementById("cabox");
     var caEl = document.getElementById("ca");
-    bubbleEl = document.getElementById("petBubble");
     var homeBtnEl = document.getElementById("chome");
     var stopBtnEl = document.getElementById("cstop");
 
@@ -1407,13 +1357,7 @@
       if (!cat || typeof cat !== "object") return;
       var trig = cat.triggers || {};
       var preview = cat.preview || null;
-      var linesSrc = (cat && cat.lines) || (preview && preview.lines) || null;
-      if (linesSrc && typeof linesSrc === "object") {
-        Object.keys(linesSrc).forEach(function (k) {
-          if (Array.isArray(linesSrc[k]) && linesSrc[k].length) PET_LINES[k] = linesSrc[k].slice();
-        });
-        if (!applyCatalog._greeted) { applyCatalog._greeted = true; setTimeout(showGreetingLine, 1200); }
-      }
+      if (feedback) feedback.setLines(cat.lines || (preview && preview.lines));
       function mapPool(arr, fallback) {
         var out = [];
         var seen = {};
@@ -1500,18 +1444,17 @@
       pokeCount += 1;
       markInteracted();
       triggerSquash();
-      if (playOneShotFromPool(CLICK_CLIPS, "click")) showPetLine("click");
+      playOneShotFromPool(CLICK_CLIPS, "click");
+      if (feedback) feedback.tap(false, "click");
     }
 
     function handleDoublePoke() {
       pokeCount += 1;
       markInteracted();
       triggerSquash();
-      if (playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double")) {
-        showPetLine("double_click");
-      } else if (playOneShotFromPool(CLICK_CLIPS, "click")) {
-        showPetLine("click");
-      }
+      var hasDoubleClip = playOneShotFromPool(DOUBLE_CLICK_CLIPS, "double");
+      if (!hasDoubleClip) playOneShotFromPool(CLICK_CLIPS, "click");
+      if (feedback) feedback.tap(true, hasDoubleClip ? "double_click" : "click");
     }
 
     function scheduleBoredom() {
@@ -1547,12 +1490,17 @@
         return;
       }
       if (playOneShotFromPool(BOREDOM_CLIPS, "boredom")) {
-        showPetLine("boredom");
+        if (feedback) feedback.showLine("boredom");
         markInteracted();
       }
       scheduleBoredom();
     }
 
+    var feedback = window.Lx04PetFeedback && window.Lx04PetFeedback.create(
+      stageEl, document.getElementById("petBubble"), function () {
+        return curOrbState === "idle" && !isProcessingNow();
+      }
+    );
     if (stageEl) {
       if (Shell && typeof Shell.bindStageInteractions === "function") {
         Shell.bindStageInteractions(stageEl, {

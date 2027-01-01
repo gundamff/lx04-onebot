@@ -18,6 +18,7 @@ from lx04_onebot.phonebox import (
     DEFAULT_DSH_PET_PAGE_ID,
     DEFAULT_ORB_PAGE_ID,
     build_custom_html_orb_snippet,
+    build_dsh_pet_page_config,
     build_orb_page_config,
     build_orb_push_payload,
 )
@@ -522,8 +523,8 @@ def test_backend_type_and_desktop_background_persistence_and_validation(tmp_path
         runtime.close()
 
 
-def test_desktop_session_shell_unified_click_stop_state_mapping_and_bg_in_node() -> None:
-    """Verify Requirements 4, 5, 6, 7 across desktop-session-shell.js + phonebox-orb.html + phonebox-dsh-pet.html."""
+def test_desktop_session_shell_unified_click_stop_state_mapping_and_bg_in_node(tmp_path: Path) -> None:
+    """Run the standalone desktop pages and the real PhoneBox installation HTML."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
@@ -544,13 +545,24 @@ def test_desktop_session_shell_unified_click_stop_state_mapping_and_bg_in_node()
     pet_script = re.search(r"<script>(.*)</script>", pet_html, re.S)
     assert orb_script is not None and pet_script is not None
 
+    widget_paths = []
+    for character in ("jiangnianxue", "default"):
+        page = build_dsh_pet_page_config("http://127.0.0.1:8875", character=character)
+        path = tmp_path / f"{character}.html"
+        path.write_text(page["widgets"][0]["options"]["html"], encoding="utf-8")
+        widget_paths.append(str(path))
+
     node_test = r"""
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const vm = require('vm');
 const args = process.argv.slice(process.argv[1] === '-' ? 2 : 1);
 const shellCode = fs.readFileSync(args[0], 'utf8');
 const orbCode = fs.readFileSync(args[1], 'utf8');
 const petCode = fs.readFileSync(args[2], 'utf8');
+const widgetCode = fs.readFileSync(args[3], 'utf8');
+const defaultWidgetCode = fs.readFileSync(args[4], 'utf8');
+const catalog = JSON.parse(fs.readFileSync(args[5], 'utf8'));
 
 function extractInlineScript(html) {
   const m = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -558,10 +570,13 @@ function extractInlineScript(html) {
   return m[1];
 }
 
-function makeSandbox() {
+function makeSandbox({html = '', search = '', audio = 'unavailable'} = {}) {
   const els = {};
   const fetches = [];
   const gotoCalls = [];
+  const notes = [];
+  let audioUnlocks = 0;
+  let inGesture = false;
   let now = 10000;
   function makeClassList(el) {
     const set = new Set();
@@ -594,7 +609,11 @@ function makeSandbox() {
       getAttribute(k) { return this.attrs[k]; },
       addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
       removeEventListener(ev, fn) { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); },
-      dispatch(ev, arg) { (listeners[ev] || []).forEach((fn) => fn(arg || {})); },
+      dispatch(ev, arg) {
+        inGesture = ev === 'click' || ev === 'keydown';
+        try { (listeners[ev] || []).forEach((fn) => fn(arg || {})); }
+        finally { inGesture = false; }
+      },
       querySelectorAll() { return this.children; }
     };
     el.classList = makeClassList(el);
@@ -604,11 +623,15 @@ function makeSandbox() {
     'pbStage','pbStatusText','pbOrbShell','pbStopBtn','pbWave','pbWaveMirror',
     'pbMouth','pbUserLine','pbThinkLabel','pbThinkElapsed','pbThinkBar','pbThinkScroll',
     'pbThinkText','pbAiScroll','pbAiLine','pbHomeBtn','pbOrb','pbAoraEl',
-    'petPage','petStage','petActor','petVideo','petVideoB','petStatusText',
+    'petPage','petWrap','petStage','petActor','petVideo','petVideoB','petStatusText',
     'cstate','celapsed','cwave','cq','ctlabel','ctelapsed','ctbar','ctscroll',
     'cabox','ca','chome','cstop'
   ];
   ids.forEach((id) => { els[id] = makeEl(id); });
+  if (html.includes('id="petBubble"')) {
+    els.petBubble = makeEl('petBubble');
+    els.petBubble.hidden = true;
+  }
   for (let i = 0; i < 5; i++) {
     els.pbWave.children.push(makeEl('pl' + i));
     els.pbWaveMirror.children.push(makeEl('pr' + i));
@@ -618,7 +641,7 @@ function makeSandbox() {
   let timerSeq = 0;
   const sandbox = {
     console,
-    Date: { now: () => now },
+    Date: class extends Date { static now() { return now; } },
     Math, Number, String, Boolean, Array, Object, RegExp, JSON, Promise, encodeURIComponent, decodeURIComponent,
     setTimeout: (fn, ms) => {
       timerSeq += 1;
@@ -630,12 +653,16 @@ function makeSandbox() {
         if (timers[i].id === id) timers[i].cleared = true;
       }
     },
+    clearInterval: () => {},
     setInterval: () => 1,
     requestAnimationFrame: () => 1,
     fetch: (url, opts) => {
       fetches.push({ url, opts });
       if (String(url).includes('/api/orb/stop')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, orb: { orb_state: 'idle', state_seq: 99, tts_active: false, keep_orb: false } }) });
+      }
+      if (search.includes('jiangnianxue') && String(url).includes('/api/dsh-pet/catalog')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, catalog }) });
       }
       return Promise.resolve({ ok: false, json: () => Promise.resolve(null) });
     },
@@ -646,7 +673,7 @@ function makeSandbox() {
     },
     window: {
       innerHeight: 480,
-      location: { search: '' },
+      location: { search },
       addEventListener: () => {},
       phonebox: { goto: (p) => gotoCalls.push(p), on: () => {} },
       customElements: { define: () => {}, get: () => undefined, whenDefined: () => Promise.resolve() }
@@ -659,9 +686,29 @@ function makeSandbox() {
   };
   sandbox.globalThis = sandbox;
   sandbox.window.window = sandbox.window;
+  if (audio !== 'unavailable') {
+    sandbox.window.AudioContext = class {
+      state = 'suspended';
+      currentTime = 0;
+      destination = {};
+      resume() {
+        assert.ok(inGesture, 'audio must be unlocked inside the input handler');
+        audioUnlocks++;
+        if (audio === 'blocked') return Promise.reject(new Error('Audio blocked by WebView'));
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      createOscillator() {
+        return { frequency: { value: 0 }, connect() {}, start: (at) => notes.push(at), stop() {} };
+      }
+      createGain() {
+        return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
+      }
+    };
+  }
   vm.createContext(sandbox);
   vm.runInContext(shellCode, sandbox);
-  return { sandbox, els, fetches, gotoCalls };
+  return { sandbox, els, fetches, gotoCalls, notes, get audioUnlocks() { return audioUnlocks; } };
 }
 
 // 1) Test aora-bot page with shared shell
@@ -745,7 +792,92 @@ if (!petCtx.els.cstop.classList.contains('is-visible')) throw new Error('dsh-pet
 petCtx.els.cstop.dispatch('click');
 if (!petCtx.fetches.some((f) => f.url.includes('/api/orb/stop'))) throw new Error('dsh-pet stop btn must POST /api/orb/stop');
 
-console.log('UNIFIED_DESKTOP_SHELL_OK');
+async function checkFeedback() {
+  for (const [html, search] of [[widgetCode, ''], [petCode, '?character=jiangnianxue']]) {
+    const ctx = makeSandbox({html, search, audio: 'available'});
+    const { els, sandbox, notes, fetches } = ctx;
+    for (const script of html.matchAll(/<script src="\/static\/([^"]+)"><\/script>/g)) {
+      if (script[1] !== 'desktop-session-shell.js') {
+        vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(args[2]), script[1]), 'utf8'), sandbox);
+      }
+    }
+    vm.runInContext(extractInlineScript(html), sandbox);
+    await new Promise(setImmediate); // Fetch and apply the standalone catalog.
+    const { petBubble: bubble, petStage: stage } = els;
+    assert.ok(bubble, 'PhoneBox installation HTML and standalone page both need a dialog bubble');
+    assert.ok(bubble.hidden);
+    sandbox.advanceNow(1200);
+    const greetings = Object.keys(catalog.lines).filter((k) => k.startsWith('greeting_')).flatMap((k) => catalog.lines[k]);
+    assert.ok(!bubble.hidden && greetings.includes(bubble.textContent));
+    assert.equal(ctx.audioUnlocks, 0, 'greeting should not touch audio');
+
+    stage.dispatch('click');
+    assert.equal(ctx.audioUnlocks, 1, 'unlock during the first click, before debounce');
+    assert.equal(notes.length, 0);
+    sandbox.advanceNow(320);
+    assert.equal(notes.length, 1);
+    assert.ok(!bubble.hidden && catalog.lines.click.includes(bubble.textContent));
+    assert.ok(els.petActor.classList.contains('is-squashing'));
+    assert.ok([els.petVideo.src, els.petVideoB.src].some((src) => src && decodeURIComponent(src).includes('点击回应-')));
+    const firstLine = bubble.textContent;
+
+    sandbox.advanceNow(150);
+    stage.dispatch('click');
+    sandbox.advanceNow(320);
+    assert.notEqual(bubble.textContent, firstLine, 'consecutive clicks should not repeat a line');
+    assert.equal(notes.length, 2);
+
+    stage.dispatch('click');
+    sandbox.advanceNow(100);
+    stage.dispatch('click');
+    assert.ok(catalog.lines.double_click.includes(bubble.textContent));
+    assert.ok([els.petVideo.src, els.petVideoB.src].some((src) => src && decodeURIComponent(src).includes('双击-抱书转圈')));
+    sandbox.advanceNow(5000);
+    assert.equal(notes.length, 4, 'double-click is one two-note effect, without a late single-click sound');
+    assert.ok(bubble.hidden, 'bubble should clear after the display window');
+
+    sandbox.advanceNow(13000); // Finish the one-shot, even when the fake video never emits ended.
+    sandbox.advanceNow(46000);
+    assert.ok(!bubble.hidden && catalog.lines.boredom.includes(bubble.textContent), 'idle timer shows a line');
+    assert.equal(notes.length, 4, 'boredom must stay silent');
+
+    const apply = search ? sandbox.window.Lx04StandalonePet.applySnap : sandbox.window.Lx04DshPetWidget.applyOrbSnap;
+    apply({orb_state: 'speaking', tts_active: true, state_seq: 1});
+    stage.dispatch('click');
+    sandbox.advanceNow(320);
+    assert.equal(notes.length, 4, 'single tap does not mix with TTS');
+    stage.dispatch('click');
+    apply({orb_state: 'idle', tts_active: false, state_seq: 2});
+    sandbox.advanceNow(320);
+    assert.equal(notes.length, 4, 'a tap made during TTS must not sound after TTS ends');
+    apply({orb_state: 'speaking', tts_active: true, state_seq: 3});
+    stage.dispatch('click');
+    sandbox.advanceNow(100);
+    stage.dispatch('click');
+    assert.equal(notes.length, 4);
+    assert.equal(fetches.filter((f) => f.url.includes('/api/orb/stop')).length, 1, 'busy double tap remains Stop');
+    assert.ok(els.petVideo.muted && els.petVideoB.muted && !els.petVideo.volume && !els.petVideoB.volume);
+  }
+
+  for (const audio of ['unavailable', 'blocked']) {
+    const ctx = makeSandbox({html: widgetCode, audio});
+    vm.runInContext(extractInlineScript(widgetCode), ctx.sandbox);
+    ctx.els.petStage.dispatch('keydown', {key: 'Enter', preventDefault() {}});
+    await new Promise(setImmediate);
+    assert.ok(!ctx.els.petBubble.hidden && catalog.lines.click.includes(ctx.els.petBubble.textContent));
+    assert.equal(ctx.notes.length, 0);
+    ctx.sandbox.advanceNow(1200);
+    assert.ok(catalog.lines.click.includes(ctx.els.petBubble.textContent), 'late greeting must not replace a click');
+  }
+
+  const defaultCtx = makeSandbox({html: defaultWidgetCode, audio: 'available'});
+  vm.runInContext(extractInlineScript(defaultWidgetCode), defaultCtx.sandbox);
+  defaultCtx.els.petStage.dispatch('keydown', {key: ' ', preventDefault() {}});
+  assert.ok(!defaultCtx.els.petBubble || defaultCtx.els.petBubble.hidden, 'default role has no lines');
+  assert.equal(defaultCtx.notes.length, 1);
+  console.log('UNIFIED_DESKTOP_SHELL_OK');
+}
+checkFeedback().catch((err) => { console.error(err); process.exitCode = 1; });
 """
     proc = subprocess.run(
         [
@@ -754,13 +886,15 @@ console.log('UNIFIED_DESKTOP_SHELL_OK');
             str(STATIC_DIR / "desktop-session-shell.js"),
             str(STATIC_DIR / "phonebox-orb.html"),
             str(STATIC_DIR / "phonebox-dsh-pet.html"),
+            *widget_paths,
+            str(STATIC_DIR / "jiangnianxue-pet-assets" / "animation-catalog.json"),
         ],
         input=node_test,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        check=True,
         timeout=15,
     )
+    assert proc.returncode == 0, proc.stderr
     assert "UNIFIED_DESKTOP_SHELL_OK" in proc.stdout
 
