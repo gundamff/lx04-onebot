@@ -49,15 +49,24 @@ def configured_proxy(secrets_file: Path | None = None) -> str | None:
     return resolve_secret("", PROXY_SECRET_KEY, secrets_file=secrets_file)
 
 
-def _is_local(url: str) -> bool:
-    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+def _bypasses_proxy(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
     try:
         address = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
-        return "." not in host or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa"))
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    return not address.is_global or address.is_multicast
+        if "." not in host or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa")):
+            return True
+    else:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if not address.is_global or address.is_multicast:
+            return True
+    # Let operators name split-DNS hosts without resolving external hostnames
+    # locally; the proxy must do that for public destinations.
+    host = f"[{host}]" if ":" in host else host
+    port = parts.port or (443 if parts.scheme in ("https", "wss") else 80)
+    return urllib.request.proxy_bypass_environment(f"{host}:{port}")
 
 
 async def connect_outbound_websocket(
@@ -67,28 +76,28 @@ async def connect_outbound_websocket(
     if not proxy:
         # Preserve the library's existing environment/system proxy handling.
         return await connect(url, **kwargs)
-    local = _is_local(url)
+    direct = _bypasses_proxy(url)
     if "proxy" not in inspect.signature(connect).parameters:
-        if local:
+        if direct:
             # websockets < 15 does not implement automatic proxies.
             return await connect(url, **kwargs)
-        raise ConfigError("LX04 HTTP 代理用于实时语音时需要 websockets >= 15，请升级主机依赖。")
+        raise ConfigError('LX04 实时语音代理需 websockets >= 15：请安装主机的 ".[ws-proxy]" 依赖。')
     try:
-        connection = connect(url, proxy=None if local else proxy, **kwargs)
+        connection = connect(url, proxy=None if direct else proxy, **kwargs)
         follow_redirect = getattr(connection, "process_redirect", None)
         if follow_redirect is not None:
             # websockets reuses an explicit proxy setting on redirects. Don't cross
-            # the LAN boundary on a connection whose route was chosen for another host.
-            def same_network_redirect(exc: Exception) -> Exception | str:
+            # between direct and proxied destinations using the original route.
+            def same_route_redirect(exc: Exception) -> Exception | str:
                 target = follow_redirect(exc)
-                if isinstance(target, str) and _is_local(target) != local:
-                    return ConfigError("已阻止跨越局域网边界的 WebSocket 重定向。")
+                if isinstance(target, str) and _bypasses_proxy(target) != direct:
+                    return ConfigError("已阻止直连与代理之间的 WebSocket 重定向。")
                 return target
 
-            connection.process_redirect = same_network_redirect
+            connection.process_redirect = same_route_redirect
         return await connection
     except Exception as exc:
-        if local:
+        if direct:
             raise
         # A proxy/library error can include the original authenticated URL.
         response = getattr(exc, "response", None)
@@ -104,7 +113,7 @@ class _ExplicitHTTPProxy(urllib.request.ProxyHandler):
     def proxy_open(self, req: urllib.request.Request, proxy: str, type: str) -> None:
         # Applied to every new request, including redirects. Proxy-Authorization must
         # not be copied to the redirected request (especially to a LAN destination).
-        if _is_local(req.full_url):
+        if _bypasses_proxy(req.full_url):
             return
         parts = urlsplit(proxy)
         if parts.username is not None and parts.password is not None:

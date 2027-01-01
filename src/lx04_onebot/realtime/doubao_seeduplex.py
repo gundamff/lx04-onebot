@@ -42,7 +42,7 @@ def _import_websockets() -> Any:
     except ImportError as exc:
         raise RuntimeError(
             "Doubao Seeduplex Mode 3 adapter requires the optional 'websockets' dependency. "
-            "Install it with: pip install 'lx04-onebot[ws]' (or pip install 'websockets>=15')."
+            "Install it with: pip install 'lx04-onebot[ws]' (or pip install 'websockets>=12')."
         ) from exc
     return websockets
 

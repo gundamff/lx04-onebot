@@ -1112,6 +1112,10 @@
               </label>
             </details>
           </section>
+          <label id="settingsPinField" class="field hidden" hidden>
+            <span>保存本机设置的 PIN</span>
+            <input id="settingsPin" type="password" autocomplete="off">
+          </label>
         </div>
 
         <div class="wizard-foot">
@@ -2478,6 +2482,8 @@
           aoraCatalog = payload.aora_catalog;
         }
         var s = payload.settings || {};
+        var maintenance = s.maintenance || {};
+        show($("settingsPinField"), maintenance.settings_pin_enabled && maintenance.has_settings_pin);
         var axes = s.axes || {};
         var fallback = deriveAxesFromLegacyMode(s.conversation && s.conversation.mode);
         $("axWake").value = axes.wake || (s.wake && s.wake.wake_source) || "native_xiaoai";
@@ -2783,6 +2789,9 @@
         },
         secrets: {}
       };
+      if (!$("settingsPinField").hidden && $("settingsPin").value.trim()) {
+        body.pin = $("settingsPin").value.trim();
+      }
       if ($("mimoKey").value.trim()) body.secrets.mimo_api_key = $("mimoKey").value.trim();
       if (body.realtime.provider === "gemini_live") {
         body.realtime.model = $("rtModel").value.trim();
@@ -2808,6 +2817,7 @@
       }
       var body = buildSettingsBody();
       return api("/api/settings", { method: "POST", body: body }).then(function (res) {
+        $("settingsPin").value = "";
         $("hostProxyUrl").value = "";
         $("hostProxyClear").checked = false;
         renderProxyStatus(res.proxy);
