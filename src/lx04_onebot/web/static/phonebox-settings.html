@@ -548,7 +548,7 @@
                 <span>2. 对话方式</span>
                 <select id="axDialogue">
                   <option value="turn">轮次对话（推荐）</option>
-                  <option value="realtime">实时全双工（即将推出）</option>
+                  <option value="realtime">实时全双工</option>
                 </select>
               </label>
               <label class="field">
@@ -556,7 +556,7 @@
                 <select id="axBackend">
                   <option value="onebot">OneBot（连接 AstrBot 等助手）</option>
                   <option value="stock">原版小爱（不接管问答）</option>
-                  <option value="realtime_adapter">实时语音服务（即将推出）</option>
+                  <option value="realtime_adapter">实时语音服务</option>
                 </select>
               </label>
               <label class="field">
@@ -649,25 +649,32 @@
             </div>
 
             <div id="dialogueRealtimePanel" class="hidden">
-              <p class="step-hint">实时全双工对话即将推出，当前暂不可用；可先预填服务商与本机密钥。</p>
+              <p class="step-hint">原生小爱唤醒后，麦克风和播放交给所选实时服务，不经过 OneBot 对话。</p>
               <div class="nested">
-                <h3>实时语音服务（暂不可用）</h3>
+                <h3>实时语音服务</h3>
                 <label class="field">
                   <span>服务商</span>
                   <select id="rtProvider">
                     <option value="local_loopback">本机调试回环</option>
-                    <option value="openai_realtime">OpenAI Realtime</option>
-                    <option value="gemini_live">Gemini Live</option>
+                    <option value="openai_realtime">OpenAI Realtime（预留）</option>
+                    <option value="gemini_live">Google Live（Gemini Live）</option>
                     <option value="doubao_seeduplex">豆包 Seeduplex</option>
-                    <option value="hermes">Hermes</option>
-                    <option value="custom">自定义</option>
+                    <option value="hermes">Hermes（预留）</option>
+                    <option value="custom">自定义（预留）</option>
                   </select>
                 </label>
                 <div id="rtEndpointPanel" class="hidden">
                   <label class="field">
                     <span>服务地址</span>
-                    <input id="rtEndpoint" type="text" placeholder="wss://…" />
+                    <input id="rtEndpoint" type="text" placeholder="留空使用服务商默认地址；不要在地址中填写密钥" />
                   </label>
+                </div>
+                <div id="rtGooglePanel" class="hidden">
+                  <label class="field">
+                    <span>Google Live 模型（可选）</span>
+                    <input id="rtModel" type="text" placeholder="留空使用默认 Live 模型" />
+                  </label>
+                  <p class="hint">需要主机可访问 Gemini API 并安装 WebSocket 依赖（lx04-onebot[ws]）。音频经主机中继，密钥不发给音箱；Google Live 暂不调用本地电脑 Agent。</p>
                 </div>
                 <div id="rtKeyPanel" class="hidden">
                   <label class="field">
@@ -676,7 +683,6 @@
                   </label>
                   <p id="rtKeyHint" class="hint"></p>
                 </div>
-                <p class="hint">云端实时对话功能即将推出；保存仅记录在本机配置中。</p>
               </div>
             </div>
 
@@ -789,8 +795,22 @@
               <p class="hint">不接管问答，继续保留原版小爱与米家控制（需配合原生小爱同学唤醒）。</p>
             </div>
             <div id="backendRtPanel" class="nested hidden">
-              <h3>问答后端：实时语音服务（暂不可用）</h3>
-              <p class="hint">使用上一步选择的实时语音服务商与本机密钥，功能即将推出。</p>
+              <h3>问答后端：实时语音服务</h3>
+              <p class="hint">使用上一步选择的实时语音服务商与本机密钥。</p>
+            </div>
+
+            <div class="nested">
+              <h3>主机外网代理</h3>
+              <label class="field">
+                <span>HTTP 代理地址</span>
+                <input id="hostProxyUrl" type="password" autocomplete="off" placeholder="http://主机:端口" aria-describedby="hostProxyStatus">
+              </label>
+              <p class="hint" id="hostProxyStatus" aria-live="polite">正在读取代理状态…</p>
+              <label>
+                <input id="hostProxyClear" type="checkbox" disabled>
+                保存时清空代理
+              </label>
+              <p class="hint">留空保持原设置。启用后仅主机外网服务走代理，音箱、PhoneBox 和局域网连接不受影响。</p>
             </div>
 
             <div id="comboReviewGrid" class="summary-grid">
@@ -1092,6 +1112,10 @@
               </label>
             </details>
           </section>
+          <label id="settingsPinField" class="field hidden" hidden>
+            <span>保存本机设置的 PIN</span>
+            <input id="settingsPin" type="password" autocomplete="off">
+          </label>
         </div>
 
         <div class="wizard-foot">
@@ -1315,7 +1339,7 @@
         steps.push({ key: "wake", label: "自定义唤醒", title: "自定义唤醒词（即将推出）", sub: "唤醒词与聆听超时" });
       }
       if (dialogue === "realtime") {
-        steps.push({ key: "dialogue", label: "实时对话", title: "实时语音服务（即将推出）", sub: "选择服务商并预填本机密钥" });
+        steps.push({ key: "dialogue", label: "实时对话", title: "实时语音服务", sub: "选择服务商并配置本机密钥" });
       } else {
         steps.push({ key: "dialogue", label: "语音与播报", title: "语音与播报声音", sub: "按所选语音引擎设置音色与本机密钥" });
       }
@@ -2297,11 +2321,20 @@
       show($("ttsEdgePanel"), p === "edge_tts");
     }
 
+    var savedRealtime = {};
+    var currentRealtimeProvider = "";
+
     function refreshRealtimePanels() {
       var p = $("rtProvider").value;
       var needsCloud = p !== "local_loopback";
-      show($("rtEndpointPanel"), needsCloud);
+      show($("rtEndpointPanel"), needsCloud && p !== "gemini_live");
       show($("rtKeyPanel"), needsCloud);
+      show($("rtGooglePanel"), p === "gemini_live");
+      show($("dialogueLocalAgentPanel"), $("axDialogue").value !== "realtime" || p !== "gemini_live");
+      var hasKey = p === savedRealtime.provider && savedRealtime.has_api_key;
+      $("rtKeyHint").textContent = hasKey ? "本机已配置密钥（留空不改动）。" :
+        p === "gemini_live" ? "填写 Gemini API Key 保存到本机，或在主机设置 GEMINI_API_KEY。" :
+        "未检测到已保存的实时服务密钥。";
     }
 
     function inferBackendTypeFromMode(modeVal) {
@@ -2376,8 +2409,8 @@
       } else {
         var pending = [];
         if (wake !== "native_xiaoai") pending.push("自定义唤醒词");
-        if (dialogue !== "turn") pending.push("实时全双工");
-        if (backend === "realtime_adapter") pending.push("实时语音服务");
+        var supportedRt = ["local_loopback", "gemini_live", "doubao_seeduplex"].indexOf($("rtProvider").value) !== -1;
+        if (dialogue === "realtime" && !supportedRt) pending.push("所选实时语音服务");
         if (proactive !== "turn") pending.push("实时主动会话");
         if (pending.length) {
           el.className = "pill warn";
@@ -2385,6 +2418,12 @@
           box.className = "delivery-box is-soon";
           title.textContent = "功能提示：";
           desc.textContent = "当前包含即将推出功能（" + pending.join("、") + "），暂不可用；可先保存预设。推荐组合为：原生小爱同学唤醒 + 轮次对话 + OneBot + 语音主动播报。";
+        } else if (dialogue === "realtime") {
+          el.className = "pill ok";
+          el.textContent = "实时全双工";
+          box.className = "delivery-box is-live";
+          title.textContent = "当前组合：";
+          desc.textContent = "原生小爱同学唤醒 + 所选实时语音服务 + 语音主动播报。";
         } else {
           el.className = "pill ok";
           el.textContent = "原版小爱模式";
@@ -2397,10 +2436,12 @@
 
     function refreshComboReview() {
       var wakeMap = { native_xiaoai: "原生小爱同学唤醒", custom_kws: "自定义唤醒词（即将推出）" };
-      var dlgMap = { turn: "轮次对话", realtime: "实时全双工（即将推出）" };
+      var dlgMap = { turn: "轮次对话", realtime: "实时全双工" };
       var bType = ($("backendTypeSelect") && $("backendTypeSelect").value) || "astrbot";
       var bPreset = BACKEND_PRESETS[bType] || BACKEND_PRESETS.astrbot;
-      var bkMap = { onebot: bPreset.label, stock: "原版小爱", realtime_adapter: "实时语音服务（即将推出）" };
+      var rtSelect = $("rtProvider");
+      var rtLabel = rtSelect.selectedIndex >= 0 ? rtSelect.options[rtSelect.selectedIndex].text : "实时语音服务";
+      var bkMap = { onebot: bPreset.label, stock: "原版小爱", realtime_adapter: rtLabel };
       var proMap = { turn: "语音主动播报", realtime: "实时主动会话（即将推出）" };
       $("revWake").textContent = wakeMap[$("axWake").value] || $("axWake").value;
       $("revDialogue").textContent = dlgMap[$("axDialogue").value] || $("axDialogue").value;
@@ -2408,19 +2449,41 @@
       $("revProactive").textContent = proMap[$("axProactive").value] || $("axProactive").value;
     }
 
-    ["axWake","axDialogue","axBackend","axProactive","ttsProvider","rtProvider","obMode"].forEach(function (id) {
+    ["axWake","axDialogue","axBackend","axProactive","ttsProvider","obMode"].forEach(function (id) {
       $(id).addEventListener("change", refreshWizard);
+    });
+    $("rtProvider").addEventListener("change", function () {
+      var provider = $("rtProvider").value;
+      if (provider === "gemini_live" || currentRealtimeProvider === "gemini_live") {
+        var saved = provider === savedRealtime.provider ? savedRealtime : savedRealtime.standby;
+        if (!saved || saved.provider !== provider) saved = {};
+        $("rtEndpoint").value = saved.endpoint_url || "";
+        $("rtModel").value = saved.model || "";
+        $("rtKey").value = "";
+      }
+      currentRealtimeProvider = provider;
+      refreshWizard();
     });
     if ($("backendTypeSelect")) {
       $("backendTypeSelect").addEventListener("change", applyBackendTypeDefaults);
     }
 
+    function renderProxyStatus(proxy) {
+      var enabled = Boolean(proxy && proxy.enabled);
+      $("hostProxyStatus").textContent = enabled ? "代理已启用（地址不回显）。" : "代理未启用（沿用原连接方式）。";
+      $("hostProxyClear").disabled = !enabled;
+      if (!enabled) $("hostProxyClear").checked = false;
+    }
+
     function loadAll() {
       api("/api/settings").then(function (payload) {
+        renderProxyStatus(payload.proxy);
         if (payload.aora_catalog) {
           aoraCatalog = payload.aora_catalog;
         }
         var s = payload.settings || {};
+        var maintenance = s.maintenance || {};
+        show($("settingsPinField"), maintenance.settings_pin_enabled && maintenance.has_settings_pin);
         var axes = s.axes || {};
         var fallback = deriveAxesFromLegacyMode(s.conversation && s.conversation.mode);
         $("axWake").value = axes.wake || (s.wake && s.wake.wake_source) || "native_xiaoai";
@@ -2456,9 +2519,11 @@
           $("mimoKeyHint").textContent = s.playback.has_mimo_api_key ? "本机已保存 MiMo 密钥。" : "尚未保存 MiMo 密钥。";
         }
         if (s.realtime) {
-          $("rtProvider").value = s.realtime.provider || "local_loopback";
+          savedRealtime = s.realtime;
+          currentRealtimeProvider = s.realtime.provider || "local_loopback";
+          $("rtProvider").value = currentRealtimeProvider;
           $("rtEndpoint").value = s.realtime.endpoint_url || "";
-          $("rtKeyHint").textContent = s.realtime.has_api_key ? "本机已保存实时服务密钥。" : "尚未保存实时服务密钥。";
+          $("rtModel").value = s.realtime.model || "";
         }
         if (s.realtime_local_agent) {
           var rla = s.realtime_local_agent;
@@ -2688,6 +2753,7 @@
           access_token: ($("obAccessToken") && $("obAccessToken").value.trim()) || ""
         },
         playback: playback,
+        proxy: { http_url: $("hostProxyUrl").value.trim(), clear: $("hostProxyClear").checked },
         display: {
           aora_character: $("pbAoraCharacter").value || "dot",
           aora_style: $("pbAoraStyle").value || "vector",
@@ -2701,7 +2767,6 @@
         },
         realtime: {
           provider: $("rtProvider").value,
-          endpoint_url: $("rtEndpoint").value.trim(),
           api_key: $("rtKey").value.trim()
         },
         realtime_local_agent: {
@@ -2724,8 +2789,15 @@
         },
         secrets: {}
       };
+      if (!$("settingsPinField").hidden && $("settingsPin").value.trim()) {
+        body.pin = $("settingsPin").value.trim();
+      }
       if ($("mimoKey").value.trim()) body.secrets.mimo_api_key = $("mimoKey").value.trim();
-      if ($("rtKey").value.trim()) body.secrets.realtime_api_key = $("rtKey").value.trim();
+      if (body.realtime.provider === "gemini_live") {
+        body.realtime.model = $("rtModel").value.trim();
+      } else {
+        body.realtime.endpoint_url = $("rtEndpoint").value.trim();
+      }
       return body;
     }
 
@@ -2745,6 +2817,10 @@
       }
       var body = buildSettingsBody();
       return api("/api/settings", { method: "POST", body: body }).then(function (res) {
+        $("settingsPin").value = "";
+        $("hostProxyUrl").value = "";
+        $("hostProxyClear").checked = false;
+        renderProxyStatus(res.proxy);
         $("mimoKey").value = "";
         $("rtKey").value = "";
         if ($("obAccessToken")) $("obAccessToken").value = "";

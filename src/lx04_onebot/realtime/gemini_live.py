@@ -9,9 +9,11 @@ import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote
 
-from lx04_onebot.config import ConfigError, RealtimeVoiceConfig
+from lx04_onebot.config import ConfigError, RealtimeVoiceConfig, resolve_gemini_live_endpoint
+from lx04_onebot.config import DEFAULT_GEMINI_LIVE_ENDPOINT as DEFAULT_GEMINI_LIVE_ENDPOINT
+from lx04_onebot.outbound_proxy import connect_outbound_websocket
 from lx04_onebot.realtime.base import (
     RealtimeAudioChunk,
     RealtimeEvent,
@@ -19,16 +21,7 @@ from lx04_onebot.realtime.base import (
     RealtimeVoiceBackend,
 )
 
-DEFAULT_GEMINI_LIVE_ENDPOINT = (
-    "wss://generativelanguage.googleapis.com/ws/"
-    "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-)
-FALLBACK_GEMINI_LIVE_V1ALPHA_ENDPOINT = (
-    "wss://generativelanguage.googleapis.com/ws/"
-    "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent"
-)
-DEFAULT_GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
-FALLBACK_GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-09-2025"
+DEFAULT_GEMINI_LIVE_MODEL = "models/gemini-live-1"
 DEFAULT_OUTPUT_SAMPLE_RATE_HZ = 24000
 
 _RATE_RE = re.compile(r"rate=(\d+)", re.IGNORECASE)
@@ -53,27 +46,6 @@ def _normalize_model_name(raw: str) -> str:
     if cleaned.startswith("models/"):
         return cleaned
     return f"models/{cleaned}"
-
-
-def _scrub_url_key(url: str) -> str:
-    """Remove any 'key' query parameter so API keys never appear in describe() or logs."""
-    parts = urlsplit(url)
-    if not parts.query:
-        return url
-    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "key"]
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
-
-
-def _is_placeholder_endpoint(url: str) -> bool:
-    cleaned = (url or "").strip()
-    if not cleaned:
-        return True
-    lower = cleaned.lower()
-    return (
-        lower == "loopback://local"
-        or "<realtime_backend_host>" in lower
-        or lower.startswith("loopback://")
-    )
 
 
 def _redact_secret(text: str, secret: str | None) -> str:
@@ -115,13 +87,11 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
     """Bidirectional Mode 3 realtime voice adapter targeting Gemini Developer API (BidiGenerateContent).
 
     Protocol notes:
-    - Connects to ``v1beta`` BidiGenerateContent WebSocket with ``?key=<api_key>`` (falls back to
-      configured alternate model / ``v1alpha`` endpoint if handshake fails on defaults).
+    - Connects to ``v1beta`` BidiGenerateContent WebSocket with ``?key=<api_key>``.
     - Sends ``{"setup": ...}`` as the first client frame and waits for ``setupComplete``.
     - Streams 16 kHz mono PCM16 frames via ``realtimeInput.audio`` (or ``mediaChunks`` when
       ``audio_wire_mode="mediaChunks"``).
-    - ``interrupt()`` sends ``{"clientContent": {"turnComplete": True}}`` as a safe barge-in /
-      turn-flush signal compatible with server automatic VAD.
+    - Server VAD detects barge-in; ``serverContent.interrupted`` stops local playback.
     """
 
     IMPLEMENTED: bool = True
@@ -134,22 +104,19 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         connect_fn: Callable[..., Any] | None = None,
         handshake_timeout: float = 15.0,
         audio_wire_mode: str = "audio",
-        enable_fallback: bool = True,
     ) -> None:
         self._config = config
         self._secrets_file = secrets_file
         self._connect_fn = connect_fn
         self._handshake_timeout = handshake_timeout
         self._audio_wire_mode = audio_wire_mode
-        self._enable_fallback = enable_fallback
 
-        self._custom_endpoint = not _is_placeholder_endpoint(config.endpoint_url)
-        self._endpoint_url = (
-            _scrub_url_key(config.endpoint_url.strip())
-            if self._custom_endpoint
-            else DEFAULT_GEMINI_LIVE_ENDPOINT
-        )
-        self._custom_model = bool((config.model or "").strip())
+        self._endpoint_error = ""
+        try:
+            self._endpoint_url = resolve_gemini_live_endpoint(config.endpoint_url)
+        except ConfigError as exc:
+            self._endpoint_url = ""
+            self._endpoint_error = str(exc)
         self._active_model = _normalize_model_name(config.model)
 
         self._ws: Any = None
@@ -158,6 +125,8 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         self._queue: asyncio.Queue[RealtimeEvent | None] = asyncio.Queue()
         self._recv_task: asyncio.Task[None] | None = None
         self._api_key_in_session: str | None = None
+        self._response_in_progress = False
+        self._discard_response = False
 
     @property
     def provider_name(self) -> str:
@@ -183,7 +152,7 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             connected=self._connected,
             has_api_key=has_key,
             handoff_after_xiaoai_wake=self._config.handoff_after_xiaoai_wake,
-            detail=(
+            detail=self._endpoint_error or (
                 f"Gemini Live BidiGenerateContent adapter ready (model={self._active_model}; "
                 f"key={'configured' if has_key else 'missing'})."
             ),
@@ -230,21 +199,6 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             "setup": setup_obj,
         }
 
-    def _build_ws_url_with_key(self, endpoint_url: str, api_key: str) -> str:
-        clean = _scrub_url_key(endpoint_url)
-        sep = "&" if "?" in clean else "?"
-        return f"{clean}{sep}key={quote(api_key, safe='')}"
-
-    def _candidate_attempts(self) -> list[tuple[str, str]]:
-        attempts: list[tuple[str, str]] = [(self._endpoint_url, self._active_model)]
-        if not self._enable_fallback:
-            return attempts
-        if not self._custom_model and self._active_model != FALLBACK_GEMINI_LIVE_MODEL:
-            attempts.append((self._endpoint_url, FALLBACK_GEMINI_LIVE_MODEL))
-        if not self._custom_endpoint and self._endpoint_url != FALLBACK_GEMINI_LIVE_V1ALPHA_ENDPOINT:
-            attempts.append((FALLBACK_GEMINI_LIVE_V1ALPHA_ENDPOINT, self._active_model))
-        return attempts
-
     async def _connect_ws(self, ws_url: str) -> Any:
         if self._connect_fn is not None:
             result = self._connect_fn(ws_url)
@@ -254,29 +208,25 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                 return await result.__aenter__()
             return result
         websockets = _import_websockets()
-        return await websockets.connect(
+        return await connect_outbound_websocket(
+            websockets.connect,
             ws_url,
+            secrets_file=self._secrets_file,
             open_timeout=self._handshake_timeout,
             close_timeout=5.0,
             max_size=None,
         )
 
-    async def _attempt_open(self, endpoint_url: str, model: str, api_key: str) -> Any:
-        ws_url = self._build_ws_url_with_key(endpoint_url, api_key)
-        ws = await self._connect_ws(ws_url)
+    async def _attempt_open(self, api_key: str) -> Any:
+        if self._endpoint_error:
+            raise ConfigError(self._endpoint_error)
+        ws = await self._connect_ws(f"{self._endpoint_url}?key={quote(api_key, safe='')}")
         try:
-            setup_payload = self.build_setup_payload(model=model)
+            setup_payload = self.build_setup_payload()
             await ws.send(json.dumps(setup_payload, ensure_ascii=False))
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + self._handshake_timeout
             buffered_events: list[RealtimeEvent] = []
             while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"Timed out waiting for Gemini Live setupComplete after {self._handshake_timeout:.1f}s."
-                    )
-                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                raw = await ws.recv()
                 msg = _decode_ws_json(raw)
                 if not msg:
                     continue
@@ -285,8 +235,6 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                     err_text = err.get("message", str(err)) if isinstance(err, dict) else str(err)
                     raise RuntimeError(f"Gemini Live setup error: {_redact_secret(err_text, api_key)}")
                 if "setupComplete" in msg:
-                    self._endpoint_url = _scrub_url_key(endpoint_url)
-                    self._active_model = _normalize_model_name(model)
                     await self._queue.put(
                         RealtimeEvent(
                             kind="session_ready",
@@ -302,7 +250,7 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                         await self._queue.put(ev)
                     return ws
                 buffered_events.extend(self.parse_server_message(msg))
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self._safe_close_ws(ws)
             raise
 
@@ -319,20 +267,24 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         self._queue = asyncio.Queue()
         self._closed = False
         self._api_key_in_session = api_key
+        self._response_in_progress = False
+        self._discard_response = False
 
-        last_exc: Exception | None = None
-        for endpoint_url, model in self._candidate_attempts():
-            try:
-                ws = await self._attempt_open(endpoint_url, model, api_key)
-                self._ws = ws
-                self._connected = True
-                self._recv_task = asyncio.create_task(self._recv_loop(), name="gemini-live-recv")
-                return
-            except Exception as exc:
-                last_exc = exc
-
-        detail = _redact_secret(f"{type(last_exc).__name__}: {last_exc}", api_key) if last_exc else "unknown error"
-        raise RuntimeError(f"Failed to open Gemini Live session: {detail}") from None
+        try:
+            async with asyncio.timeout(self._handshake_timeout):
+                self._ws = await self._attempt_open(api_key)
+        except TimeoutError:
+            self._api_key_in_session = None
+            raise RuntimeError("Timed out connecting to Gemini Live or waiting for setupComplete.") from None
+        except Exception as exc:
+            self._api_key_in_session = None
+            detail = _redact_secret(f"{type(exc).__name__}: {exc}", api_key)
+            raise RuntimeError(f"Failed to open Gemini Live session: {detail}") from None
+        except asyncio.CancelledError:
+            self._api_key_in_session = None
+            raise
+        self._connected = True
+        self._recv_task = asyncio.create_task(self._recv_loop(), name="gemini-live-recv")
 
     async def send_audio(self, chunk: RealtimeAudioChunk) -> None:
         if not self._connected or self._ws is None:
@@ -363,11 +315,9 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
         await self._ws.send(json.dumps(payload, ensure_ascii=False))
 
     async def interrupt(self) -> None:
-        """Signal barge-in interruption to Gemini Live (no-op if session is closed)."""
-        if not self._connected or self._ws is None:
-            return
-        payload = {"clientContent": {"turnComplete": True}}
-        await self._ws.send(json.dumps(payload, ensure_ascii=False))
+        """Stop forwarding the current response; Google VAD handles server-side barge-in."""
+        if self._response_in_progress:
+            self._discard_response = True
 
     def parse_server_message(self, payload: dict[str, Any]) -> list[RealtimeEvent]:
         """Map a decoded Gemini Live server JSON message into normalized RealtimeEvent objects."""
@@ -386,7 +336,8 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
 
         server_content = payload.get("serverContent")
         if isinstance(server_content, dict):
-            if server_content.get("interrupted"):
+            interrupted = bool(server_content.get("interrupted"))
+            if interrupted:
                 events.append(
                     RealtimeEvent(
                         kind="interrupted",
@@ -411,7 +362,7 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                     )
 
             output_tx = server_content.get("outputTranscription")
-            if isinstance(output_tx, dict):
+            if not interrupted and isinstance(output_tx, dict):
                 out_text = str(output_tx.get("text") or "")
                 if out_text:
                     events.append(
@@ -427,11 +378,11 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
                     )
 
             model_turn = server_content.get("modelTurn")
-            if isinstance(model_turn, dict):
+            if not interrupted and isinstance(model_turn, dict):
                 parts = model_turn.get("parts")
                 if isinstance(parts, list):
                     for part in parts:
-                        if not isinstance(part, dict):
+                        if not isinstance(part, dict) or part.get("thought"):
                             continue
                         part_text = part.get("text")
                         if isinstance(part_text, str) and part_text:
@@ -571,6 +522,13 @@ class GeminiLiveRealtimeBackend(RealtimeVoiceBackend):
             item = await self._queue.get()
             if item is None:
                 break
+            if item.kind == "turn_complete":
+                self._response_in_progress = False
+                self._discard_response = False
+            elif item.kind in {"assistant_audio", "assistant_text"}:
+                if self._discard_response:
+                    continue
+                self._response_in_progress = True
             yield item
 
     async def _safe_close_ws(self, ws: Any) -> None:

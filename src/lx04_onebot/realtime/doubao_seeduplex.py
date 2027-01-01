@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from lx04_onebot.config import ConfigError, RealtimeVoiceConfig, _read_local_secret
+from lx04_onebot.outbound_proxy import connect_outbound_websocket
 from lx04_onebot.realtime.base import (
     RealtimeAudioChunk,
     RealtimeEvent,
@@ -284,7 +285,9 @@ class DoubaoSeeduplexRealtimeBackend(RealtimeVoiceBackend):
             kwargs["additional_headers"] = headers
         else:
             kwargs["extra_headers"] = headers
-        return await connect(endpoint_url, **kwargs)
+        return await connect_outbound_websocket(
+            connect, endpoint_url, secrets_file=self._secrets_file, **kwargs
+        )
 
     async def open_session(self) -> None:
         if self._connected and self._ws is not None:

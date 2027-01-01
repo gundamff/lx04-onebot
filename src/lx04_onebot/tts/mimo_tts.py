@@ -29,6 +29,7 @@ from pathlib import Path
 
 from lx04_onebot.config import TTSConfig
 from lx04_onebot.models import TTSResult
+from lx04_onebot.outbound_proxy import configured_proxy, open_outbound_http
 from lx04_onebot.tts.base import TTSProvider
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,7 @@ class MiMoTTSProvider(TTSProvider):
         req = urllib.request.Request(self._endpoint(), data=body, headers=headers, method="POST")
         timeout = float(self._config.mimo_timeout_seconds or 60.0)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with open_outbound_http(req, timeout, proxy=configured_proxy(self._secrets_file)) as resp:
                 raw = resp.read()
                 status = getattr(resp, "status", 200)
         except urllib.error.HTTPError as exc:

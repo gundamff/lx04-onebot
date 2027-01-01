@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from lx04_onebot.config import RealtimeVoiceConfig
@@ -188,7 +189,9 @@ class RealtimeVoiceBackendStub(RealtimeVoiceBackend):
         return None
 
 
-def create_realtime_backend(config: RealtimeVoiceConfig) -> RealtimeVoiceBackend:
+def create_realtime_backend(
+    config: RealtimeVoiceConfig, *, secrets_file: Path | None = None
+) -> RealtimeVoiceBackend:
     """Factory returning the configured Mode 3 realtime voice backend."""
     provider = (config.provider or "").strip().lower()
     if provider == "local_loopback":
@@ -198,9 +201,9 @@ def create_realtime_backend(config: RealtimeVoiceConfig) -> RealtimeVoiceBackend
     if provider == "gemini_live":
         from lx04_onebot.realtime.gemini_live import GeminiLiveRealtimeBackend
 
-        return GeminiLiveRealtimeBackend(config)
+        return GeminiLiveRealtimeBackend(config, secrets_file=secrets_file)
     if provider == "doubao_seeduplex":
         from lx04_onebot.realtime.doubao_seeduplex import DoubaoSeeduplexRealtimeBackend
 
-        return DoubaoSeeduplexRealtimeBackend(config)
+        return DoubaoSeeduplexRealtimeBackend(config, secrets_file=secrets_file)
     return RealtimeVoiceBackendStub(config)

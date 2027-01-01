@@ -170,9 +170,11 @@ class FillerAudioCache:
         *,
         synthesizer: Callable[[str, Path], tuple[Path, str]] | None = None,
         volume: int = 85,
+        secrets_file: Path | None = None,
     ) -> None:
         self._cache_dir = Path(cache_dir)
         self._synthesizer = synthesizer
+        self._secrets_file = secrets_file
         self._default_volume = max(10, min(100, int(volume)))
         self._lock = threading.Lock()
         self._key_locks: dict[str, threading.Lock] = {}
@@ -251,7 +253,7 @@ class FillerAudioCache:
             http_timeout_seconds=min(float(tts_config.http_timeout_seconds), 6.0),
         )
         try:
-            provider = create_tts_provider(safe_tts_cfg)
+            provider = create_tts_provider(safe_tts_cfg, secrets_file=self._secrets_file)
             res = asyncio.run(provider.speak(phrase))
             if res is not None and res.audio_path:
                 produced = Path(res.audio_path)

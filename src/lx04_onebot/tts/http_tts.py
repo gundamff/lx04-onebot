@@ -6,15 +6,17 @@ import asyncio
 import json
 import urllib.request
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from lx04_onebot.config import TTSConfig
+from lx04_onebot.outbound_proxy import configured_proxy, open_outbound_http
 from lx04_onebot.tts.base import TTSProvider
 
 AudioPlayerCallback = Callable[[bytes, str], Awaitable[None]]
 
 
 class HttpTTSProvider(TTSProvider):
-    """Fetches synthesized audio from a local/LAN HTTP TTS service and passes it to a player.
+    """Fetches synthesized audio from a configurable HTTP TTS service and passes it to a player.
 
     NOTE: On-device LX04 audio playback wiring is NOT implemented yet and must wait
     for real hardware verification (see docs/hardware-notes.md).
@@ -27,9 +29,11 @@ class HttpTTSProvider(TTSProvider):
         config: TTSConfig,
         *,
         audio_player: AudioPlayerCallback | None = None,
+        secrets_file: Path | None = None,
     ) -> None:
         self._config = config
         self._audio_player = audio_player
+        self._secrets_file = secrets_file
         self._cancelled = False
 
     def _synthesize_sync(self, text: str) -> tuple[bytes, str]:
@@ -38,7 +42,7 @@ class HttpTTSProvider(TTSProvider):
             ensure_ascii=False,
         ).encode("utf-8")
         headers = {"Content-Type": "application/json"}
-        api_key = self._config.resolve_http_api_key()
+        api_key = self._config.resolve_http_api_key(secrets_file=self._secrets_file)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
@@ -48,7 +52,8 @@ class HttpTTSProvider(TTSProvider):
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self._config.http_timeout_seconds) as resp:
+        proxy = configured_proxy(self._secrets_file)
+        with open_outbound_http(req, self._config.http_timeout_seconds, proxy=proxy) as resp:
             content_type = resp.headers.get("Content-Type", "audio/wav")
             return resp.read(), content_type
 

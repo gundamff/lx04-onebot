@@ -34,6 +34,7 @@ from lx04_onebot.config import (
     AppConfig,
     ConfigError,
     PHONEBOX_RESERVED_PORT,
+    RealtimeConnectionProfile,
     config_to_basic_settings_dict,
     infer_onebot_backend_type,
     legacy_mode_from_axes,
@@ -65,6 +66,7 @@ from lx04_onebot.onebot import (
     create_onebot_gateway,
     test_onebot_connectivity,
 )
+from lx04_onebot.outbound_proxy import PROXY_SECRET_KEY, configured_proxy, validate_proxy_url
 from lx04_onebot.phonebox import (
     DEFAULT_DSH_PET_PAGE_ID,
     DEFAULT_DESKTOP_PAGE_TITLE,
@@ -670,6 +672,7 @@ class PreviewRuntime:
                 self._early_filler_cache = FillerAudioCache(
                     cache_dir=target_dir,
                     volume=self.config.tts.volume,
+                    secrets_file=self.secrets_path,
                 )
                 self._early_filler_cache_dir = target_dir
             return self._early_filler_cache
@@ -768,6 +771,7 @@ class PreviewRuntime:
                     "realtime_speak_filler": bool(self.config.early_feedback.realtime_speak_filler),
                 },
                 "reply_router": self._reply_router_settings_dict(check_key_when_disabled=True),
+                "proxy": {"enabled": bool(configured_proxy(self.secrets_path))},
                 "connection_status": dict(self._last_connection_check),
                 "voices": self.get_voices(),
                 "expression_packs": self.list_expression_packs(),
@@ -797,6 +801,16 @@ class PreviewRuntime:
                 raise PermissionError("设置页保护已开启，请输入正确的本地 PIN 码。")
 
             cfg = self.config
+            proxy_in = payload.get("proxy", {})
+            if not isinstance(proxy_in, dict):
+                raise ConfigError("代理设置格式无效。")
+            previous_proxy = configured_proxy(self.secrets_path)
+            new_proxy = previous_proxy
+            if proxy_in.get("clear") is True:
+                new_proxy = None
+            elif "http_url" in proxy_in:
+                new_proxy = validate_proxy_url(proxy_in["http_url"]) or previous_proxy
+            proxy_changed = new_proxy != previous_proxy
             conv = payload.get("conversation", {})
             axes_in = payload.get("axes", {})
             if not isinstance(axes_in, dict):
@@ -965,6 +979,19 @@ class PreviewRuntime:
                     new_onebot_mode = cfg.onebot.mode
             else:
                 new_onebot_mode = cfg.onebot.mode
+
+            old_provider = cfg.realtime.provider.strip().lower()
+            new_provider = str(rt.get("provider", old_provider)).strip().lower()
+            # Keep provider-specific connection settings separate across a Google switch.
+            crosses_google = old_provider != new_provider and "gemini_live" in {old_provider, new_provider}
+            standby = cfg.realtime.standby_connection
+            rt_defaults = cfg.realtime.connection_profile()
+            if crosses_google:
+                rt_defaults = (
+                    standby if standby is not None and standby.provider == new_provider
+                    else RealtimeConnectionProfile(provider=new_provider, endpoint_url="")
+                )
+                standby = cfg.realtime.connection_profile()
             new_cfg = AppConfig(
                 device=replace(
                     cfg.device,
@@ -977,10 +1004,12 @@ class PreviewRuntime:
                 ),
                 realtime=replace(
                     cfg.realtime,
-                    provider=str(rt.get("provider", cfg.realtime.provider)),
-                    endpoint_url=str(rt.get("endpoint_url", cfg.realtime.endpoint_url)).strip(),
-                    model=str(rt.get("model", cfg.realtime.model)).strip(),
-                    voice=str(rt.get("voice", cfg.realtime.voice)).strip() or "default",
+                    provider=new_provider,
+                    endpoint_url=str(rt.get("endpoint_url", rt_defaults.endpoint_url)).strip(),
+                    model=str(rt.get("model", rt_defaults.model)).strip(),
+                    voice=str(rt.get("voice", rt_defaults.voice)).strip() or "default",
+                    api_key_env=rt_defaults.api_key_env,
+                    standby_connection=standby,
                     system_prompt=(
                         str(rt["system_prompt"]).strip()
                         if "system_prompt" in rt and rt["system_prompt"] is not None
@@ -1097,14 +1126,17 @@ class PreviewRuntime:
 
             # Persist any explicitly supplied local secrets into gitignored secrets.local.json
             secret_updates: dict[str, str | None] = {}
+            if proxy_changed:
+                secret_updates[PROXY_SECRET_KEY] = new_proxy or ""
             if isinstance(conn.get("access_token"), str) and conn["access_token"].strip():
                 secret_updates["onebot_access_token"] = conn["access_token"]
             if conn.get("clear_access_token") is True:
                 secret_updates["onebot_access_token"] = ""
+            rt_secret_key = "gemini_live_api_key" if new_provider == "gemini_live" else "realtime_api_key"
             if isinstance(rt.get("api_key"), str) and rt["api_key"].strip():
-                secret_updates["realtime_api_key"] = rt["api_key"]
+                secret_updates[rt_secret_key] = rt["api_key"]
             if rt.get("clear_api_key") is True:
-                secret_updates["realtime_api_key"] = ""
+                secret_updates[rt_secret_key] = ""
             if isinstance(play.get("mimo_api_key"), str) and play["mimo_api_key"].strip():
                 secret_updates["MIMO_API_KEY"] = play["mimo_api_key"]
             secrets_in = payload.get("secrets", {})
@@ -1112,7 +1144,7 @@ class PreviewRuntime:
                 if isinstance(secrets_in.get("mimo_api_key"), str) and secrets_in["mimo_api_key"].strip():
                     secret_updates["MIMO_API_KEY"] = secrets_in["mimo_api_key"]
                 if isinstance(secrets_in.get("realtime_api_key"), str) and secrets_in["realtime_api_key"].strip():
-                    secret_updates["realtime_api_key"] = secrets_in["realtime_api_key"]
+                    secret_updates[rt_secret_key] = secrets_in["realtime_api_key"]
             if isinstance(maint.get("settings_pin"), str) and maint["settings_pin"].strip():
                 secret_updates["settings_pin"] = maint["settings_pin"]
             if maint.get("clear_settings_pin") is True:
@@ -1132,7 +1164,11 @@ class PreviewRuntime:
                 or new_cfg.onebot != cfg.onebot
             ):
                 self._refresh_realtime_local_agent_executor()
-            if new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value or new_cfg.realtime != cfg.realtime:
+            if (
+                new_cfg.conversation.mode != ConversationMode.REALTIME_VOICE.value
+                or new_cfg.realtime != cfg.realtime
+                or proxy_changed
+            ):
                 self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
             self._log(
@@ -1152,6 +1188,8 @@ class PreviewRuntime:
                 else AppConfig()
             )
             save_config_toml(default_cfg, self.local_config_path)
+            if configured_proxy(self.secrets_path):
+                save_local_secrets({PROXY_SECRET_KEY: ""}, secrets_file=self.secrets_path)
             self.config = default_cfg
             self._stop_realtime_host_session_quiet()
             self._reset_persistent_reverse_ws()
@@ -1169,17 +1207,20 @@ class PreviewRuntime:
                 "checked_at": _now_iso(),
             }
         elif cfg.conversation.mode == "realtime_voice":
-            rt = create_realtime_backend(cfg.realtime)
+            rt = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
             info = asyncio.run(rt.describe())
             if info.implemented:
                 result = {
-                    "ok": True,
+                    "ok": (info.has_api_key and bool(info.endpoint_url)) if info.provider == "gemini_live" else True,
                     "mode": "realtime_voice",
                     "provider": info.provider,
                     "endpoint": info.endpoint_url,
                     "has_api_key": info.has_api_key,
                     "implemented": True,
-                    "detail": info.detail,
+                    "detail": (
+                        f"{info.detail} 此检查只读取本机配置，未连接 Google。"
+                        if info.provider == "gemini_live" else info.detail
+                    ),
                     "checked_at": _now_iso(),
                 }
             else:
@@ -2470,7 +2511,7 @@ class PreviewRuntime:
                     gateway = await self._get_persistent_reverse_ws_async(cfg)
                     gateway.set_thinking_callback(_on_thinking)
                     gateway.set_turn_complete_callback(_on_turn_complete)
-                    tts = create_tts_provider(tts_cfg)
+                    tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
                         pipeline_config=cfg.pipeline,
@@ -2530,7 +2571,7 @@ class PreviewRuntime:
                         gateway.set_thinking_callback(_on_thinking)  # type: ignore[attr-defined]
                     if hasattr(gateway, "set_turn_complete_callback"):
                         gateway.set_turn_complete_callback(_on_turn_complete)  # type: ignore[attr-defined]
-                    tts = create_tts_provider(tts_cfg)
+                    tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
                     bridge = DailyManagementBridgeStub(cfg.daily_management_bridge)
                     pipeline = TurnBasedPipeline(
                         pipeline_config=cfg.pipeline,
@@ -2707,7 +2748,7 @@ class PreviewRuntime:
 
         saved_path = save_asr_debug_wav(wav_bytes, self.asr_debug_dir, info=wav_info)
 
-        stt = transcribe_wav_bytes(wav_bytes)
+        stt = transcribe_wav_bytes(wav_bytes, secrets_file=self.secrets_path)
         raw_recognized = stt.text.strip()
         stt_culture = os.environ.get("LX04_STT_CULTURE", "zh-CN").strip() or "zh-CN"
         recognized = filter_zh_stt_text(raw_recognized, culture=stt_culture)
@@ -2784,7 +2825,7 @@ class PreviewRuntime:
     ) -> dict[str, Any]:
         cfg = self.config
         mode = ConversationMode.REALTIME_VOICE
-        rt = create_realtime_backend(cfg.realtime)
+        rt = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
         info = asyncio.run(rt.describe())
         if not info.implemented or not hasattr(rt, "submit_text_turn"):
             self._log("INFO", f"[模式 3 双向实时语音] 接口占位：{info.provider}")
@@ -2808,7 +2849,7 @@ class PreviewRuntime:
             tts_cfg = cfg.tts
             if play_on_host_speaker is not None:
                 tts_cfg = replace(tts_cfg, play_audio=bool(play_on_host_speaker))
-            tts = create_tts_provider(tts_cfg)
+            tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
             spoken = await tts.speak(reply)
             audio_path = spoken.audio_path if spoken else None
             return reply, audio_path, (spoken.provider if spoken else ""), (spoken.detail if spoken else "")
@@ -2845,7 +2886,7 @@ class PreviewRuntime:
 
     def preview_tts_sample(self, text: str = "你好，小爱触屏音箱语音播报测试正常。") -> dict[str, Any]:
         plain_text = markdown_to_speaker_plain(text) or (text or "").strip()
-        tts = create_tts_provider(self.config.tts)
+        tts = create_tts_provider(self.config.tts, secrets_file=self.secrets_path)
         res = asyncio.run(tts.speak(plain_text))
         audio_url = f"/api/audio/{Path(res.audio_path).name}" if (res and res.audio_path) else None
         with self._lock:
@@ -3848,7 +3889,7 @@ class PreviewRuntime:
             raise ValueError("缺少需要合成播报的 text 文本。")
 
         tts_cfg = replace(self.config.tts, play_audio=False, save_audio=True)
-        tts = create_tts_provider(tts_cfg)
+        tts = create_tts_provider(tts_cfg, secrets_file=self.secrets_path)
         res = asyncio.run(speak_plain_segmented(tts, cleaned, output_dir=tts_cfg.output_dir))
         if res is None or not res.audio_path:
             raise RuntimeError(
@@ -4232,7 +4273,7 @@ class PreviewRuntime:
 
         rt_payload: dict[str, Any] = {
             "provider": provider,
-            "endpoint_url": endpoint,
+            "endpoint_url": "" if provider == "gemini_live" else endpoint,
             "model": model,
             "voice": voice,
             "system_prompt": session_options.system_prompt,
@@ -4940,7 +4981,7 @@ class PreviewRuntime:
         elif use_device_native:
             eff_backend = DeviceNativeDuplexRealtimeBackend(cfg.realtime)
         else:
-            eff_backend = create_realtime_backend(cfg.realtime)
+            eff_backend = create_realtime_backend(cfg.realtime, secrets_file=self.secrets_path)
         eff_tool_handler = on_tool_call if on_tool_call is not None else default_tool_handler
         if eff_tool_handler is None:
             executor = self._realtime_local_agent_executor

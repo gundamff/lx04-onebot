@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from lx04_onebot.outbound_proxy import configured_proxy, open_outbound_http
+
 logger = logging.getLogger(__name__)
 
 TARGET_SAMPLE_RATE = 16000
@@ -443,7 +445,9 @@ def prepare_wav_for_stt(
     return _encode_pcm16_mono_wav(samples, target_rate), info, gain
 
 
-def _transcribe_http(wav_bytes: bytes, *, url: str, timeout: float = 25.0) -> HostSttResult:
+def _transcribe_http(
+    wav_bytes: bytes, *, url: str, timeout: float = 25.0, secrets_file: Path | None = None
+) -> HostSttResult:
     started = time.perf_counter()
     boundary = f"----lx04stt{uuid.uuid4().hex}"
     model = os.environ.get("LX04_STT_MODEL", "whisper-1").strip() or "whisper-1"
@@ -475,7 +479,7 @@ def _transcribe_http(wav_bytes: bytes, *, url: str, timeout: float = 25.0) -> Ho
         headers["Authorization"] = f"Bearer {api_key}"
 
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_outbound_http(req, timeout, proxy=configured_proxy(secrets_file)) as resp:
         raw = resp.read().decode("utf-8", errors="replace").strip()
 
     text = raw
@@ -633,7 +637,7 @@ def normalize_quiet_pcm_wav(wav_bytes: bytes) -> tuple[bytes, float]:
     return out.getvalue(), gain
 
 
-def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
+def transcribe_wav_bytes(wav_bytes: bytes, *, secrets_file: Path | None = None) -> HostSttResult:
     """Transcribe a PCM WAV audio buffer into plain text using the configured host STT backend."""
     prepared_wav, info, gain = prepare_wav_for_stt(
         wav_bytes,
@@ -648,7 +652,7 @@ def transcribe_wav_bytes(wav_bytes: bytes) -> HostSttResult:
     if provider == "http" or (provider == "auto" and http_url):
         if not http_url:
             raise RuntimeError("LX04_STT_PROVIDER=http 但未设置 LX04_STT_HTTP_URL。")
-        res = _transcribe_http(prepared_wav, url=http_url)
+        res = _transcribe_http(prepared_wav, url=http_url, secrets_file=secrets_file)
         return HostSttResult(
             text=res.text,
             provider=res.provider,

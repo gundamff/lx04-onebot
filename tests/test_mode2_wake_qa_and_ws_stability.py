@@ -233,7 +233,7 @@ def test_runtime_reuses_single_reverse_ws_connection_for_consecutive_chats(
         # 3. Audio WAV upload -> /api/asr/chat (mock host STT so it is fast and OS-independent)
         monkeypatch.setattr(
             "lx04_onebot.web.runtime.transcribe_wav_bytes",
-            lambda wav: HostSttResult(text="语音识别出的问题", provider="mock_stt", elapsed_ms=12),
+            lambda wav, *, secrets_file: HostSttResult(text="语音识别出的问题", provider="mock_stt", elapsed_ms=12),
         )
         req = urllib.request.Request(
             f"{base}/api/asr/chat",
@@ -398,7 +398,7 @@ def test_asr_chat_empty_stt_returns_chinese_error_subtitle(
     )
     monkeypatch.setattr(
         "lx04_onebot.web.runtime.transcribe_wav_bytes",
-        lambda wav: HostSttResult(text="", provider="mock_stt", elapsed_ms=10),
+        lambda wav, *, secrets_file: HostSttResult(text="", provider="mock_stt", elapsed_ms=10),
     )
     try:
         res = runtime.run_audio_turn(_make_dummy_wav(), play_on_host_speaker=False)

@@ -978,7 +978,7 @@ def test_stop_active_turn_cancels_inflight_run_text_turn_before_tts(
     import lx04_onebot.web.runtime as runtime_mod
 
     monkeypatch.setattr(runtime_mod, "create_onebot_gateway", lambda _cfg: _SlowGateway())
-    monkeypatch.setattr(runtime_mod, "create_tts_provider", lambda _cfg: _NoCallTTS())
+    monkeypatch.setattr(runtime_mod, "create_tts_provider", lambda _cfg, *, secrets_file: _NoCallTTS())
 
     result_box: dict[str, Any] = {}
 
