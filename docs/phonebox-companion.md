@@ -55,8 +55,8 @@
 | `thinking` / `synthesizing` | `工作状态-思考冒泡.webm` | 循环 |
 | `speaking` | `工作状态-雀跃庆祝.webm` | 播报期间循环（仅视觉，音箱走自有 TTS） |
 | `error` | `工作状态-垂头叹气冒汗.webm` | 循环 |
-| 单击屏幕 | `clicks` +「小动作」池随机 | 单次 + Q 弹（**不支持拖拽**） |
-| 双击屏幕（空闲） | 「玩耍」池随机；对话中双击仍为停止回合 | 单次 |
+| 单击屏幕 | `clicks` +「小动作」池随机 | 单次 + Q 弹；空闲时一声轻提示音（**不支持拖拽**） |
+| 双击屏幕（空闲） | 「玩耍」池随机；对话中双击仍为停止回合 | 单次 + 两声轻提示音 |
 | 无聊（空闲约 45s） | 「吃什么」/「时节」/「文字」/睡眠等池 | 单次 |
 | 主动推送 `POST /api/dsh-pet/anim` | 任意已收录片段名（可带/不带 `.webm`） | 写入 `pet_anim`，页轮询播放 |
 
@@ -67,7 +67,8 @@
 - **选用（推荐）**：电脑端配置向导「音箱桌面配置」里用「音箱桌面形象」下拉三选一（`aora-bot` / `dsh-pet` / `江念雪`；以后加角色也进同一下拉），选「江念雪」后保存 /「写入音箱桌面」会写入 `phonebox.orb_page_id = "laoai-dsh-pet"` 与 `phonebox.dsh_pet_character = "jiangnianxue"`，音箱页 URL / Custom HTML 自动带上该角色。
 - **选用（手动）**：也可直接给桌宠页 URL 加查询参数，默认行为不变：`http://<宿主机>:8875/phonebox/dsh-pet?character=jiangnianxue`；目录接口同理：`GET /api/dsh-pet/catalog?character=jiangnianxue`（不带参数返回默认角色，并附 `characters` 角色清单）。
 - **片段**：状态片段 待机呼吸/聆听倾听/抱书思考/抱书讲述/扶额叹气，互动片段 挥手/害羞/抱书转圈，无聊片段 哈欠/看书/哼歌；触发对照见 [`TRIGGER-MATRIX.md`](../src/lx04_onebot/web/static/jiangnianxue-pet-assets/TRIGGER-MATRIX.md)。
-- **台词气泡（互动增强）**：江念雪的 catalog 带 `lines` 台词池——进场按时段问候、单击/双击/无聊时随机冒一句角色台词气泡（约 3.6 秒淡出）；默认角色无台词池，不受影响。后端实现见 `phonebox/dsh_pet.py` 的 `PET_CHARACTERS` 注册表，新增角色只需新增 `<name>-pet-assets` 目录并注册。
+- **台词气泡**：浏览器整页和 PhoneBox 小组件都使用江念雪 catalog 的 `lines` 台词池：进场按时段问候，单击、双击或无聊时随机显示一句，约 4.5 秒后隐藏。默认角色没有台词，不显示气泡。
+- **提示音**：两个自托管角色都只在空闲时响应点按发声，由 Web Audio 合成，不改视频音轨，不走 TTS。WebView 禁止发声或不支持 Web Audio 时，仍保留动画和气泡。已安装的 Custom HTML 是静态快照，升级宿主机后需用同一入口重新「写入音箱桌面」才会更新现有组件。
 
 ### 如何在宿主机设置页切换唤醒页（默认仍为 `laoai-orb`）
 
